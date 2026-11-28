@@ -17,7 +17,7 @@ Tracker: local-markdown
   - 三轴评分卡，按最弱轴计分；三轴都 10 才算 10/10。
   - 全范围：仓库自有代码、known-gaps、`vendor/egui_tiles` 都纳入。
   - 允许模块级重写，并接受最终大爆炸切换。原始选择是全仓重写；基线后改为模块级重写（ADR-0005），质量目标与兼容契约不变。
-- 风险已登记：模块级重写仍可能改变公共路径、线程时序或 UI 帧预算。每个决策/执行票必须显式处理测试、ADR、AOCI 与兼容迁移，不允许静默丢失。
+- 风险已登记：模块级重写仍可能改变公共路径、线程时序或 UI 帧预算。每个决策/执行票必须显式处理测试、ADR 与兼容迁移，不允许静默丢失。
 - 既有约束：ADR-0001（删除 Web 版）、ADR-0002（单一 native 组合根）、ADR-0003（保留市场与模板）、ADR-0004（删除录制/回放、单端口）仍然有效；ADR-0005 决定保留 crate 拓扑、做模块级重写。
 - 当前证据（基线实测）：生产代码 34,754 行 / 13 个 crate + `vendor/egui_tiles`；11 个生产文件 >800 行；44 个自有函数 ≥80 行；686 个测试；`panels` 生产 11,451 行；依赖方向无环。`vendor/egui_tiles` 4,150 生产行，补丁登记在 `PATCHES.md`。
 - 本仓 tracker 没有原生 label/blocking/assignee。本地图约定：
@@ -40,13 +40,12 @@ Tracker: local-markdown
 - [决定 egui_tiles 的最终归属](issues/08-decide-egui-tiles.md)：保留 0.16.0 fork，删除 P1，补丁登记进 `vendor/egui_tiles/PATCHES.md`；不升级 0.18、不换 dock 库。
 - [确定重写测试与验证策略](issues/05-choose-test-strategy.md)：686 测试全保留；`ExpectNoTx` 改事件 id + 终止标记；CI 加质量门禁；形状守卫重写不删。
 - [确定大爆炸切换、回滚与发布策略](issues/06-choose-cutover-strategy.md)：3.0.0、`quality-10` 长分支、最终一次合并；保留 v2.0.0 回滚；Go/No-Go 绑定 30 条门禁。
-- [规划文档、ADR 与 AOCI 重建](issues/09-plan-docs-adr-aoci.md)：代码稳定后统一修正文档漂移；7+5 条缺口逐条归属；cutover 后重生成 AOCI。
+- [规划文档、ADR 与 AOCI 重建](issues/09-plan-docs-adr-aoci.md)：代码稳定后统一修正文档漂移；7+5 条缺口逐条归属。
 - [定义大爆炸执行切片与 go/no-go](issues/10-define-execution-slices.md)：B1 application/app → panels → transport → lua_host → extension/updater → gaps/docs → 全量 cutover。
 
 ## Not yet specified
 
 - Linux app clippy 的 `-D warnings` 缺口（O2）：需要补 updater cfg 或让 Linux 启用更新器。
-- AOCI 索引重建（O5）：本会话无 AOCI 工具，cutover 后重生成。
 - Inno Setup 安装器与 Ubuntu `.deb` 构建（O8）；release 二进制已构建。
 - 外部依赖漏洞扫描（O9）；`cargo audit` 未运行。
 - `vendor/egui_tiles` 的 P0/P3/P4/P6 回归测试具体形态；P2/P5 已有测试。

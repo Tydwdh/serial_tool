@@ -25,7 +25,7 @@ Created: 2026-11-28
 ## Acceptance
 
 - 每份现有文档有“保留/重写/删除”归属。
-- AOCI 重生成在 cutover 后有明确触发点。
+- AOCI 索引已于 2026-11-28 移除，不再纳入门禁。
 - 文档门禁能进入 10/10 评分卡。
 
 ## Comments
@@ -40,5 +40,5 @@ Created: 2026-11-28
 - 修正已确认漂移：schema v1→v2、`.backup` 承诺与实现、性能日志无 sink、recorder 残留、marketplace README 的 Web 叙述、crate/测试计数、lua-api `args`、`enabled_plugins` 语义。
 - 7 条 known-gaps 逐条关闭/保留；补登 baseline §7.2 #8-#12；改名同步源码/CI。
 - ADR-0001..0004 保持；ADR-0005 已新增；不重写历史。
-- Cutover 后重新生成 AOCI；`vendor/` 继续排除，补丁由 `PATCHES.md` 登记。
+- AOCI 索引已于 2026-11-28 移除；`vendor/` 继续排除，补丁由 `PATCHES.md` 登记。
 - 文档门禁：链接可开、无过期 Web/Recorder 叙述、Cargo/schema/测试命令一致、生成物同步测试通过。

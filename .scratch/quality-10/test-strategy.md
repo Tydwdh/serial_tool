@@ -53,7 +53,7 @@
 | 跨 crate 接口变化 | 调用方测试 + 架构测试 + headless |
 | 全部拆分完成 | `quality_metrics --check` + fmt + clippy + 全工作区测试 + ignored 压力 |
 | 发布前 | Windows/Linux CI、安装器、`.deb`、`update.json` SHA、插件场景、手工 smoke |
-| cutover 后 | AOCI 重生成 + 文档链接检查 + 30 条评分卡 |
+| cutover 后 | 文档链接检查 + 30 条评分卡 |
 
 ## 不做什么
 

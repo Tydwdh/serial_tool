@@ -56,7 +56,7 @@
 | O2 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --all-targets` 在 Windows 与 Linux 通过 | CI 任务 |
 | O3 | 架构、契约、场景、UI smoke、性能压力测试均有当前绿证据；没有已知 flaky 用例 | CI + 测试报告 |
 | O4 | 仓库自有 known-gaps 清零；保留项有明确 owner、理由与关闭条件 | `docs/known-gaps.md` |
-| O5 | README、ARCHITECTURE、GLOSSARY、known-gaps、ADR、插件文档与 AOCI 索引描述当前代码 | 文档链接检查 + AOCI overview |
+| O5 | README、ARCHITECTURE、GLOSSARY、known-gaps、ADR、插件文档描述当前代码 | 文档链接检查 |
 | O6 | 插件 API 0.1、`plugin.json`、`ctx.*`、`workspace.json` v2、marketplace/update 契约通过兼容测试 | 契约测试 + 场景测试 |
 | O7 | 性能预算有基线、有测量、无回归；UI 帧、终端 ingest、插件回调有上限 | `docs/performance.md` + 测量记录 |
 | O8 | 便携 zip、Windows 安装器、Ubuntu `.deb`、`update.json` 与 SHA256 可构建/校验；回滚路径可用 | CI release 任务 + 手工验证 |

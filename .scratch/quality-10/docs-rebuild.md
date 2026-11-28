@@ -1,13 +1,12 @@
-# 文档、ADR 与 AOCI 重建
+# 文档与 ADR 重建
 
-状态：09 决策。依据 `research/baseline.md` §7.1、§7.2、§7.4、§8.6。
+状态：09 决策。依据 `research/baseline.md` §7.1、§7.2、§7.4。
 
 ## 顺序
 
 1. 代码拆分与 known-gaps 关闭先完成，避免文档反复改。
 2. 更新长期文档：README、ARCHITECTURE、GLOSSARY、known-gaps、compatibility、quality-scorecard、插件文档、RELEASE/INSTALLER/performance。
 3. 追加 ADR-0005（模块级重写）与必要的后续 ADR；不重写 0001-0004。
-4. Cutover 合并后重新生成 AOCI；旧 baseline 作废。
 
 ## 文档处置
 
@@ -44,14 +43,10 @@
 | LuaHostError::AlreadyRunning / ExtensionError::Lua | 删除零生产者变体或补真实路径；更新测试。 |
 | `workspace.json.backup` | 要么生产保存产生 `.backup`，要么文档改为只承诺临时文件 + 损坏隔离。 |
 | 无 logger sink | 加最小 logger 或把性能诊断改为可注入 sink；更新 performance 文档。 |
-| AOCI 缺口 | 新文档与 `.scratch/quality-10` 不纳入长期索引；vendor 仍排除；cutover 后重生成。 |
 
 ## AOCI
 
-- 当前 233 条目、baseline 269 文件，早于 2026-11-28 且缺 `docs/compatibility.md`、`docs/quality-scorecard.md`。
-- Cutover 后运行完整 overview/维护流程，重新 baseline；不把 `.scratch/quality-10` 纳入长期索引。
-- `vendor/` 继续在 `exclude_root_dirs`；补丁登记由 `PATCHES.md` + ADR 承担。
-- AOCI 重建后，文档门禁才算通过。
+2026-11-28 移除：`aoci.txt`、`aoci.code.txt`、`aoci.meta.txt` 与 `.aoci/` 已删除，仓库不再维护 AOCI 索引，文档门禁不再包含 AOCI。
 
 ## 文档门禁
 
@@ -59,4 +54,3 @@
 - 无 `Recorder`/`Web 版` 过期叙述（历史 CHANGELOG/ADR/GLOSSARY 除外）。
 - 架构文档中的 schema、crate 数、测试命令与代码一致。
 - `cargo test` 中的 `spec.generated.md` 同步测试通过。
-- AOCI 概述与当前 workspace 匹配。

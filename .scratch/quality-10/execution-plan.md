@@ -14,7 +14,7 @@
 | B5 | `tool-lua-host` | `runtime`/`sandbox`/`event_loop`/`scheduler`/`ctx`/`command`；`api/serial`、`api/task`、`codec` | `cargo test -p tool-lua-host`、场景测试 |
 | B6 | `tool-extension` + `tool-updater` | `manager/`、`manifest/`；updater 五模块 | 各自测试、G-code/场景、SHA/zip |
 | B7 | known-gaps + 文档 | 7 条关闭/登记；5 条补登；ARCHITECTURE/README/plugins/performance 修正 | 文档链接、文案测试 |
-| B8 | 全量验证 + cutover | 30 条评分卡、Windows/Linux CI、安装器/.deb、update.json、AOCI | 全部 Go 条件 |
+| B8 | 全量验证 + cutover | 30 条评分卡、Windows/Linux CI、安装器/.deb、update.json | 全部 Go 条件 |
 
 ## 依赖
 
@@ -46,7 +46,7 @@
 - fmt/clippy/test/ignored/架构/安装器/场景/配置迁移全绿。
 - Windows/Linux 打包与 `update.json` SHA 校验通过。
 - 兼容契约 §7 禁止回归清单全过。
-- AOCI 重建完成，文档无旧结构叙述。
+- 文档无旧结构叙述。
 - 手工 UI smoke 通过。
 
 任一不满足：不合并、不打 tag、不更新 `update.json`。
