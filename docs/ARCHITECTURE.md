@@ -12,9 +12,9 @@
 | `tool-databus` | 唯一事件总线：订阅模式、历史、性能计数 | `crates/databus/src/lib.rs` |
 | `tool-platform` | 平台抽象：存储、native 端点 | `crates/platform/src/lib.rs` |
 | `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口 | `crates/transport/src/lib.rs` |
-| `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench.rs` |
+| `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench/` |
 | `tool-panels` | egui 面板（View 返回 Action）+ dock 布局模型 | `crates/panels/src/lib.rs` |
-| `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager.rs` |
+| `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
 | `tool-plugin-api` | 插件契约：`PluginValue` / 权限 / `ctx` 规则 | `crates/plugin_api/src/lib.rs` |
 | `tool-marketplace` | 市场索引、SHA256 校验安装 | `crates/marketplace/src/lib.rs` |
@@ -137,7 +137,7 @@ crates/app ──────────> crates/panels ───────�
 
 ## 8. 单一 native 组合根
 
-- 组合根：`crates/application/src/workbench.rs` + `crates/app`（eframe 壳）。
+- 组合根：`crates/application/src/workbench/` + `crates/app`（eframe 壳）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
 - 壳：`crates/app/src/shared_shell.rs` + `vendor/egui_tiles`；面板注册表
@@ -146,12 +146,12 @@ crates/app ──────────> crates/panels ───────�
 
 ## 9. 状态与持久化
 
-- `workspace.json`（Windows：`%APPDATA%\HardwareWorkbench\`）：schema_version v1、原子写
+- `workspace.json`（Windows：`%APPDATA%\HardwareWorkbench\`）：schema_version v2、原子写
   （临时文件 + rename）、旧文件 `.backup`、损坏隔离 `.corrupt-*.backup`（`crates/app/src/config.rs`）。
 - eframe persistence 的 app_id 是 `hardware-workbench`，与 `HardwareWorkbench` 是**两个不同目录**；
   安装器卸载范围两者都覆盖（`crates/app/tests/installer_uninstall_scope.rs` 钉住）。
 - 归属：`Workbench` 拥有 transport/plugins；`WorkbenchApp` 持 UI 状态与配置；
-  `PanelManager`/`TilesLayout` 持久化 dock 布局与区域记忆（`crates/panels/src/manager.rs`）；
+  `PanelManager`/`TilesLayout` 持久化 dock 布局与区域记忆（`crates/panels/src/manager/`）；
   panels 持各自的订阅与渲染游标。
 - 运行时资源从 exe 旁 `assets/` 读；用户插件在 `<数据目录>/plugins`
   （Linux：`~/.local/share/HardwareWorkbench/`）。
@@ -162,14 +162,15 @@ crates/app ──────────> crates/panels ───────�
   在 `CommandEffects` 的 `Workbench` 实现里落副作用 → 需要异步结果就加 `AppEvent` 分支并在
   `poll_tasks` 落账 → 读侧加 `Workbench::query_*` DTO → app 层 handler（`src/ui` / `src/runtime`）接线。
 - **新增内置面板**：在 `crates/panels` 实现 View（返回 Action，不依赖 Workbench）→
-  定义 `PanelId` / `PANEL_*` 常量（`crates/panels/src/manager.rs`）→ 在
+  定义 `PanelId` / `PANEL_*` 常量（`crates/panels/src/manager/`）→ 在
   `crates/app/src/panel_registry.rs` 注册 `PanelDef` → 共享面板加进 `shared_shell::SharedPanels`
   （由 `render_panel` 统一分发）。动态面板走插件路径，不进注册表。
 
 ## 11. 测试与验证策略
 
 - 门槛：`cargo fmt --all --check`；`cargo clippy --workspace --all-targets -- -D warnings`；
-  `cargo test --workspace --all-targets`；压力门禁见 [performance.md](performance.md)。
+  `cargo test --workspace --all-targets`；`rustc scripts/quality_metrics.rs -o target/quality_metrics` +
+  `./target/quality_metrics --check`；`cargo doc --workspace --no-deps`；压力门禁见 [performance.md](performance.md)。
 - 用例类型：
   - **架构**：依赖边界 + 源码形状（§1）。
   - **契约**：`crates/application/tests/headless.rs`（send routing / 插件启停 / 事件发布）、
@@ -186,13 +187,8 @@ crates/app ──────────> crates/panels ───────�
 
 - 基线：crates.io `egui_tiles 0.16.0`，以 fork 拷贝进 `vendor/egui_tiles`（2026-07-31，`cd3196c`），
   workspace 用 `[patch.crates-io]` 指过来。
-- 导入后叠加的**本地补丁**（升级上游时逐条重打）：
-  1. `b68adb8`（v1.1.1）：新增 `Behavior::is_container_kind_allowed` 钩子，按容器种类过滤**新提议**的
-     投放目标（不动已存在的容器结构）。
-  2. `ad55450`：抽出 `DROP_ZONE_THICKNESS`（12px，`container/linear.rs` 与 `lib.rs` 共用同一常数，
-     防止两条投放路径分叉）；垂直拆分目标从"半块面板"改成边缘条，避免与标签组目标重叠误触。
-  3. `91901ae`：拖拽经过标签栏不再切换该组的激活页（上游行为会把途经的每个标签组翻页并被持久化）；
-     拖拽结束（松手或 Esc）清理平滑预览矩形，避免下次拖动从残留位置插值；投放候选加距离上限
-     （`MAX_DROP_DISTANCE`，远离任何候选显式放弃，而不是吸附到最近位置）。
-- 与上游的完整 diff 需要拿 crates.io 0.16.0 源码对照 `vendor/`；仓库内以提交史（`git log -- vendor/egui_tiles`）
-  作为补丁清单。升级上游后逐条重打，并跑全工作区测试（dock 布局用例分布在 `crates/panels` 与 `crates/app`）。
+- 完整补丁登记见 [`vendor/egui_tiles/PATCHES.md`](../vendor/egui_tiles/PATCHES.md)。当前保留 P0、P2、P3、P4、P5、P6；
+  P1 `is_container_kind_allowed` 因应用侧无覆盖、默认恒真已删除。
+- 与上游的完整 diff 需要拿 crates.io 0.16.0 源码对照 `vendor/`；仓库内以补丁登记与提交史
+  （`git log -- vendor/egui_tiles`）为准。升级上游后逐条重打，并跑全工作区测试
+  （dock 布局用例分布在 `crates/panels` 与 `crates/app`）。

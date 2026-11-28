@@ -23,7 +23,6 @@ edition = "2024"
 version = "2.0.0"
 authors = ["Tydwdh"]
 license = "MIT"
-homepage = "https://github.com/Tydwdh/serial_tool"
 repository = "https://github.com/Tydwdh/serial_tool"
 rust-version = "1.92"
 publish = false

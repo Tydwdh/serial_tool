@@ -1,3 +1,5 @@
+//! 插件 UI contribution 渲染与动作：按钮/表单/文件选择与发送输入附件。
+
 use crate::app::WorkbenchApp;
 use eframe::egui;
 use serde_json::json;
@@ -178,53 +180,7 @@ impl WorkbenchApp {
                     .to_owned();
                 ui.label(egui::RichText::new(display_text).color(theme::text_secondary()));
             }
-            "progress" => {
-                let state = self
-                    .contribution_states
-                    .get(&state_key)
-                    .or_else(|| (!item.default.is_null()).then_some(&item.default));
-                let Some(state) = state else {
-                    return;
-                };
-                let value = state
-                    .get("value")
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| state.as_f64())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-                let text = state.get("text").and_then(|v| v.as_str()).unwrap_or("");
-                if state.get("visible").and_then(|v| v.as_bool()) == Some(false)
-                    || (value <= 0.0 && text.is_empty())
-                {
-                    return;
-                }
-                // ProgressBar 内部 height = desired_height.unwrap_or(interact_size.y)
-                // （progress_bar.rs:115）。本项目 interact_size.y 为 30，状态栏内容区
-                // 只有 26px 高；不显式 desired_height 就会把状态栏撑破并裁掉底部。
-                // add_sized 的 8.0 对 ProgressBar 无效，必须显式 desired_height。
-                // 再用 left_to_right(Align::Min) 包裹：cross_align=Min 时
-                // vertical_align()=Min，不触发 next_frame_ignore_wrap 里 “Center 时 frame 填到
-                // available” 的填充，避免父 Center 把 frame 抬到 26 之外。
-                let bar_height = 8.0;
-                let bar_width = 46.0;
-                let response = ui
-                    .allocate_ui_with_layout(
-                        egui::vec2(bar_width, bar_height),
-                        egui::Layout::left_to_right(egui::Align::Min),
-                        |ui| {
-                            ui.add(
-                                egui::ProgressBar::new(value as f32)
-                                    .desired_width(bar_width)
-                                    .desired_height(bar_height),
-                            )
-                        },
-                    )
-                    .inner;
-                if !text.is_empty() {
-                    ui.label(egui::RichText::new(text).color(theme::text_secondary()));
-                }
-                with_tooltip(response, item.tooltip.as_deref());
-            }
+            "progress" => self.ui_contribution_progress(ui, &item, &state_key),
             "toggle" => {
                 let current = self
                     .contribution_states
@@ -270,6 +226,52 @@ impl WorkbenchApp {
         }
     }
 
+    fn ui_contribution_progress(
+        &self,
+        ui: &mut egui::Ui,
+        item: &ResolvedUiContribution,
+        state_key: &str,
+    ) {
+        let Some(state) = self
+            .contribution_states
+            .get(state_key)
+            .or_else(|| (!item.default.is_null()).then_some(&item.default))
+        else {
+            return;
+        };
+        let value = state
+            .get("value")
+            .and_then(|v| v.as_f64())
+            .or_else(|| state.as_f64())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        let text = state.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        if state.get("visible").and_then(|v| v.as_bool()) == Some(false)
+            || (value <= 0.0 && text.is_empty())
+        {
+            return;
+        }
+        // ProgressBar 默认高 30px 会撑破 26px 状态栏；必须显式 desired_height，
+        // 并用 left_to_right(Min) 避免父 Center 在 next_frame_ignore_wrap 里填充 frame。
+        let (bar_height, bar_width) = (8.0, 46.0);
+        let response = ui
+            .allocate_ui_with_layout(
+                egui::vec2(bar_width, bar_height),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.add(
+                        egui::ProgressBar::new(value as f32)
+                            .desired_width(bar_width)
+                            .desired_height(bar_height),
+                    )
+                },
+            )
+            .inner;
+        if !text.is_empty() {
+            ui.label(egui::RichText::new(text).color(theme::text_secondary()));
+        }
+        with_tooltip(response, item.tooltip.as_deref());
+    }
     fn publish_ui_contribution_action(&mut self, item: &ResolvedUiContribution) {
         self.authorize_send_input_file_if_needed(item);
         if item.slot.starts_with("send.") && item.record_send_input {
@@ -289,7 +291,6 @@ impl WorkbenchApp {
             self.publish_plugin_command_execute(&item.plugin_id, command, &payload);
         }
     }
-
     fn authorize_send_input_file_if_needed(&mut self, item: &ResolvedUiContribution) {
         if !item.slot.starts_with("send.") {
             return;

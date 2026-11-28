@@ -1,3 +1,5 @@
+//! 共享状态栏左半部内容与动作：连接端口、DTR/RTS。
+
 use egui::{Color32, Ui};
 
 use crate::design;

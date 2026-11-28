@@ -1,3 +1,5 @@
+//! 应用命令副作用：端口切换/刷新、自动重连调度与状态通知。
+
 use crate::app::WorkbenchApp;
 use crate::reconnect::{RECONNECT_MAX_ATTEMPTS, ReconnectOutcome};
 use crate::state::PendingPortOpenNotice;
@@ -243,8 +245,7 @@ impl WorkbenchApp {
         self.sync_ports_from_workbench(show_status);
     }
 
-    /// 将 Workbench 已经完成的后台刷新结果同步到 egui 状态。
-    /// 这里仅做小型状态合并，不访问串口硬件。
+    /// 将 Workbench 的后台刷新结果同步到 egui 状态；只做状态合并，不访问硬件。
     pub(crate) fn sync_ports_from_workbench(&mut self, show_status: bool) {
         // 初始/周期刷新尚未完成时，Workbench 的旧列表可能还是空的；不能因此
         // 把配置中的 selected_port 误判为拔出。
@@ -256,46 +257,15 @@ impl WorkbenchApp {
             return;
         }
 
-        let old_names: BTreeSet<String> = self
-            .serial
-            .ports
-            .iter()
-            .map(|port| port.id.to_string())
-            .collect();
-
         let old_selected = self.serial.selected_port.clone();
-        let mut new_ports = self.workbench.query_transport().ports;
-        for network in &self.serial.network_ports {
-            let name = network.display_name();
-            if !new_ports.iter().any(|port| port.id.as_str() == name) {
-                new_ports.push(tool_application::query::PortView::network(name));
-            }
-        }
-        new_ports.sort_by_key(|port| tool_transport::natural_sort_key(port.id.as_str()));
-        let new_names: BTreeSet<String> =
-            new_ports.iter().map(|port| port.id.to_string()).collect();
-        let added_ports: Vec<String> = new_names.difference(&old_names).cloned().collect();
-        let removed_ports: Vec<String> = old_names.difference(&new_names).cloned().collect();
-
-        self.serial.ports = new_ports;
-        let port_items: Vec<tool_panels::PortItem> = self
-            .serial
-            .ports
-            .iter()
-            .map(|port| tool_panels::PortItem {
-                port_name: port.id.to_string(),
-            })
-            .collect();
-        self.dynamic_panels.set_ports(&port_items);
-
+        let (new_names, added_ports, removed_ports) = self.merge_workbench_ports();
         let selected_still_exists = self
             .serial
             .selected_port
             .as_ref()
             .is_some_and(|selected| new_names.contains(selected));
 
-        // 端口从系统列表里消失：**任何**已打开却没了的端口都算失联，不只是选中的那个。
-        // 从前只检查 `selected_port`，于是"拔了另一个已打开的端口"既不报警也不重连。
+        // 端口消失：任何已打开却不在新列表中的端口都算失联，不只是选中的那个。
         if !selected_still_exists && let Some(selected) = self.serial.selected_port.clone() {
             if self.workbench.transport_status(&selected).open {
                 self.set_status_force(
@@ -343,6 +313,37 @@ impl WorkbenchApp {
         } else if self.serial.selected_port != old_selected {
             self.set_status_force(StatusLevel::Info, "请选择串口");
         }
+    }
+    fn merge_workbench_ports(&mut self) -> (BTreeSet<String>, Vec<String>, Vec<String>) {
+        let old_names: BTreeSet<String> = self
+            .serial
+            .ports
+            .iter()
+            .map(|port| port.id.to_string())
+            .collect();
+        let mut new_ports = self.workbench.query_transport().ports;
+        for network in &self.serial.network_ports {
+            let name = network.display_name();
+            if !new_ports.iter().any(|port| port.id.as_str() == name) {
+                new_ports.push(tool_application::query::PortView::network(name));
+            }
+        }
+        new_ports.sort_by_key(|port| tool_transport::natural_sort_key(port.id.as_str()));
+        let new_names: BTreeSet<String> =
+            new_ports.iter().map(|port| port.id.to_string()).collect();
+        let added_ports: Vec<String> = new_names.difference(&old_names).cloned().collect();
+        let removed_ports: Vec<String> = old_names.difference(&new_names).cloned().collect();
+        self.serial.ports = new_ports;
+        let port_items: Vec<tool_panels::PortItem> = self
+            .serial
+            .ports
+            .iter()
+            .map(|port| tool_panels::PortItem {
+                port_name: port.id.to_string(),
+            })
+            .collect();
+        self.dynamic_panels.set_ports(&port_items);
+        (new_names, added_ports, removed_ports)
     }
 
     pub(crate) fn open_selected_port(&mut self) {

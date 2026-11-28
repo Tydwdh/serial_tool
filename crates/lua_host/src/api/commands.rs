@@ -1,4 +1,8 @@
 //! `ctx.commands.*` — 插件命令注册与执行 API。
+//!
+//! 注册/注销改的是 `__plugin_commands` 全局表，同时向管理面广播注册表变化；`execute`
+//! 走总线上的 `plugin.command.execute` 事件，由事件循环分发给本插件（或其它插件）的
+//! 处理函数。
 
 use mlua::{Function, Lua, Table, Value, Variadic};
 use serde_json::json;
@@ -16,9 +20,25 @@ pub(crate) fn create_commands_api(
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
 
+    register_register_api(lua, &table, &bus, &source, &plugin_id)?;
+    register_unregister_api(lua, &table, &bus, &source, &plugin_id)?;
+    register_list_api(lua, &table)?;
+    register_execute_api(lua, &table, bus, source, plugin_id)?;
+
+    Ok(table)
+}
+
+/// `register(command, handler)`：写入命令表并广播 `plugin.command.registered`。
+fn register_register_api(
+    lua: &Lua,
+    table: &Table,
+    bus: &DataBus,
+    source: &str,
+    plugin_id: &str,
+) -> mlua::Result<()> {
     let reg_bus = bus.clone();
-    let reg_source = source.clone();
-    let reg_pid = plugin_id.clone();
+    let reg_source = source.to_owned();
+    let reg_pid = plugin_id.to_owned();
 
     table.set(
         "register",
@@ -39,9 +59,20 @@ pub(crate) fn create_commands_api(
         })?,
     )?;
 
+    Ok(())
+}
+
+/// `unregister(command)`：清除命令表条目并广播 `plugin.command.unregistered`。
+fn register_unregister_api(
+    lua: &Lua,
+    table: &Table,
+    bus: &DataBus,
+    source: &str,
+    plugin_id: &str,
+) -> mlua::Result<()> {
     let unreg_bus = bus.clone();
-    let unreg_source = source.clone();
-    let unreg_pid = plugin_id.clone();
+    let unreg_source = source.to_owned();
+    let unreg_pid = plugin_id.to_owned();
 
     table.set(
         "unregister",
@@ -62,6 +93,11 @@ pub(crate) fn create_commands_api(
         })?,
     )?;
 
+    Ok(())
+}
+
+/// `list()`：返回已注册命令名数组。
+fn register_list_api(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.set(
         "list",
         lua.create_function(|lua, ()| {
@@ -79,7 +115,17 @@ pub(crate) fn create_commands_api(
         })?,
     )?;
 
-    let execute_bus = bus;
+    Ok(())
+}
+
+/// `execute(command, args)`：发布 `plugin.command.execute`，由事件循环回调处理函数。
+fn register_execute_api(
+    lua: &Lua,
+    table: &Table,
+    bus: DataBus,
+    source: String,
+    plugin_id: String,
+) -> mlua::Result<()> {
     table.set(
         "execute",
         lua.create_function(move |_lua, values: Variadic<Value>| {
@@ -92,7 +138,7 @@ pub(crate) fn create_commands_api(
             let args = values.get(1).cloned().unwrap_or(Value::Nil);
             let args = lua_value_to_json(args).unwrap_or(serde_json::Value::Null);
 
-            execute_bus.publish(Event::new(
+            bus.publish(Event::new(
                 topics::PLUGIN_COMMAND_EXECUTE,
                 source.clone(),
                 Direction::Internal,
@@ -108,7 +154,7 @@ pub(crate) fn create_commands_api(
         })?,
     )?;
 
-    Ok(table)
+    Ok(())
 }
 
 /// 向管理面广播命令注册表的变化（注册 / 注销共用，只有 topic 不同）。

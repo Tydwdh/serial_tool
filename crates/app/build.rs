@@ -1,5 +1,5 @@
 #[cfg(windows)]
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 插件和主题不是 Rust 源码，但它们会被复制到 exe 旁边并在运行时加载。
     // 声明目录依赖，避免只改 Lua/manifest 后 target/<profile>/plugins 仍停留在旧版本。
     println!("cargo:rerun-if-changed=../../plugins");
@@ -20,11 +20,12 @@ fn main() {
     resource.set("OriginalFilename", "hardware-workbench-app.exe");
     resource.set("LegalCopyright", "Copyright (c) 2026 Tydwdh");
 
-    resource.compile().expect("failed to embed Windows icon");
+    resource.compile()?;
 
     // 将项目 plugins/ 目录复制到输出目录，确保 exe 旁有最新的插件脚本。
     sync_plugins();
     sync_themes();
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -68,7 +69,10 @@ fn copy_dir(src: &std::path::Path, dest: &std::path::Path) -> Result<(), std::io
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
         let path = entry.path();
-        let dest_path = dest.join(path.file_name().unwrap());
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let dest_path = dest.join(name);
         if path.is_dir() {
             std::fs::create_dir_all(&dest_path)?;
             copy_dir(&path, &dest_path)?;

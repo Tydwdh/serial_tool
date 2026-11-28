@@ -340,9 +340,7 @@ impl DropContext {
             return;
         }
 
-        if behavior.is_container_kind_allowed(ContainerKind::Horizontal)
-            && tile.kind() != Some(ContainerKind::Horizontal)
-        {
+        if tile.kind() != Some(ContainerKind::Horizontal) {
             self.suggest_rect(
                 InsertionPoint::new(parent_id, ContainerInsertion::Horizontal(0)),
                 rect.split_left_right_at_fraction(0.5).0,
@@ -353,9 +351,7 @@ impl DropContext {
             );
         }
 
-        if behavior.is_container_kind_allowed(ContainerKind::Vertical)
-            && tile.kind() != Some(ContainerKind::Vertical)
-        {
+        if tile.kind() != Some(ContainerKind::Vertical) {
             // Edge strips rather than half the tile: a half-height target sits
             // right where the tab-group target is, so it got hit by accident.
             self.suggest_rect(
@@ -370,7 +366,7 @@ impl DropContext {
             );
         }
 
-        if behavior.is_container_kind_allowed(ContainerKind::Tabs) {
+        {
             self.suggest_rect(
                 InsertionPoint::new(parent_id, ContainerInsertion::Tabs(usize::MAX)),
                 rect.split_top_bottom_at_y(rect.top() + behavior.tab_bar_height(style))

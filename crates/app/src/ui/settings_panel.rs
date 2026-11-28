@@ -1,3 +1,5 @@
+//! 设置面板：工作区、外观、网络、数据、插件设置与恢复默认。
+
 use crate::app::WorkbenchApp;
 use crate::bootstrap::apply_theme;
 use crate::config::config_path;

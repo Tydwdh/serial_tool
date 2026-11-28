@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tool_core::{Event, LogLevel, parse_gcode_response};
 use tool_databus::DataBus;
-use tungstenite::Message;
+use tungstenite::{Message, WebSocket};
 
 pub use tool_core::NetworkSerialConfig;
 
@@ -78,41 +78,77 @@ fn network_worker_loop(context: NetworkWorkerContext) {
     // return/尾部，worker 一旦 panic 就整体跳过，网络端口变成不可重开的僵尸。
     let _alive_guard = crate::AliveGuard(Arc::clone(&alive));
     let port_name = crate::extract_port(&source);
-    let wake = || {
-        if let Some(w) = &waker {
-            w.wake();
+
+    let Some(mut ws) = connect_websocket(&config, &stop, &bus, &port_name, &connecting) else {
+        return;
+    };
+
+    let mut next_id: u64 = 2;
+    loop {
+        if !drain_network_commands(
+            &mut ws,
+            &command_rx,
+            &mut next_id,
+            &bus,
+            &source,
+            &port_name,
+            &waker,
+        ) {
+            return;
         }
+
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        if !pump_network_incoming(&mut ws, &bus, &source, &port_name, &waker) {
+            return;
+        }
+    }
+    // 正常关闭：发送 Close 帧后释放连接
+    let _ = ws.close(None);
+}
+
+/// 建立 TCP + WebSocket 连接并发送 identify；任何失败都发日志、清 `connecting` 后返回
+/// `None`。`stop` 在连接期间被置位时同样返回 `None`（与拆分前一致：此时 `connecting`
+/// 仍为 true，但 worker 已退出，`status_for` 因 `alive` 为 false 报 closed）。
+fn connect_websocket(
+    config: &NetworkSerialConfig,
+    stop: &AtomicBool,
+    bus: &DataBus,
+    port_name: &str,
+    connecting: &AtomicBool,
+) -> Option<WebSocket<TcpStream>> {
+    let connect_failed = |reason: String| {
+        publish_network_error(bus, port_name, format_args!("连接失败：{reason}"));
+        connecting.store(false, Ordering::Release);
     };
     let url = format!("ws://{}:{}/websocket", config.host, config.port);
 
     // 带超时建立 TCP 连接：拒绝时立即失败；无响应（如 Windows 端口释放延迟）
     // 最多等待 2 秒，避免 worker 永久挂起导致端口无法关闭。
     // 所有失败分支保留具体错误原因，便于用户排障。
-    let connect_failed = |reason: String| {
-        publish_network_error(&bus, &port_name, format_args!("连接失败：{reason}"));
-        connecting.store(false, Ordering::Release);
-    };
     let mut addrs = match (config.host.as_str(), config.port).to_socket_addrs() {
         Ok(addrs) => addrs,
         Err(error) => {
             connect_failed(format!("DNS 解析失败：{error}"));
-            return;
+            return None;
         }
     };
     let Some(addr) = addrs.next() else {
         connect_failed(format!("无法解析主机名 {}", config.host));
-        return;
+        return None;
     };
     let tcp = match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
         Ok(tcp) => tcp,
         Err(error) => {
             connect_failed(format!("TCP 连接失败：{error}"));
-            return;
+            return None;
         }
     };
     // 连接期间用户点击取消：直接退出
     if stop.load(Ordering::Acquire) {
-        return;
+        return None;
     }
 
     // 握手也必须受超时约束：对端接受 TCP 后不回 101 时，tungstenite::client
@@ -125,7 +161,7 @@ fn network_worker_loop(context: NetworkWorkerContext) {
         Ok((ws, _)) => ws,
         Err(error) => {
             connect_failed(format!("WebSocket 握手失败：{error}"));
-            return;
+            return None;
         }
     };
     // 连接成功：清除连接中标记
@@ -137,6 +173,109 @@ fn network_worker_loop(context: NetworkWorkerContext) {
         .set_read_timeout(Some(Duration::from_millis(100)));
     let _ = ws.get_ref().set_write_timeout(Some(Duration::from_secs(5)));
 
+    send_identify(&mut ws, config);
+    Some(ws)
+}
+
+/// 排空已接受的命令。返回 `false` 表示连接已失效，worker 必须退出。
+fn drain_network_commands(
+    ws: &mut WebSocket<TcpStream>,
+    command_rx: &Receiver<SerialCommand>,
+    next_id: &mut u64,
+    bus: &DataBus,
+    source: &str,
+    port_name: &str,
+    waker: &Option<Arc<dyn RepaintWaker>>,
+) -> bool {
+    // 先排空已接受的命令，再检查 stop：关闭请求到达时不能把已入队的
+    // 写入直接丢掉（调用方可能正等它的 completion）。
+    while let Ok(command) = command_rx.try_recv() {
+        let (bytes, completion) = match command {
+            SerialCommand::Write { bytes, completion } => (bytes, completion),
+            SerialCommand::SetDtr { completion, .. } | SerialCommand::SetRts { completion, .. } => {
+                if let Some(completion) = completion {
+                    // 这里的 `other` 不是第 42 轮删掉的那种"重新包装"：网络串口从来没有
+                    // 过 io::Error 可丢，文案就是它的全部信息，等待方看到的仍是
+                    // `IO 错误：网络串口不支持 DTR/RTS`。
+                    let _ = completion.send(Err(io::Error::other("网络串口不支持 DTR/RTS")));
+                }
+                continue;
+            }
+        };
+        let script = String::from_utf8_lossy(&bytes).into_owned();
+        if script.trim().is_empty() {
+            if let Some(completion) = completion {
+                let _ = completion.send(Ok(()));
+            }
+            continue;
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "printer.gcode.script",
+            "params": { "script": script },
+            "id": *next_id,
+        });
+        *next_id += 1;
+        match ws.send(Message::text(request.to_string())) {
+            Ok(()) => {
+                bus.publish(serial_tx_event(source.to_owned(), bytes));
+                wake_if_any(waker);
+                if let Some(completion) = completion {
+                    let _ = completion.send(Ok(()));
+                }
+            }
+            Err(error) => {
+                if let Some(completion) = completion {
+                    // `tungstenite::Error` 本身不是 `io::Error`：这里第一次造出错误，
+                    // kind 一直是 `Other`，等待方那句 `IO 错误：…` 逐字不变。
+                    // 想再进一步（`tungstenite::Error::Io(inner)` 时把 inner 的 kind 交给
+                    // 等待方）会改动用户可见的框架句，属于产品决定，本轮不顺手做。
+                    let _ = completion.send(Err(io::Error::other(error.to_string())));
+                }
+                publish_network_error(bus, port_name, format_args!("发送失败：{error}"));
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// 接收一条消息，只转发 gcode_response。返回 `false` 表示连接已断开。
+fn pump_network_incoming(
+    ws: &mut WebSocket<TcpStream>,
+    bus: &DataBus,
+    source: &str,
+    port_name: &str,
+    waker: &Option<Arc<dyn RepaintWaker>>,
+) -> bool {
+    match ws.read() {
+        Ok(Message::Text(text)) => {
+            if let Some(content) = parse_gcode_response(text.as_str()) {
+                let mut data = content.into_bytes();
+                data.push(b'\n');
+                bus.publish(serial_rx_event(source.to_owned(), data));
+                wake_if_any(waker);
+            }
+        }
+        Ok(Message::Ping(payload)) => {
+            let _ = ws.send(Message::Pong(payload));
+        }
+        Ok(_) => {}
+        Err(tungstenite::Error::Io(error))
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) => {}
+        Err(error) => {
+            publish_network_error(bus, port_name, format_args!("连接断开：{error}"));
+            return false;
+        }
+    }
+    true
+}
+
+/// 发送 Moonraker 的 `server.connection.identify`（失败不影响功能）。
+fn send_identify(ws: &mut WebSocket<TcpStream>, config: &NetworkSerialConfig) {
     // 自我标识（Moonraker 系服务器允许客户端 announce，失败不影响功能）。
     // API key 由旧版 Native UI 已经允许配置，必须和 Web capability 使用
     // 同一字段，否则两个 composition root 的认证行为会不一致。
@@ -155,92 +294,12 @@ fn network_worker_loop(context: NetworkWorkerContext) {
         "id": 1,
     });
     let _ = ws.send(Message::text(identify.to_string()));
+}
 
-    let mut next_id: u64 = 2;
-    loop {
-        // 先排空已接受的命令，再检查 stop：关闭请求到达时不能把已入队的
-        // 写入直接丢掉（调用方可能正等它的 completion）。
-        while let Ok(command) = command_rx.try_recv() {
-            let (bytes, completion) = match command {
-                SerialCommand::Write { bytes, completion } => (bytes, completion),
-                SerialCommand::SetDtr { completion, .. }
-                | SerialCommand::SetRts { completion, .. } => {
-                    if let Some(completion) = completion {
-                        // 这里的 `other` 不是第 42 轮删掉的那种"重新包装"：网络串口从来没有
-                        // 过 io::Error 可丢，文案就是它的全部信息，等待方看到的仍是
-                        // `IO 错误：网络串口不支持 DTR/RTS`。
-                        let _ = completion.send(Err(io::Error::other("网络串口不支持 DTR/RTS")));
-                    }
-                    continue;
-                }
-            };
-            let script = String::from_utf8_lossy(&bytes).into_owned();
-            if script.trim().is_empty() {
-                if let Some(completion) = completion {
-                    let _ = completion.send(Ok(()));
-                }
-                continue;
-            }
-            let request = serde_json::json!({
-                "jsonrpc": "2.0",
-                "method": "printer.gcode.script",
-                "params": { "script": script },
-                "id": next_id,
-            });
-            next_id += 1;
-            match ws.send(Message::text(request.to_string())) {
-                Ok(()) => {
-                    bus.publish(serial_tx_event(source.clone(), bytes));
-                    wake();
-                    if let Some(completion) = completion {
-                        let _ = completion.send(Ok(()));
-                    }
-                }
-                Err(error) => {
-                    if let Some(completion) = completion {
-                        // `tungstenite::Error` 本身不是 `io::Error`：这里第一次造出错误，
-                        // kind 一直是 `Other`，等待方那句 `IO 错误：…` 逐字不变。
-                        // 想再进一步（`tungstenite::Error::Io(inner)` 时把 inner 的 kind 交给
-                        // 等待方）会改动用户可见的框架句，属于产品决定，本轮不顺手做。
-                        let _ = completion.send(Err(io::Error::other(error.to_string())));
-                    }
-                    publish_network_error(&bus, &port_name, format_args!("发送失败：{error}"));
-                    return;
-                }
-            }
-        }
-
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-
-        // 接收：只转发 gcode_response
-        match ws.read() {
-            Ok(Message::Text(text)) => {
-                if let Some(content) = parse_gcode_response(text.as_str()) {
-                    let mut data = content.into_bytes();
-                    data.push(b'\n');
-                    bus.publish(serial_rx_event(source.clone(), data));
-                    wake();
-                }
-            }
-            Ok(Message::Ping(payload)) => {
-                let _ = ws.send(Message::Pong(payload));
-            }
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) => {}
-            Err(error) => {
-                publish_network_error(&bus, &port_name, format_args!("连接断开：{error}"));
-                return;
-            }
-        }
+fn wake_if_any(waker: &Option<Arc<dyn RepaintWaker>>) {
+    if let Some(w) = waker {
+        w.wake();
     }
-    // 正常关闭：发送 Close 帧后释放连接
-    let _ = ws.close(None);
 }
 
 #[cfg(test)]

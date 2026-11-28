@@ -115,7 +115,9 @@ fn compile_cached_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
 
     static CACHE: LazyLock<Mutex<std::collections::HashMap<String, Option<Arc<regex::Regex>>>>> =
         LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-    let mut map = CACHE.lock().expect("regex cache poisoned");
+    let mut map = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if map.len() >= REGEX_CACHE_MAX_ENTRIES {
         map.clear();
     }

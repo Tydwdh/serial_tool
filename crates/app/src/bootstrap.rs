@@ -1,3 +1,5 @@
+//! 路径、字体与主题样式装配。
+
 use eframe::egui;
 use std::path::PathBuf;
 use tool_panels::theme;

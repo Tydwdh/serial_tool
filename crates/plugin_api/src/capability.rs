@@ -1,3 +1,5 @@
+//! 插件能力与权限集合：permission → capability 映射与 ctx 域准入。
+
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};

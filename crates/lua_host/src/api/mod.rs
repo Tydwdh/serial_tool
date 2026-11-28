@@ -1,3 +1,5 @@
+//! Lua `ctx.*` API 模块入口。
+
 pub mod bus;
 pub mod commands;
 pub mod config;

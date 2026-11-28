@@ -91,7 +91,12 @@ fn uninstaller_covers_quarantined_corrupt_backups() {
 
 #[test]
 fn uninstaller_cleans_updater_files_inside_the_install_directory() {
-    let updater = read("crates/updater/src/lib.rs");
+    let updater = [
+        read("crates/updater/src/lib.rs"),
+        read("crates/updater/src/helper.rs"),
+        read("crates/updater/src/pending.rs"),
+    ]
+    .join("\n");
     let section = uninstall_delete_section();
     // `.exe.bak` 只在替换成功时删；探测文件在进程被强杀时留在原地。
     assert!(

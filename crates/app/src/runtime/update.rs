@@ -1,3 +1,5 @@
+//! 桌面自动更新调度：检查/下载结果收割、pinned SHA 校验与重启交接。
+
 use crate::app::WorkbenchApp;
 use crate::state::{CheckResult, cached_check_result};
 use std::sync::Arc;
@@ -12,58 +14,83 @@ impl WorkbenchApp {
     #[cfg(not(target_os = "linux"))]
     fn tick_update_desktop(&mut self) {
         // 从 Arc 读取下载进度
-        if let Some(ref progress_arc) = self.update_state.download_progress_arc {
+        if let Some(progress_arc) = &self.update_state.download_progress_arc {
             let raw = progress_arc.load(std::sync::atomic::Ordering::Relaxed);
             self.update_state.download_progress = raw as f32 / 1000.0;
         }
+        if !self.restart_for_update() {
+            return;
+        }
+        self.harvest_update_results();
 
-        // 1. 用户点击"更新并重启"
-        if self.update_state.want_restart {
-            // manifest 写 update.json 带来的 pinned 摘要，而非下载自算值：
-            // 后者只会把校验退化成"下载内容跟下载内容比"。
-            // 可用性判定与下载侧共用同一个 gate（`UpdateState::pinned_update_sha256`）。
-            let Some((version, sha256)) = self
-                .update_state
-                .latest_version
-                .as_ref()
-                .zip(self.update_state.pinned_update_sha256())
-                .map(|(version, pin)| (version.clone(), pin.to_owned()))
-            else {
-                self.update_state.want_restart = false;
-                self.update_state.error = Some("更新信息不完整，请重新下载更新".into());
-                return;
-            };
-
-            if let Err(e) = self.save_config() {
-                log::warn!("save_config failed: {e}")
-            }
-
-            if let Err(e) = tool_updater::write_update_manifest(&version, &sha256) {
-                log::error!("write_update_manifest failed: {e}");
-                self.update_state.want_restart = false;
-                self.update_state.error = Some(format!("写入更新标记失败：{e}"));
-                return;
-            }
-
-            let exe_path = match std::env::current_exe() {
-                Ok(path) => path,
-                Err(e) => {
-                    self.update_state.want_restart = false;
-                    self.update_state.error = Some(format!("定位当前程序失败：{e}"));
-                    return;
-                }
-            };
-
-            if let Err(e) = tool_updater::launch_update_helper(&exe_path) {
-                log::error!("launch_update_helper failed: {e}");
-                self.update_state.want_restart = false;
-                self.update_state.error = Some(format!("启动更新助手失败：{e}"));
-                return;
-            }
-
-            std::process::exit(0);
+        // 4. 首次自动检查（非强制时考虑 24h 缓存）
+        if !self.update_state.checking
+            && self.update_state.check_handle.is_none()
+            && self.update_state.error.is_none()
+            && self.update_state.latest_version.is_none()
+            && !self.update_state.force_check
+        {
+            self.start_update_check(false);
         }
 
+        // 5. 用户手动触发检查
+        if self.update_state.force_check
+            && !self.update_state.checking
+            && self.update_state.check_handle.is_none()
+        {
+            self.start_update_check(true);
+        }
+    }
+
+    /// 处理"更新并重启"；`false` 表示本帧停止后续收割（与原先的早退一致）。
+    fn restart_for_update(&mut self) -> bool {
+        if !self.update_state.want_restart {
+            return true;
+        }
+        // manifest 的 pinned 摘要才可信；下载自算值等于没校验，判定共用同一 gate。
+        let Some((version, sha256)) = self
+            .update_state
+            .latest_version
+            .as_ref()
+            .zip(self.update_state.pinned_update_sha256())
+            .map(|(version, pin)| (version.clone(), pin.to_owned()))
+        else {
+            self.update_state.want_restart = false;
+            self.update_state.error = Some("更新信息不完整，请重新下载更新".into());
+            return false;
+        };
+        if let Err(e) = self.save_config() {
+            log::warn!("save_config failed: {e}")
+        }
+
+        if let Err(e) = tool_updater::write_update_manifest(&version, &sha256) {
+            log::error!("write_update_manifest failed: {e}");
+            self.update_state.want_restart = false;
+            self.update_state.error = Some(format!("写入更新标记失败：{e}"));
+            return false;
+        }
+
+        let exe_path = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(e) => {
+                self.update_state.want_restart = false;
+                self.update_state.error = Some(format!("定位当前程序失败：{e}"));
+                return false;
+            }
+        };
+
+        if let Err(e) = tool_updater::launch_update_helper(&exe_path) {
+            log::error!("launch_update_helper failed: {e}");
+            self.update_state.want_restart = false;
+            self.update_state.error = Some(format!("启动更新助手失败：{e}"));
+            return false;
+        }
+
+        std::process::exit(0);
+    }
+
+    /// 收割检查/下载线程结果；未完成的 handle 放回原位等待下一帧。
+    fn harvest_update_results(&mut self) {
         // 2. 收割检查线程结果
         if let Some(handle) = self.update_state.check_handle.take() {
             if handle.is_finished() {
@@ -104,10 +131,8 @@ impl WorkbenchApp {
         if let Some(handle) = self.update_state.download_handle.take() {
             if handle.is_finished() {
                 match handle.join() {
-                    // 线程回传的正是"下载流自算的 SHA256"：它在
-                    // `download_to_file_verified` 里已经跟 pinned 值比过了，比不过
-                    // 就走 Err 分支，因此这里没有第二个用途 —— 刻意丢弃，不存字段
-                    // （理由见 `UpdateState::expected_sha256` 的注释）。
+                    // 线程回传的下载流自算 SHA256 已在 `download_to_file_verified`
+                    // 里与 pinned 值比对，失败走 Err；这里刻意丢弃，不存字段。
                     Ok(Ok(_)) => {
                         self.update_state.downloading = false;
                         self.update_state.download_progress = 1.0;
@@ -129,24 +154,6 @@ impl WorkbenchApp {
                 self.update_state.download_handle = Some(handle);
             }
         }
-
-        // 4. 首次自动检查（非强制时考虑 24h 缓存）
-        if !self.update_state.checking
-            && self.update_state.check_handle.is_none()
-            && self.update_state.error.is_none()
-            && self.update_state.latest_version.is_none()
-            && !self.update_state.force_check
-        {
-            self.start_update_check(false);
-        }
-
-        // 5. 用户手动触发检查
-        if self.update_state.force_check
-            && !self.update_state.checking
-            && self.update_state.check_handle.is_none()
-        {
-            self.start_update_check(true);
-        }
     }
 
     /// 启动后台检查更新线程。
@@ -161,12 +168,10 @@ impl WorkbenchApp {
         );
 
         self.update_state.check_handle = Some(std::thread::spawn(move || {
-            // 先检查 24h 缓存（非强制时）。命中条件（未过期 + 缓存的 sha256 是真实
-            // pinned 值）抽在 `state::cached_check_result` 里，那里有单测直接覆盖。
+            // 24h 缓存命中条件抽在 `state::cached_check_result`，那里有单测覆盖。
             if let Some(cached) = cached_check_result(tool_updater::read_check_cache, force) {
                 return Ok(cached);
             }
-
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -178,7 +183,6 @@ impl WorkbenchApp {
                     &network,
                 )
                 .await?;
-
                 let had_update =
                     tool_updater::update_info::is_newer_version(&info.version, &current_version);
 
@@ -217,15 +221,12 @@ impl WorkbenchApp {
             return;
         };
 
-        // 下载前必须已拿到 update.json 的 pinned 摘要；缺失或非法一律拒绝，
-        // 绝不回退到"下完再自算"——那等于没有校验。判定本身在
-        // `UpdateState::pinned_update_sha256`，那里有单测直接覆盖。
+        // 下载前必须已拿到 update.json 的 pinned 摘要；缺失/非法一律拒绝，绝不回退自算。
         let Some(expected_sha256) = self.update_state.pinned_update_sha256().map(str::to_owned)
         else {
             self.update_state.error = Some("更新清单未提供合法的包摘要，已拒绝下载".into());
             return;
         };
-
         self.update_state.downloading = true;
         self.update_state.download_progress = 0.0;
         self.update_state.error = None;

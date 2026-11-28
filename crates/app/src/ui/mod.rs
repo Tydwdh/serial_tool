@@ -1,3 +1,5 @@
+//! UI 模块入口与 native 端口条目投影。
+
 mod bottom_panel;
 mod contributions;
 mod device_panel;

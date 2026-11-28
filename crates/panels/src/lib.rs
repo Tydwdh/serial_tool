@@ -1,3 +1,5 @@
+//! 面板 crate 根与共享工具：事件摄入上限、丢包轮次、格式化与截断。
+
 mod attitude;
 mod chart;
 mod data_settings;

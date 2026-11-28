@@ -1,3 +1,5 @@
+//! 每 60 秒自动保存工作区配置。
+
 use crate::app::WorkbenchApp;
 use eframe::egui;
 

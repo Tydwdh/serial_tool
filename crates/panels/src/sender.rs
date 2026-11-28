@@ -6,10 +6,11 @@
 
 use egui::widgets::text_edit::TextEditState;
 use egui::{Id, Ui};
-use egui_material_icons::icons::{ICON_DELETE, ICON_DELETE_SWEEP};
 
 use crate::design::{self, combo_slot};
-use crate::theme;
+
+mod actions;
+mod history;
 
 // 行尾符表已收进 `tool-core`（桌面与浏览器设置共用同一份持久化形状）；
 // 这里保留旧名字，使 `tool_panels::SendLineEnding` 继续可导入。
@@ -318,137 +319,16 @@ fn render_actions(ui: &mut Ui, view: &mut SendView<'_>, actions: &mut Vec<SendAc
     let can_send = view.target_open && !input.is_empty() && hex_error.is_none();
     let target = view.target_port.clone();
 
-    let render_main_row = |ui: &mut Ui, view: &mut SendView<'_>, actions: &mut Vec<SendAction>| {
-        if ui.button("清空").clicked() {
-            view.input.clear();
-            *view.error = None;
-            *view.periodic_send_count = 0;
-        }
-        render_history(ui, view);
-        for button in view.toolbar_buttons {
-            let response = ui.add_enabled(button.enabled, egui::Button::new(&button.title));
-            let response = if let Some(tooltip) = button.tooltip.as_deref() {
-                response.on_hover_text(tooltip)
-            } else {
-                response
-            };
-            if response.clicked() {
-                actions.push(SendAction::ActivateToolbar {
-                    plugin_id: button.plugin_id.clone(),
-                    contribution_id: button.contribution_id.clone(),
-                });
-            }
-        }
-        // 主按钮靠右；窄面板放不下时由 horizontal_wrapped 自动换到下一行。
-        let send_width = 64.0;
-        let gap = ui.spacing().item_spacing.x;
-        let remaining = (ui.max_rect().right() - ui.cursor().min.x).max(0.0);
-        ui.add_space((remaining - send_width - gap).max(0.0));
-        // 发送是主操作：蓝色实心按钮把它和同排的「清空 / 历史 / 插件」分开。
-        let (send_fill, send_stroke, send_text) = if can_send {
-            (theme::blue(), theme::blue(), egui::Color32::WHITE)
-        } else {
-            (theme::bg_tertiary(), theme::border(), theme::text_dimmed())
-        };
-        if ui
-            .add_enabled(
-                can_send,
-                egui::Button::new(egui::RichText::new("发送").strong().color(send_text))
-                    .fill(send_fill)
-                    .stroke(egui::Stroke::new(1.0, send_stroke))
-                    .corner_radius(design::CARD_RADIUS)
-                    .min_size(egui::vec2(64.0, design::CONTROL_HEIGHT)),
-            )
-            .on_disabled_hover_text(
-                hex_error
-                    .as_deref()
-                    .unwrap_or("请先连接串口并输入要发送的内容"),
-            )
-            .clicked()
-            && let Some(port) = target.clone()
-        {
-            if *view.hex_mode {
-                actions.push(SendAction::SendHex {
-                    port,
-                    hex: view.input.clone(),
-                    strict: *view.hex_strict,
-                });
-            } else {
-                actions.push(SendAction::SendText {
-                    port,
-                    text: format!("{}{}", view.input, view.line_ending.suffix()),
-                });
-            }
-            *view.periodic_send_count = 0;
-            *view.history_index = None;
-            view.saved_input.clear();
-        }
-    };
-
-    let render_secondary_row =
-        |ui: &mut Ui, view: &mut SendView<'_>, actions: &mut Vec<SendAction>| {
-            let interval = view.periodic_interval_ms.trim().to_owned();
-            let valid = interval
-                .parse::<f64>()
-                .map(|value| value > 0.0)
-                .unwrap_or(false);
-            let can_toggle = valid || *view.periodic_enabled;
-            if ui
-                .add_enabled(
-                    can_toggle,
-                    egui::Checkbox::new(view.periodic_enabled, "周期发送"),
-                )
-                .on_disabled_hover_text("请输入大于 0 的发送间隔")
-                .changed()
-            {
-                *view.periodic_send_count = 0;
-            }
-            if ui
-                .add(egui::TextEdit::singleline(view.periodic_interval_ms).desired_width(72.0))
-                .changed()
-            {
-                *view.periodic_send_count = 0;
-            }
-            ui.label("ms");
-            if !valid && *view.periodic_enabled {
-                ui.colored_label(crate::theme::yellow(), "间隔必须 > 0ms");
-            }
-            ui.separator();
-
-            let enabled = view.target_open && target.is_some();
-            ui.add_enabled_ui(enabled, |ui| {
-                if ui.checkbox(view.dtr, "DTR").changed()
-                    && let Some(port) = target.clone()
-                {
-                    actions.push(SendAction::SetDtr {
-                        port,
-                        value: *view.dtr,
-                    });
-                }
-                if ui.checkbox(view.rts, "RTS").changed()
-                    && let Some(port) = target.clone()
-                {
-                    actions.push(SendAction::SetRts {
-                        port,
-                        value: *view.rts,
-                    });
-                }
-            });
-
-            if *view.hex_mode && !input.is_empty() {
-                ui.monospace(format!("HEX: {}", hex_preview(&input)));
-            }
-            if let Some(error) = hex_error.as_deref() {
-                ui.colored_label(crate::theme::red(), error);
-            }
-        };
-
     // 主操作行与次操作行一律换行：插件贡献的按钮（G文件/G单条/暂停恢复/取消等）
     // 会把行撑过可用宽度，用横向 ScrollArea 会把它们裁到视野外，只能靠拖动滚动条
     // 才能点到；换行则始终可见。
     // 主操作靠右：Linear 风格里 footer 的主按钮在右端，左侧留给次要动作。
-    design::toolbar(ui, |ui| render_main_row(ui, view, actions));
-    design::toolbar(ui, |ui| render_secondary_row(ui, view, actions));
+    design::toolbar(ui, |ui| {
+        actions::render_main_row(ui, view, actions, can_send, &target, hex_error.as_deref())
+    });
+    design::toolbar(ui, |ui| {
+        actions::render_secondary_row(ui, view, actions, &target, &input, hex_error.as_deref())
+    });
 }
 
 /// 历史弹层：标题 + 条数、过滤框、定高行列表、两步「清空全部」。
@@ -469,200 +349,24 @@ fn history_popup(ui: &mut Ui, view: &mut SendView<'_>) {
     ui.set_max_width(420.0);
     ui.spacing_mut().item_spacing.y = 4.0;
 
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("发送历史")
-                .strong()
-                .color(crate::theme::text_white()),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(format!("{} 条", view.history.len()))
-                    .small()
-                    .color(crate::theme::text_dimmed()),
-            );
-        });
-    });
-
+    history::header(ui, view.history.len());
     ui.add_space(2.0);
-    let search_response = ui
-        .add(
-            egui::TextEdit::singleline(view.history_search)
-                .hint_text("过滤历史")
-                .desired_width(f32::INFINITY),
-        )
-        .on_hover_text(crate::search::SearchQuery::hover_hint(
-            crate::search::SearchQuery::new(view.history_search, false)
-                .used_invalid_regex_fallback(),
-        ));
-    if !search_response.has_focus() {
-        search_response.request_focus();
-    }
+    history::search_field(ui, view.history_search);
     ui.add_space(2.0);
     ui.separator();
     ui.add_space(2.0);
 
-    // 过滤走共用 SearchQuery：与其它搜索入口一样认 `re:`。
-    let query = crate::search::SearchQuery::new(view.history_search, false);
-    let entries: Vec<String> = view
-        .history
-        .iter()
-        .filter(|item| query.is_empty() || query.matches(item))
-        .take(view.max_history)
-        .cloned()
-        .collect();
-
+    let entries = history::filtered_entries(view);
     if entries.is_empty() {
-        ui.vertical_centered(|ui| {
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new("无匹配项").color(crate::theme::text_dimmed()));
-            ui.add_space(12.0);
-        });
+        history::empty_state(ui);
     } else {
-        egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .show(ui, |ui| {
-                // item_spacing.y = 0：分隔线要贴在下一行顶边，否则它会悬在两行的
-                // 缝隙里，视觉上错位。列宽也在循环外取一次 —— 循环内 available_width
-                // 会随 min_rect 增长而变大，删除按钮就会越往下越靠右。
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let delete_width = 28.0;
-                let column_width = ui.available_width();
-                let text_width = (column_width - delete_width).max(60.0);
-                let galley_width = (text_width - 16.0).max(20.0);
-                let count = entries.len();
-                // 条目用不小于 15px 的正文，历史里多为命令原文，太小难读。
-                let body_size = ui
-                    .style()
-                    .text_styles
-                    .get(&egui::TextStyle::Body)
-                    .map_or(15.0, |body| body.size.max(15.0));
-                let font_id = egui::FontId::proportional(body_size);
-
-                for (index, item) in entries.iter().enumerate() {
-                    // 按 \n 拆段，每段独立按列宽排版（Truncate 只丢弃溢出的字形，egui 不补
-                    // 省略号），再垂直拼接。
-                    let segments: Vec<std::sync::Arc<egui::Galley>> = item
-                        .split('\n')
-                        .map(|segment| {
-                            egui::WidgetText::from(segment)
-                                .color(crate::theme::text_primary())
-                                .into_galley(
-                                    ui,
-                                    Some(egui::TextWrapMode::Truncate),
-                                    galley_width,
-                                    font_id.clone(),
-                                )
-                        })
-                        .collect();
-                    let text_height: f32 = segments.iter().map(|galley| galley.size().y).sum();
-                    let row_height = 28.0_f32.max(text_height + 8.0);
-
-                    let row = ui.allocate_ui_with_layout(
-                        egui::vec2(column_width, row_height),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let (_, text_response) = ui.allocate_exact_size(
-                                egui::vec2(text_width, row_height),
-                                egui::Sense::click(),
-                            );
-                            let text_rect = text_response.rect;
-                            if text_response.hovered() {
-                                ui.painter()
-                                    .rect_filled(text_rect, 3.0, crate::theme::bg_hover());
-                            }
-                            let mut y = text_rect.center().y - text_height / 2.0;
-                            for galley in &segments {
-                                ui.painter().galley(
-                                    egui::pos2(text_rect.left() + 8.0, y),
-                                    galley.clone(),
-                                    crate::theme::text_primary(),
-                                );
-                                y += galley.size().y;
-                            }
-                            if text_response.clicked() {
-                                *view.input = item.clone();
-                                *view.history_index = None;
-                                ui.close();
-                            }
-                            text_response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("点击填入发送框");
-
-                            let (_, delete_response) = ui.allocate_exact_size(
-                                egui::vec2(delete_width, row_height),
-                                egui::Sense::click(),
-                            );
-                            let delete_rect = delete_response.rect;
-                            if delete_response.hovered() {
-                                ui.painter().rect_filled(
-                                    delete_rect,
-                                    3.0,
-                                    crate::theme::bg_hover(),
-                                );
-                            }
-                            ui.painter().text(
-                                delete_rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                ICON_DELETE.codepoint,
-                                egui::FontId::new(17.0, ICON_DELETE.font_family()),
-                                if delete_response.hovered() {
-                                    crate::theme::text_primary()
-                                } else {
-                                    crate::theme::text_secondary()
-                                },
-                            );
-                            if delete_response.clicked() {
-                                let removed = item.clone();
-                                view.history.retain(|item| *item != removed);
-                            }
-                            delete_response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("删除该条");
-                        },
-                    );
-
-                    if index + 1 < count {
-                        let rect = row.response.rect;
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left() + 4.0, rect.bottom()),
-                                egui::pos2(rect.right() - 4.0, rect.bottom()),
-                            ],
-                            egui::Stroke::new(1.0, crate::theme::border()),
-                        );
-                    }
-                }
-            });
+        history::entry_list(ui, view, &entries);
     }
 
     ui.add_space(2.0);
     ui.separator();
     ui.add_space(2.0);
-    // 两步确认：清空全部历史不可撤销，与终端/日志的「清空」同一份规则。
-    let armed = crate::design::confirm_armed(ui, CLEAR_SEND_HISTORY_CONFIRM_ID);
-    let label = if armed {
-        "确认清空"
-    } else {
-        "清空全部"
-    };
-    let response = crate::design::button(
-        ui,
-        ICON_DELETE_SWEEP,
-        label,
-        crate::design::ButtonKind::Danger,
-    );
-    let clicked = response.clicked();
-    if armed {
-        response.on_hover_text("再次点击清空全部历史，3 秒内有效（Esc 或点击别处取消）");
-    } else {
-        response.on_hover_text("删除所有历史记录");
-    }
-    if crate::design::confirm_click(ui, CLEAR_SEND_HISTORY_CONFIRM_ID, clicked) {
-        view.history.clear();
-        view.history_search.clear();
-        ui.close();
-    }
+    history::clear_footer(ui, view);
 }
 
 /// HEX 输入的分词：按空白、`,`、`;` 切开，丢掉空 token。
@@ -673,15 +377,14 @@ fn hex_tokens(input: &str) -> impl Iterator<Item = &str> {
         .filter(|token| !token.is_empty())
 }
 
-/// 规范化单个 token：剥掉**一层** `0x`/`0X` 前缀，再去掉 `_`、`-` 分隔符。
+/// 规范化单个 token：反复剥掉 `0x`/`0X` 前缀，再去掉 `_`、`-` 分隔符。
 ///
-/// 只剥一层是这里的实际规则，与 `tool_core::normalize_hex_token`（反复剥）不同；
-/// 该差异由 `gate_and_decoder_disagree_on_repeated_0x_prefix` 钉住，别顺手改成多遍剥。
+/// 与 `tool_core::normalize_hex_token` 同一规则。此前这里只剥一层，
+/// `"0x0xAB"` 会出现“按钮灰着但 dispatch 能发”的分歧；现在两档都接受并解出 `AB`。
 fn normalize_hex_token(token: &str) -> String {
     token
-        .strip_prefix("0x")
-        .or_else(|| token.strip_prefix("0X"))
-        .unwrap_or(token)
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
         .replace(['_', '-'], "")
 }
 
@@ -853,19 +556,14 @@ mod tests {
         );
     }
 
-    /// 本门禁与 `tool_core`（真正解码的那一份）**已知不一致**的那一格。
+    /// 门禁与 `tool_core`（真正解码的那一份）对重复 `0x` 前缀现在同规则。
     ///
-    /// 这是刻意的特征测试（characterization test），不是在为这个分歧背书：
-    /// `hex_error` 只剥**一层** `0x`，`tool_core::normalize_hex_token` 用
-    /// `trim_start_matches` 反复剥，于是 `"0x0xAB"` 在发送侧解得出 `AB`、
-    /// 在门禁侧两档都被拒 —— 结果是**按钮灰着而 `dispatch` 其实接受这串**
-    /// （`docs/known-gaps.md`「预检的规则来源」条目记的就是它，且把它判为
-    /// 后续项而非本轮改动：改判定会移动用户可见的按钮状态）。
-    ///
-    /// 把它钉在两边各自的实际行为上，是为了让"某天有人统一了它"以红测试的
-    /// 形式出现，而不是以一行未经核实的文档结论出现。
+    /// 此前 `hex_error` 只剥一层，`tool_core::normalize_hex_token` 反复剥，于是
+    /// `"0x0xAB"` 在发送侧解得出 `AB`、在门禁侧被拒 —— 按钮灰着而 `dispatch` 其实
+    /// 接受这串（`docs/known-gaps.md`「预检的规则来源」）。两边统一为反复剥后，
+    /// 这格变成一致性回归：任何一边改成单层剥都会在这里红。
     #[test]
-    fn gate_and_decoder_disagree_on_repeated_0x_prefix() {
+    fn gate_and_decoder_agree_on_repeated_0x_prefix() {
         let decoded = tool_core::parse_hex_strict("0x0xAB");
         assert_eq!(
             decoded.as_deref(),
@@ -873,14 +571,14 @@ mod tests {
             "前提：发送侧（`tool_core`）接受 \"0x0xAB\"，反复剥 `0x` 后得到 AB，got {decoded:?}",
         );
         assert!(
-            hex_error("0x0xAB", true).is_some(),
-            "前提：门禁（本文件）在严格档拒绝 \"0x0xAB\" —— 只剥一层 `0x` 后长度是 4",
+            hex_error("0x0xAB", true).is_none(),
+            "门禁在严格档也必须接受 \"0x0xAB\"，与 dispatch 同规则",
         );
         assert!(
-            hex_error("0x0xAB", false).is_some(),
-            "前提：门禁在宽松档同样拒绝 \"0x0xAB\"（残留的 `x` 不是 HEX 字符）",
+            hex_error("0x0xAB", false).is_none(),
+            "门禁在宽松档同样接受 \"0x0xAB\"",
         );
-        // 对照格：单层前缀两边一致放行，说明分歧只在"重复前缀"这一类输入上。
+        // 对照格：单层前缀两边一致放行。
         assert!(hex_error("0xAB", true).is_none(), "单层 `0x` 两档都应放行");
         assert_eq!(
             tool_core::parse_hex_strict("0xAB").as_deref(),

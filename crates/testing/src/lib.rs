@@ -1,3 +1,5 @@
+//! 测试报告与场景 DTO：状态、包日志、用例、运行报告与不可打开路径夹具。
+
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fs;

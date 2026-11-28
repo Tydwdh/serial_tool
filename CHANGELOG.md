@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 工程质量
+
+- 新增 `docs/quality-scorecard.md`（结构 / 局部可读性 / 整体 3×10 门禁）与 `docs/compatibility.md`
+  （插件、配置、发布、产品行为、CLI 的保持/迁移矩阵）；评分术语写入 `GLOSSARY.md`。
+- 模块级重写：拆分 `workbench`、`manager`、`plugins`、`serial`、`terminal`、`log`、`transport`、
+  `lua_host`、`extension`、`updater` 等超 800 行生产文件；提取长函数；公共 `pub use` 路径保持不变。
+- 生产代码预算由 `scripts/quality_metrics.rs` 检查并进入 Windows/Linux CI（文件 ≤800 行、函数 ≤80 行、
+  零 `unwrap`/`expect`/`panic!`/TODO/FIXME/allow）。
+- 移除生产 `unwrap`/`expect`/`panic!`；`workspace.json` 覆盖保存产生 `.backup`；updater 的 zip 越界条目
+  改为硬失败；场景 `ExpectNoTx` 改为事件 id 边界 + `scenario.stopped` 正向标记。
+- `vendor/egui_tiles` 保留 0.16.0 fork，删除死钩子 P1，补丁登记到 `vendor/egui_tiles/PATCHES.md`。
+
 ### 破坏性变更
 
 - **移除录制与回放**：删除 `tool-recorder`，以及应用命令、面板、Lua 回放分析器、插件清单 `replay`

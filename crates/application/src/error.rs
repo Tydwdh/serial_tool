@@ -1,3 +1,5 @@
+//! `AppError` 分类层：传输/存储/插件等变体与中文分类前缀。
+
 use thiserror::Error;
 
 /// 每个变体的 `Display` 是「中文分类前缀 + 正文」：正文多半本就中文（`Plugin` 臂来自

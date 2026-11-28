@@ -1,8 +1,12 @@
+//! 仪表盘面板：数值/JSON 订阅、色区弧线与指针。
+
 use crate::theme;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use serde_json::Value;
 use tool_core::{Event, Payload};
 use tool_databus::{DataBus, Subscription, TopicFilter};
+
+mod draw;
 
 pub struct GaugePanel {
     subscription: Subscription,
@@ -176,145 +180,13 @@ impl GaugePanel {
     fn paint(&self, ui: &egui::Ui, rect: Rect) {
         let painter = ui.painter_at(rect);
         // 无边框嵌入：不画背景填充与外边框，直接在面板背景上绘制弧线与指针
-
-        // 几何布局：圆心在顶部留白下方一个半径处。270° 弧顶部在 center.y - radius，
-        // 底部弧端点在 center.y + 0.707*radius，数值/状态/标签文本落在 center.y + 22..+74。
-        // 四周均预留描边半宽，避免弧线被 rect 裁切。
+        // 几何布局：圆心在顶部留白下方一个半径处。四周均预留描边半宽，避免弧线被 rect 裁切。
         let radius = gauge_radius(rect);
         let center = Pos2::new(rect.center().x, rect.top() + radius + STROKE_HALF);
 
-        // 弧形参数：270° 弧，底部留 90° 缺口
-        // egui 屏幕坐标 y 向下，角度递增 = 顺时针：0°=右，90°=下，180°=左，270°=上
-        // min 在左下（135°），顺时针经左/上/右到 max 右下（45°=405°），缺口落在底部 45°..135°
-        let start_angle_deg = 135.0_f32; // 左下角（min）
-        let sweep_deg = 270.0_f32; // 顺时针扫 270°
-        let arc_steps = 60; // 弧的线段数
-
-        // 先画整圈灰色底轨道，确保色区未覆盖的区段（如 zones 未延伸到 max）也有底色
-        draw_arc(
-            &painter,
-            &ArcSpec {
-                center,
-                radius,
-                start_deg: start_angle_deg,
-                sweep_deg,
-                from_t: 0.0,
-                to_t: 1.0,
-            },
-            arc_steps,
-            Stroke::new(6.0, theme::gauge_arc()),
-        );
-
-        // 画色区弧（叠在底轨道上，覆盖各自区间）
-        for zone in &self.zones {
-            let from_t = value_to_fraction(zone.from, self.min, self.max) as f32;
-            let to_t = value_to_fraction(zone.to, self.min, self.max) as f32;
-            draw_arc(
-                &painter,
-                &ArcSpec {
-                    center,
-                    radius,
-                    start_deg: start_angle_deg,
-                    sweep_deg,
-                    from_t,
-                    to_t,
-                },
-                arc_steps,
-                Stroke::new(6.0, zone.color),
-            );
-        }
-
-        // 画当前值对应的彩色弧段（叠在色区轨道上，更粗更亮）
-        let value_t = value_to_fraction(self.value, self.min, self.max).clamp(0.0, 1.0) as f32;
-        let value_color = self.value_color();
-        draw_arc(
-            &painter,
-            &ArcSpec {
-                center,
-                radius,
-                start_deg: start_angle_deg,
-                sweep_deg,
-                from_t: 0.0,
-                to_t: value_t,
-            },
-            arc_steps,
-            Stroke::new(10.0, value_color),
-        );
-
-        // 画指针（角度与弧一致：start + sweep*value_t，顺时针）
-        let value_angle = (start_angle_deg + sweep_deg * value_t).to_radians();
-        let needle_len = radius - 14.0;
-        let needle_end = Pos2::new(
-            center.x + needle_len * value_angle.cos(),
-            center.y + needle_len * value_angle.sin(),
-        );
-        painter.line_segment(
-            [center, needle_end],
-            Stroke::new(2.0, theme::text_primary()),
-        );
-        painter.circle_filled(center, 4.0, theme::text_primary());
-
-        // 中心数值
-        let value_text = if self.unit.is_empty() {
-            format!("{:.1}", self.value)
-        } else {
-            format!("{:.1} {}", self.value, self.unit)
-        };
-        painter.text(
-            Pos2::new(center.x, center.y + 22.0),
-            egui::Align2::CENTER_TOP,
-            value_text,
-            egui::FontId::proportional(18.0),
-            theme::text_primary(),
-        );
-
-        // 状态提示（数值下方，颜色跟随色区）
-        let status_text = self.status_text();
-        painter.text(
-            Pos2::new(center.x, center.y + 44.0),
-            egui::Align2::CENTER_TOP,
-            &status_text,
-            egui::FontId::proportional(12.0),
-            self.status_color(),
-        );
-
-        // 标签
-        if !self.label.is_empty() {
-            painter.text(
-                Pos2::new(center.x, center.y + 62.0),
-                egui::Align2::CENTER_TOP,
-                &self.label,
-                egui::FontId::proportional(11.0),
-                theme::text_secondary(),
-            );
-        }
-
-        // min/max 标签：min 在起始角（左下），max 在终止角（右下）
-        let min_angle = start_angle_deg.to_radians();
-        let max_angle = (start_angle_deg + sweep_deg).to_radians();
-        let min_pos = Pos2::new(
-            center.x + (radius + 14.0) * min_angle.cos(),
-            center.y + (radius + 14.0) * min_angle.sin(),
-        );
-        let max_pos = Pos2::new(
-            center.x + (radius + 14.0) * max_angle.cos(),
-            center.y + (radius + 14.0) * max_angle.sin(),
-        );
-        let tick_font = egui::FontId::proportional(10.0);
-        painter.text(
-            min_pos,
-            egui::Align2::CENTER_CENTER,
-            format!("{:.0}", self.min),
-            tick_font.clone(),
-            theme::text_dimmed(),
-        );
-        painter.text(
-            max_pos,
-            egui::Align2::CENTER_CENTER,
-            format!("{:.0}", self.max),
-            tick_font,
-            theme::text_dimmed(),
-        );
+        draw::gauge_body(&painter, center, radius, self);
+        draw::center_text(&painter, center, self);
+        draw::range_labels(&painter, center, radius, self.min, self.max);
     }
 
     /// 当前值的颜色：取 [`Self::zone_for_value`] 命中的色区颜色，

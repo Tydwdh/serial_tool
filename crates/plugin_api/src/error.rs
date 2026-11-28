@@ -1,3 +1,5 @@
+//! 插件边界错误枚举 `PluginError` 与 `PluginResult`。
+
 use thiserror::Error;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]

@@ -1,3 +1,5 @@
+//! `workspace.json` 持久化：版本化配置、迁移、损坏隔离与保存快照。
+
 use crate::app::WorkbenchApp;
 use crate::state::LineEnding;
 use std::path::{Path, PathBuf};
@@ -102,13 +104,10 @@ fn default_line_ending() -> LineEnding {
 
 /// 配置加载结果：区分"无配置文件"和"配置损坏"两种情况。
 #[derive(Debug)]
-// `Ok` 带的是整份 `PersistedConfig`：它只在启动时读一次，随后就被拆给各子系统持有。
-// 装箱换来的只是每处 match 多一次解引用，对一次性加载路径没有收益，故保留本豁免。
-#[allow(clippy::large_enum_variant)]
 pub(crate) enum ConfigLoadResult {
     /// 成功加载
     Ok {
-        config: PersistedConfig,
+        config: Box<PersistedConfig>,
         migrated: bool,
     },
     /// 配置文件不存在（首次运行或配置被删除）
@@ -192,7 +191,10 @@ pub(crate) fn load_config() -> ConfigLoadResult {
             };
         }
         return match parse_persisted_config(&text) {
-            Ok((config, migrated)) => ConfigLoadResult::Ok { config, migrated },
+            Ok((config, migrated)) => ConfigLoadResult::Ok {
+                config: Box::new(config),
+                migrated,
+            },
             Err(error) => {
                 // 必须先隔离损坏文件：下一行会把 `primary` 移动进返回值。
                 let backup_path = quarantine_corrupt_file(&primary).ok().flatten();
@@ -215,7 +217,7 @@ pub(crate) fn load_config() -> ConfigLoadResult {
     {
         let _ = write_native_json(&primary, &config);
         return ConfigLoadResult::Ok {
-            config,
+            config: Box::new(config),
             migrated: true,
         };
     }
@@ -262,6 +264,16 @@ fn read_native_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
 fn write_native_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let bytes =
         serde_json::to_vec_pretty(value).map_err(|error| format!("JSON 序列化失败：{error}"))?;
+    if path.exists() {
+        let backup_path = path.with_extension("json.backup");
+        if let Err(error) = std::fs::copy(path, &backup_path) {
+            log::warn!(
+                "config: failed to backup {} to {}: {error}",
+                path.display(),
+                backup_path.display()
+            );
+        }
+    }
     let (store, key) = native_store_for(path)?;
     // 与 `read_native_file` 同一个正文规则。今天这条到不了用户眼前（`save_config` 的
     // 十个调用点都只 `log::warn!`），统一它是为了同一个失败只有一种说法。
@@ -502,6 +514,24 @@ mod tests {
         let read_back: Data =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(read_back, second);
+    }
+
+    #[test]
+    fn workspace_save_creates_backup_before_overwrite() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("workspace.json");
+        let backup_path = dir.path().join("workspace.json.backup");
+
+        write_native_json(&path, &serde_json::json!({ "value": 1 })).expect("first write");
+        assert!(!backup_path.exists(), "首次保存没有旧文件，不应产生备份");
+
+        write_native_json(&path, &serde_json::json!({ "value": 2 })).expect("second write");
+        assert!(backup_path.exists(), "覆盖保存应产生 workspace.json.backup");
+        let backup = std::fs::read_to_string(&backup_path).expect("read backup");
+        assert!(
+            backup.contains("\"value\": 1"),
+            "备份必须是旧内容：{backup}"
+        );
     }
 
     #[test]

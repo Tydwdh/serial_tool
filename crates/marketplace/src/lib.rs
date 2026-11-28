@@ -122,6 +122,22 @@ pub fn validate_plugin_id(id: &str) -> Result<(), String> {
 
 // ── 安装 ──
 
+struct TempGuard {
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for TempGuard {
+    fn drop(&mut self) {
+        for path in &self.paths {
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// 安装一个市场插件到 `install_dir/<id>/`。
 ///
 /// 流程：id 校验 → URL 校验 → 下载到临时 zip → SHA256 校验 → 解压到临时目录
@@ -171,20 +187,6 @@ pub async fn install_plugin(
     std::fs::create_dir_all(&extract_dir).map_err(|e| format!("创建解压目录失败：{e}"))?;
 
     // RAII：无论后续成败都清理临时解压目录与下载 zip。
-    struct TempGuard {
-        paths: Vec<PathBuf>,
-    }
-    impl Drop for TempGuard {
-        fn drop(&mut self) {
-            for p in &self.paths {
-                if p.is_dir() {
-                    let _ = std::fs::remove_dir_all(p);
-                } else {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-        }
-    }
     let _guard = TempGuard {
         paths: vec![tmp_zip.clone(), extract_dir.clone()],
     };
@@ -201,6 +203,21 @@ pub async fn install_plugin(
 
     // registry 校验的是 entry.id；包内 manifest 可以声明另一个 id（例如 `..`），
     // 而安装/卸载都以 manifest.id 为记录键。两者必须一致，否则拒绝安装。
+    verify_manifest_id(&plugin_root, &entry.id)?;
+
+    // 原子替换 install_dir/<id>/：若旧版本存在，先同卷 rename 到 <id>.old.<pid>/（不删，避免文件锁失败），
+    // 再把新版本 rename 到位。旧目录留待下次启动清理（retire_old_plugin_dirs）。
+    let dest = replace_plugin_dir(install_dir, entry, &plugin_root)?;
+    log::info!(
+        "marketplace: 插件 {} v{} 已安装到 {}",
+        entry.id,
+        entry.version,
+        dest.display()
+    );
+    Ok(())
+}
+
+fn verify_manifest_id(plugin_root: &Path, entry_id: &str) -> Result<(), String> {
     let manifest_path = plugin_root.join("plugin.json");
     let manifest_raw = std::fs::read_to_string(&manifest_path)
         .map_err(|error| format!("读取插件清单失败：{error}"))?;
@@ -210,15 +227,19 @@ pub async fn install_plugin(
         .get("id")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "插件清单缺少 id".to_owned())?;
-    if manifest_id != entry.id {
+    if manifest_id != entry_id {
         return Err(format!(
-            "插件包 id 不一致：registry 为 '{}'，plugin.json 为 '{}'",
-            entry.id, manifest_id
+            "插件包 id 不一致：registry 为 '{entry_id}'，plugin.json 为 '{manifest_id}'"
         ));
     }
+    Ok(())
+}
 
-    // 原子替换 install_dir/<id>/：若旧版本存在，先同卷 rename 到 <id>.old.<pid>/（不删，避免文件锁失败），
-    // 再把新版本 rename 到位。旧目录留待下次启动清理（retire_old_plugin_dirs）。
+fn replace_plugin_dir(
+    install_dir: &Path,
+    entry: &RegistryPlugin,
+    plugin_root: &Path,
+) -> Result<PathBuf, String> {
     let dest = install_dir.join(&entry.id);
     let retired = if dest.exists() {
         let old_dir = install_dir.join(format!("{}.old.{}", entry.id, std::process::id()));
@@ -237,7 +258,7 @@ pub async fn install_plugin(
         None
     };
     // 移动而非复制：插件包通常不大，且避免重复 IO。
-    if let Err(e) = std::fs::rename(&plugin_root, &dest) {
+    if let Err(e) = std::fs::rename(plugin_root, &dest) {
         // 新版本就位失败：若已暂存旧版本，回滚——把旧目录 rename 回 dest。
         if let Some(old_dir) = retired.as_ref() {
             let _ = std::fs::rename(old_dir, &dest);
@@ -253,14 +274,7 @@ pub async fn install_plugin(
     if let Some(old_dir) = retired {
         let _ = std::fs::remove_dir_all(&old_dir);
     }
-
-    log::info!(
-        "marketplace: 插件 {} v{} 已安装到 {}",
-        entry.id,
-        entry.version,
-        dest.display()
-    );
-    Ok(())
+    Ok(dest)
 }
 
 /// 若目录已存在，追加数字后缀直到不冲突（用于 `.old` 暂存目录命名）。

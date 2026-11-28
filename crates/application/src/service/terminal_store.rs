@@ -1,3 +1,5 @@
+//! 终端显示存储：行/空闲/大小切块、稳定 id、导出游标与上限裁剪。
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound;
@@ -251,46 +253,100 @@ impl TerminalStore {
                 changed_ids.push(id);
             }
         };
-        let mut next_continuation = self
-            .pending_continuation
-            .remove(&key)
-            .filter(|pending| {
-                event.timestamp_ms.saturating_sub(pending.last_timestamp_ms)
-                    <= assembler.idle_finalize_ms
-            })
-            .map_or(Continuation::Start, |pending| pending.continuation);
+        let mut next_continuation =
+            self.continuation_for_event(&key, assembler.idle_finalize_ms, event.timestamp_ms);
+        self.finalize_idle_live(
+            &key,
+            assembler,
+            event.timestamp_ms,
+            &mut next_continuation,
+            &mut mark_changed,
+        );
+        self.append_event_bytes(
+            &key,
+            assembler,
+            event,
+            bytes,
+            next_continuation,
+            &mut mark_changed,
+        );
 
-        if let Some(live_id) = self.live_by_stream.get(&key).copied() {
-            let should_finalize = self
-                .items
-                .get(&live_id)
-                .and_then(|item| match item {
-                    TerminalItem::Live(tail) => {
-                        Some(assembler.should_finalize_idle(tail, event.timestamp_ms))
-                    }
-                    TerminalItem::Sealed(_) => None,
-                })
-                .unwrap_or(true);
-            if should_finalize {
-                self.seal_live(live_id, false);
-                self.live_by_stream.remove(&key);
-                self.pending_continuation.remove(&key);
-                next_continuation = Continuation::Start;
-                mark_changed(live_id);
-            } else if let Some(TerminalItem::Live(tail)) = self.items.get(&live_id) {
-                next_continuation = tail.continuation;
-            }
+        TerminalStoreUpdate {
+            changed_ids,
+            removed_ids: self.trim_to_limit(),
         }
+    }
 
+    /// Continuation inherited from a pending block boundary, if it is still
+    /// within the rolling idle window; otherwise a fresh line starts.
+    fn continuation_for_event(
+        &mut self,
+        key: &StreamKey,
+        idle_finalize_ms: u64,
+        timestamp_ms: u64,
+    ) -> Continuation {
+        self.pending_continuation
+            .remove(key)
+            .filter(|pending| {
+                timestamp_ms.saturating_sub(pending.last_timestamp_ms) <= idle_finalize_ms
+            })
+            .map_or(Continuation::Start, |pending| pending.continuation)
+    }
+
+    /// Seal the stream's live tail when the idle window elapsed. A sealed tail
+    /// reports its block as changed; a still-live tail keeps its continuation.
+    fn finalize_idle_live(
+        &mut self,
+        key: &StreamKey,
+        assembler: TerminalAssembler,
+        timestamp_ms: u64,
+        next_continuation: &mut Continuation,
+        mark_changed: &mut impl FnMut(u64),
+    ) {
+        let Some(live_id) = self.live_by_stream.get(key).copied() else {
+            return;
+        };
+        let should_finalize = self
+            .items
+            .get(&live_id)
+            .and_then(|item| match item {
+                TerminalItem::Live(tail) => {
+                    Some(assembler.should_finalize_idle(tail, timestamp_ms))
+                }
+                TerminalItem::Sealed(_) => None,
+            })
+            .unwrap_or(true);
+        if should_finalize {
+            self.seal_live(live_id, false);
+            self.live_by_stream.remove(key);
+            self.pending_continuation.remove(key);
+            *next_continuation = Continuation::Start;
+            mark_changed(live_id);
+        } else if let Some(TerminalItem::Live(tail)) = self.items.get(&live_id) {
+            *next_continuation = tail.continuation;
+        }
+    }
+
+    /// Append one event's bytes, splitting at newlines and the presentation
+    /// block limit so a line never spans two blocks.
+    fn append_event_bytes(
+        &mut self,
+        key: &StreamKey,
+        assembler: TerminalAssembler,
+        event: &Event,
+        bytes: &[u8],
+        mut next_continuation: Continuation,
+        mark_changed: &mut impl FnMut(u64),
+    ) {
         let mut offset = 0;
         // Keep the next newline as an absolute event offset. Otherwise a huge
         // no-newline packet would rescan the entire remaining slice for every
         // 4 KiB presentation block and become quadratic.
-        let mut next_newline = bytes.iter().position(|byte| *byte == b'\n');
+        let mut next_newline = next_newline_at(bytes, 0);
         while offset < bytes.len() {
             let live_id = self.ensure_live(
-                &key,
-                &port,
+                key,
+                key.port.as_str(),
                 event.direction,
                 event.id,
                 event.timestamp_ms,
@@ -298,14 +354,10 @@ impl TerminalStore {
             );
             mark_changed(live_id);
 
-            let current_len = self
-                .items
-                .get(&live_id)
-                .map(|item| item.bytes().len())
-                .unwrap_or(0);
+            let current_len = self.live_bytes_len(live_id);
             if current_len >= assembler.max_block_bytes.max(1) {
                 self.seal_live(live_id, false);
-                self.live_by_stream.remove(&key);
+                self.live_by_stream.remove(key);
                 next_continuation = Continuation::Middle;
                 continue;
             }
@@ -315,7 +367,7 @@ impl TerminalStore {
             let newline_end = next_newline
                 .filter(|newline| *newline >= offset)
                 .map(|newline| newline + 1 - offset);
-            let take = newline_end.unwrap_or(remaining.len()).min(room).max(1);
+            let take = block_take(remaining, newline_end, room);
 
             if let Some(TerminalItem::Live(tail)) = self.items.get_mut(&live_id) {
                 tail.bytes.extend_from_slice(&remaining[..take]);
@@ -329,43 +381,60 @@ impl TerminalStore {
                 .get(&live_id)
                 .is_some_and(|item| item.bytes().last() == Some(&b'\n'));
             if ended_line {
-                next_newline = bytes[offset..]
-                    .iter()
-                    .position(|byte| *byte == b'\n')
-                    .map(|index| index + offset);
+                next_newline = next_newline_at(bytes, offset);
             }
-            let hit_limit = self
-                .items
-                .get(&live_id)
-                .is_some_and(|item| item.bytes().len() >= assembler.max_block_bytes.max(1));
+            let hit_limit = self.live_bytes_len(live_id) >= assembler.max_block_bytes.max(1);
             if ended_line || hit_limit {
-                self.seal_live(live_id, ended_line);
-                self.live_by_stream.remove(&key);
-                next_continuation = if ended_line {
-                    Continuation::Start
-                } else {
-                    Continuation::Middle
-                };
-
-                // If the event ended exactly at the presentation block limit,
-                // remember that the next event may still continue the same
-                // physical line. The timestamp makes this state obey the same
-                // rolling idle boundary as a live tail.
-                if !ended_line && offset == bytes.len() {
-                    self.pending_continuation.insert(
-                        key.clone(),
-                        PendingContinuation {
-                            continuation: Continuation::Middle,
-                            last_timestamp_ms: event.timestamp_ms,
-                        },
-                    );
-                }
+                self.seal_finished_block(
+                    key,
+                    live_id,
+                    ended_line,
+                    offset == bytes.len(),
+                    event.timestamp_ms,
+                    &mut next_continuation,
+                );
             }
         }
+    }
 
-        TerminalStoreUpdate {
-            changed_ids,
-            removed_ids: self.trim_to_limit(),
+    fn live_bytes_len(&self, id: u64) -> usize {
+        self.items
+            .get(&id)
+            .map(|item| item.bytes().len())
+            .unwrap_or(0)
+    }
+
+    /// Seal a tail whose block ended, and remember a boundary that continues
+    /// the same physical line into the next event.
+    fn seal_finished_block(
+        &mut self,
+        key: &StreamKey,
+        live_id: u64,
+        ended_line: bool,
+        event_ended: bool,
+        timestamp_ms: u64,
+        next_continuation: &mut Continuation,
+    ) {
+        self.seal_live(live_id, ended_line);
+        self.live_by_stream.remove(key);
+        *next_continuation = if ended_line {
+            Continuation::Start
+        } else {
+            Continuation::Middle
+        };
+
+        // If the event ended exactly at the presentation block limit,
+        // remember that the next event may still continue the same
+        // physical line. The timestamp makes this state obey the same
+        // rolling idle boundary as a live tail.
+        if !ended_line && event_ended {
+            self.pending_continuation.insert(
+                key.clone(),
+                PendingContinuation {
+                    continuation: Continuation::Middle,
+                    last_timestamp_ms: timestamp_ms,
+                },
+            );
         }
     }
 
@@ -459,6 +528,20 @@ impl TerminalStore {
         }
         removed
     }
+}
+
+/// Absolute offset of the first newline at or after `offset`.
+fn next_newline_at(bytes: &[u8], offset: usize) -> Option<usize> {
+    bytes[offset..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map(|index| index + offset)
+}
+
+/// Bytes to take for the next block: up to and including the next newline when
+/// one exists, capped by the remaining block room, never zero.
+fn block_take(remaining: &[u8], newline_end: Option<usize>, room: usize) -> usize {
+    newline_end.unwrap_or(remaining.len()).min(room).max(1)
 }
 
 #[cfg(test)]

@@ -38,6 +38,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Quality metrics
+        shell: pwsh
+        run: |
+          rustc scripts/quality_metrics.rs -o target/quality_metrics.exe
+          ./target/quality_metrics.exe --check
+
       - name: Test
         run: cargo test --workspace --all-targets
 
@@ -140,6 +146,11 @@ jobs:
 
       - name: Linux tests
         run: cargo test --workspace --all-targets
+
+      - name: Quality metrics
+        run: |
+          rustc scripts/quality_metrics.rs -o target/quality_metrics
+          ./target/quality_metrics --check
 
       - name: Build Ubuntu package
         run: bash ./installer/linux/build-deb.sh

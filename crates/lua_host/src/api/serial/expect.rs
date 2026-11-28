@@ -1,25 +1,28 @@
-//! ctx.serial.* — 串口 API（list/open/close/send/expect/read_line/write_line_and_expect）。
+//! 串口等待响应：`expect` / `expect_from` / `request` / `read_line` / `write_line_and_expect`。
+//!
+//! 每种等待有两半：Rust 侧内部方法（`__*_inner` / `__*_begin` / `__*_finish`）负责解析参数、
+//! 阻塞轮询或在 `ctx.task` 协程里挂 yield op；Lua 侧 wrapper（`install_serial_blocking_wrappers`）
+//! 只决定"立即返回 / yield 后取结果"。同一模式串在阻塞路径与 yield 路径是不同的匹配点，
+//! 改动必须同时覆盖两处。
 
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mlua::{Lua, Table, Value};
-use serde_json::json;
-use tool_databus::{DataBus, TopicFilter};
+use tool_databus::{DataBus, Subscription, TopicFilter};
 use tool_transport::{TransportManager, serial_topics};
 
-use crate::convert::{json_to_lua_value, lua_value_to_serial_config};
 use crate::globals::{
-    CURRENT_TASK_ID, EXPECT_ACTION, EXPECT_ACTION_RETURN, EXPECT_PATTERN, PLUGIN_TASKS,
-    TASK_YIELD_OP, YIELD_CONTINUE_RESETS_TIMEOUT, YIELD_DEADLINE_MS, YIELD_EXPECT, YIELD_KIND,
-    YIELD_PORT, YIELD_READ_LINE, YIELD_TIMEOUT_MS, YIELD_WRITE_LINE_AND_EXPECT,
+    EXPECT_ACTION, EXPECT_ACTION_RETURN, EXPECT_PATTERN, YIELD_CONTINUE_RESETS_TIMEOUT,
+    YIELD_DEADLINE_MS, YIELD_EXPECT, YIELD_KIND, YIELD_PORT, YIELD_READ_LINE, YIELD_TIMEOUT_MS,
+    YIELD_WRITE_LINE_AND_EXPECT,
 };
 use crate::host_services::{LineBufferMap, LuaHostServices, line_buffer_key};
 
-/// Shared ctx pattern matcher.
-pub(crate) use tool_plugin_api::ctx::match_pattern as match_pat;
+use super::{
+    attach_yield_op, current_task_id, match_pat, require_task_id, task_state, with_newline,
+};
 
 /// 端口名大小写不敏感比较（Windows 串口号 `com3` / `COM3` 视为同一端口）。
 fn same_port(a: &str, b: &str) -> bool {
@@ -39,7 +42,7 @@ fn event_matches_port(event: &tool_core::Event, port: &str) -> bool {
 /// 超时轮询串口事件直到匹配成功或超时。
 /// 返回 `Some(text)` 匹配成功，`None` 表示超时/停止/断开。
 fn poll_until_match(
-    subscription: &tool_databus::Subscription,
+    subscription: &Subscription,
     stop_flag: &Option<Arc<AtomicBool>>,
     deadline: Instant,
     mut match_fn: impl FnMut(&tool_core::Event) -> Option<String>,
@@ -71,54 +74,11 @@ fn poll_until_match(
     }
 }
 
-/// 当前是否在 ctx.task 协程内（依据 CURRENT_TASK_ID 是否为空）。
-fn current_task_id(lua: &Lua) -> String {
-    lua.globals()
-        .get::<String>(CURRENT_TASK_ID)
-        .unwrap_or_default()
-}
-
-/// 取当前任务 id；不在 `ctx.task` 协程内时报错。`api` 只影响消息里的函数名。
-fn require_task_id(lua: &Lua, api: &str) -> mlua::Result<String> {
-    let task_id = current_task_id(lua);
-    if task_id.is_empty() {
-        return Err(mlua::Error::RuntimeError(format!(
-            "ctx.serial.{api} 必须在 ctx.task 协程内调用"
-        )));
-    }
-    Ok(task_id)
-}
-
-/// 取该任务在 `PLUGIN_TASKS` 里的 state 表；任务不在表里（已退出）时给 `None`。
-/// 读不到 `PLUGIN_TASKS` 全局本身仍按错误上抛，与各调用点原行为一致。
-fn task_state(lua: &Lua, task_id: &str) -> mlua::Result<Option<Table>> {
-    let tasks: Table = lua.globals().get(PLUGIN_TASKS)?;
-    Ok(tasks.get::<Table>(task_id).ok())
-}
-
-/// 把 yield op 挂到该任务的 state 上，供 `process_tasks` 下一帧消费。
-/// state 取不到时静默跳过 —— op 仍会返回给 Lua 侧去 yield，与原实现一致。
-fn attach_yield_op(lua: &Lua, task_id: &str, op: &Table) -> mlua::Result<()> {
-    if let Some(state) = task_state(lua, task_id)? {
-        let _ = state.set(TASK_YIELD_OP, op.clone());
-    }
-    Ok(())
-}
-
 /// 阻塞轮询的结果转成 Lua 值：命中给字符串，超时/停止给 nil。
 fn polled_text_value(lua: &Lua, text: Option<String>) -> mlua::Result<Value> {
     match text {
         Some(text) => Ok(Value::String(lua.create_string(&text)?)),
         None => Ok(Value::Nil),
-    }
-}
-
-/// 按行发送：调用方没自带换行时补一个，避免各 API 各写一遍补行逻辑。
-fn with_newline(line: String) -> String {
-    if line.ends_with('\n') {
-        line
-    } else {
-        format!("{line}\n")
     }
 }
 
@@ -161,244 +121,82 @@ fn make_expect_yield_op_with_port(
     make_expect_yield_op(lua, &port, pattern, timeout_ms)
 }
 
-pub(crate) fn create_serial_api(
-    lua: &Lua,
-    bus: DataBus,
-    transport: TransportManager,
-    host_services: &LuaHostServices,
-) -> mlua::Result<Table> {
-    let table = lua.create_table()?;
-
-    // 注册顺序不可调整：`install_serial_blocking_wrappers` 会用 Lua wrapper 覆盖
-    // 前面注册的同名底层方法（expect / read_line / write_line_and_expect）。
-    register_port_enumeration(lua, &table, &transport)?;
-    register_port_lifecycle(lua, &table, &transport)?;
-    register_send_apis(lua, &table, &transport)?;
-    register_port_status_apis(lua, &table, &transport)?;
-    register_expect_apis(lua, &table, &bus, &transport, host_services)?;
-    register_line_buffer_apis(lua, &table, &transport, host_services)?;
-    register_read_line_apis(lua, &table, &transport, host_services)?;
-    register_write_line_and_expect_apis(lua, &table, &transport, host_services)?;
-    install_serial_blocking_wrappers(lua, &table)?;
-
-    Ok(table)
-}
-
-/// ── 端口枚举 ──：`list`（原始端口列表）、`devices`（统一设备清单形态）。
-fn register_port_enumeration(
-    lua: &Lua,
-    serial: &Table,
-    transport: &TransportManager,
-) -> mlua::Result<()> {
-    let transport_for_list = transport.clone();
-
-    serial.set(
-        "list",
-        lua.create_function(move |lua, ()| {
-            let ports = transport_for_list
-                .list_serial_ports()
-                .map_err(mlua::Error::external)?
-                .into_iter()
-                .map(|port| json!({ "port_name": port.port_name, "port_type": port.port_type }))
-                .collect::<Vec<_>>();
-
-            json_to_lua_value(lua, &serde_json::Value::Array(ports))
-        })?,
-    )?;
-
-    let transport_for_devices = transport.clone();
-    serial.set(
-        "devices",
-        lua.create_function(move |lua, ()| {
-            let devices = transport_for_devices
-                .list_serial_ports()
-                .map_err(mlua::Error::external)?
-                .into_iter()
-                .map(|port| {
-                    let id = port.port_name;
-                    json!({
-                        "id": id.clone(),
-                        "label": id,
-                        "kind": "serial",
-                        "authorized": true,
-                    })
-                })
-                .collect::<Vec<_>>();
-            json_to_lua_value(lua, &serde_json::Value::Array(devices))
-        })?,
-    )?;
-
-    Ok(())
-}
-
-/// ── 端口生命周期 ──：`open` / `close` / `close_port`。
-fn register_port_lifecycle(
-    lua: &Lua,
-    serial: &Table,
-    transport: &TransportManager,
-) -> mlua::Result<()> {
-    let transport_for_open = transport.clone();
-    // 记录本插件通过 ctx.serial.open 打开的端口，供 close() 只关闭自己打开的端口。
-    let opened_by_plugin: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let opened_open = opened_by_plugin.clone();
-
-    serial.set(
-        "open",
-        lua.create_function(move |_lua, config: Value| {
-            let cfg = lua_value_to_serial_config(config)?;
-            transport_for_open
-                .open_serial(cfg.clone())
-                .map_err(mlua::Error::external)?;
-            opened_open.lock().unwrap().push(cfg.port_name);
-            Ok(())
-        })?,
-    )?;
-
-    let transport_for_close = transport.clone();
-    let opened_close = opened_by_plugin.clone();
-
-    serial.set(
-        "close",
-        lua.create_function(move |_lua, ()| {
-            // 只关闭本插件通过 ctx.serial.open 打开的端口，避免误关用户手动打开的串口。
-            let owned: Vec<String> = opened_close.lock().unwrap().drain(..).collect();
-            for port in &owned {
-                transport_for_close.close_port(port);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    let transport_for_close_port = transport.clone();
-
-    serial.set(
-        "close_port",
-        lua.create_function(move |_lua, port: String| {
-            transport_for_close_port.close_port(&port);
-            Ok(())
-        })?,
-    )?;
-
-    Ok(())
-}
-
-/// ── 直发 ──：`send_to`（文本）、`send_hex_to`（十六进制），不补换行。
-fn register_send_apis(lua: &Lua, serial: &Table, transport: &TransportManager) -> mlua::Result<()> {
-    let transport_for_send_to = transport.clone();
-
-    serial.set(
-        "send_to",
-        lua.create_function(move |_lua, (port, text): (String, String)| {
-            transport_for_send_to
-                .send_text_to(&port, &text)
-                .map_err(mlua::Error::external)
-        })?,
-    )?;
-
-    let transport_for_send_hex_to = transport.clone();
-
-    serial.set(
-        "send_hex_to",
-        lua.create_function(move |_lua, (port, text): (String, String)| {
-            transport_for_send_hex_to
-                .send_hex_to(&port, &text)
-                .map_err(mlua::Error::external)
-        })?,
-    )?;
-
-    Ok(())
-}
-
-/// ── 端口状态查询 ──：`status_port`、`open_ports`。
-fn register_port_status_apis(
-    lua: &Lua,
-    serial: &Table,
-    transport: &TransportManager,
-) -> mlua::Result<()> {
-    let transport_for_status_port = transport.clone();
-
-    serial.set(
-        "status_port",
-        lua.create_function(move |lua, port: String| {
-            let status = transport_for_status_port.status_port(&port);
-
-            json_to_lua_value(
-                lua,
-                &json!({
-                    "open": status.open,
-                    "port_name": status.port_name,
-                    "baud_rate": status.baud_rate,
-                }),
-            )
-        })?,
-    )?;
-
-    let transport_for_open_ports = transport.clone();
-
-    serial.set(
-        "open_ports",
-        lua.create_function(move |_lua, ()| Ok(transport_for_open_ports.open_ports()))?,
-    )?;
-
-    Ok(())
-}
-
 /// ── 等待响应 ──：`__expect_from_inner` / `__expect_inner` / `__request_inner`
 /// 三个内部实现，加上任务恢复后取结果的 `__expect_finish`。
 /// 对外的 `expect` / `expect_from` / `request` 由 `install_serial_blocking_wrappers`
 /// 的 Lua wrapper 包装这几个内部方法得到。
-fn register_expect_apis(
+pub(super) fn register_expect_apis(
     lua: &Lua,
     serial: &Table,
     bus: &DataBus,
     transport: &TransportManager,
     host_services: &LuaHostServices,
 ) -> mlua::Result<()> {
-    // ctx.serial.expect_from(port, pattern, timeout_ms) — 端口级 API
-    // 任务上下文（CURRENT_TASK_ID 非空）→ 协程 yield；顶层/测试上下文 → 阻塞轮询。
-    let expect_from_bus = bus.clone();
-    let expect_from_stop = host_services.stop_flag.clone();
-    let expect_from_transport = transport.clone();
+    register_expect_from(lua, serial, bus, transport, host_services)?;
+    register_expect(lua, serial, bus, transport, host_services)?;
+    register_request(lua, serial, bus, transport, host_services)?;
+    register_expect_finish(lua, serial)?;
+    Ok(())
+}
+
+/// ctx.serial.expect_from(port, pattern, timeout_ms) — 端口级 API
+/// 任务上下文（CURRENT_TASK_ID 非空）→ 协程 yield；顶层/测试上下文 → 阻塞轮询。
+fn register_expect_from(
+    lua: &Lua,
+    serial: &Table,
+    bus: &DataBus,
+    transport: &TransportManager,
+    host_services: &LuaHostServices,
+) -> mlua::Result<()> {
+    let bus = bus.clone();
+    let stop = host_services.stop_flag.clone();
+    let transport = transport.clone();
     serial.set(
         "__expect_from_inner",
         lua.create_function(
             move |lua, (port, pattern, timeout_ms): (String, String, Option<u64>)| {
-                let port = expect_from_transport
-                    .canonical_open_port_name(&port)
-                    .unwrap_or(port);
+                let port = transport.canonical_open_port_name(&port).unwrap_or(port);
                 let timeout_ms = timeout_ms.unwrap_or(1_000);
                 if !current_task_id(lua).is_empty() {
                     // 任务上下文：yield，交由 process_tasks 消费行缓冲区。
                     return make_expect_yield_op(lua, &port, &pattern, timeout_ms);
                 }
-                let subscription =
-                    expect_from_bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
+                let subscription = bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
                 let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-                let result =
-                    poll_until_match(&subscription, &expect_from_stop, deadline, |event| {
-                        if !event_matches_port(event, &port) {
-                            return None;
-                        }
-                        let text = event.payload.text_lossy();
-                        if match_pat(&text, &pattern) {
-                            Some(text)
-                        } else {
-                            None
-                        }
-                    });
+                let result = poll_until_match(&subscription, &stop, deadline, |event| {
+                    if !event_matches_port(event, &port) {
+                        return None;
+                    }
+                    let text = event.payload.text_lossy();
+                    if match_pat(&text, &pattern) {
+                        Some(text)
+                    } else {
+                        None
+                    }
+                });
                 polled_text_value(lua, result)
             },
         )?,
     )?;
+    Ok(())
+}
 
-    let expect_bus = bus.clone();
-    let expect_transport = transport.clone();
-    let expect_stop = host_services.stop_flag.clone();
+/// ctx.serial.expect(pattern, timeout_ms) — 只允许单端口；多串口打开时拒绝。
+fn register_expect(
+    lua: &Lua,
+    serial: &Table,
+    bus: &DataBus,
+    transport: &TransportManager,
+    host_services: &LuaHostServices,
+) -> mlua::Result<()> {
+    let bus = bus.clone();
+    let transport = transport.clone();
+    let stop = host_services.stop_flag.clone();
     serial.set(
         "__expect_inner",
         lua.create_function(move |lua, (pattern, timeout_ms): (String, Option<u64>)| {
             // 多串口打开时拒绝不带端口的 expect，避免匹配错误端口
-            let open_ports = expect_transport.open_ports();
+            let open_ports = transport.open_ports();
             if open_ports.len() > 1 {
                 return Err(mlua::Error::RuntimeError(
                     "多个串口已打开，请使用 ctx.serial.expect_from(port, pattern) 或 ctx.serial.request()".into(),
@@ -407,11 +205,11 @@ fn register_expect_apis(
             let timeout_ms = timeout_ms.unwrap_or(1_000);
             if !current_task_id(lua).is_empty() {
                 // 任务上下文：yield。
-                return make_expect_yield_op_with_port(lua, &expect_transport, &pattern, timeout_ms);
+                return make_expect_yield_op_with_port(lua, &transport, &pattern, timeout_ms);
             }
-            let subscription = expect_bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
+            let subscription = bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-            let result = poll_until_match(&subscription, &expect_stop, deadline, |event| {
+            let result = poll_until_match(&subscription, &stop, deadline, |event| {
                 let text = event.payload.text_lossy();
                 if match_pat(&text, &pattern) {
                     Some(text)
@@ -422,12 +220,21 @@ fn register_expect_apis(
             polled_text_value(lua, result)
         })?,
     )?;
+    Ok(())
+}
 
-    // ctx.serial.request({ port, tx, expect, timeout_ms })
-    // 正确顺序：先注册 subscriber，再发送，再匹配响应（避免竞态）
-    let rq_bus = bus.clone();
-    let rq_transport = transport.clone();
-    let rq_stop = host_services.stop_flag.clone();
+/// ctx.serial.request({ port, tx, expect, timeout_ms })
+/// 正确顺序：先注册 subscriber，再发送，再匹配响应（避免竞态）。
+fn register_request(
+    lua: &Lua,
+    serial: &Table,
+    bus: &DataBus,
+    transport: &TransportManager,
+    host_services: &LuaHostServices,
+) -> mlua::Result<()> {
+    let bus = bus.clone();
+    let transport = transport.clone();
+    let stop = host_services.stop_flag.clone();
     serial.set(
         "__request_inner",
         lua.create_function(move |lua, opts: Table| {
@@ -437,20 +244,20 @@ fn register_expect_apis(
             let timeout_ms: u64 = opts.get("timeout_ms").unwrap_or(1_000);
             if !current_task_id(lua).is_empty() {
                 // 任务上下文：yield。先发送再进入等待。
-                rq_transport
+                transport
                     .send_text_to(&port, &tx)
                     .map_err(mlua::Error::external)?;
                 return make_expect_yield_op(lua, &port, &expect, timeout_ms);
             }
             // 1. 先注册 subscriber
-            let subscription = rq_bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
+            let subscription = bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
             let deadline = Instant::now() + Duration::from_millis(timeout_ms);
             // 2. 发送
-            rq_transport
+            transport
                 .send_text_to(&port, &tx)
                 .map_err(mlua::Error::external)?;
             // 3. 匹配响应
-            let result = poll_until_match(&subscription, &rq_stop, deadline, |event| {
+            let result = poll_until_match(&subscription, &stop, deadline, |event| {
                 if !event_matches_port(event, &port) {
                     return None;
                 }
@@ -464,8 +271,11 @@ fn register_expect_apis(
             polled_text_value(lua, result)
         })?,
     )?;
+    Ok(())
+}
 
-    // ctx.serial.__expect_finish — 任务上下文恢复后读取 expect/request 结果。
+/// ctx.serial.__expect_finish — 任务上下文恢复后读取 expect/request 结果。
+fn register_expect_finish(lua: &Lua, serial: &Table) -> mlua::Result<()> {
     serial.set(
         "__expect_finish",
         lua.create_function(move |lua, ()| {
@@ -492,60 +302,29 @@ fn register_expect_apis(
             Ok(Value::Nil)
         })?,
     )?;
-
-    Ok(())
-}
-
-/// ── 行缓冲区操作 ──：`flush_rx`（丢弃本插件该端口的已缓存行）、`write_line`（按行发送）。
-fn register_line_buffer_apis(
-    lua: &Lua,
-    serial: &Table,
-    transport: &TransportManager,
-    host_services: &LuaHostServices,
-) -> mlua::Result<()> {
-    // ctx.serial.flush_rx(port_name)
-    let lb_flush = host_services.line_buffers.clone();
-    let pid_flush = host_services.plugin_id.clone();
-    let transport_flush = transport.clone();
-    serial.set(
-        "flush_rx",
-        lua.create_function(move |_lua, port_name: String| {
-            let port_name = transport_flush
-                .canonical_open_port_name(&port_name)
-                .unwrap_or(port_name);
-            if let Some(ref map) = lb_flush {
-                let key = line_buffer_key(&pid_flush, &port_name);
-                map.lock().remove(&key);
-            }
-            Ok(())
-        })?,
-    )?;
-
-    // ctx.serial.write_line(port_name, line)
-    let transport_wl = transport.clone();
-    serial.set(
-        "write_line",
-        lua.create_function(move |_lua, (port, line): (String, String)| {
-            let port = transport_wl.canonical_open_port_name(&port).unwrap_or(port);
-            let text = with_newline(line);
-            transport_wl
-                .send_text_to(&port, &text)
-                .map_err(mlua::Error::external)
-        })?,
-    )?;
-
     Ok(())
 }
 
 /// ── read_line ──：`__read_line_begin`（命中缓冲直接返回，否则挂 yield op）
 /// 与 `__read_line_finish`（恢复后读结果）。
-fn register_read_line_apis(
+pub(super) fn register_read_line_apis(
     lua: &Lua,
     serial: &Table,
     transport: &TransportManager,
     host_services: &LuaHostServices,
 ) -> mlua::Result<()> {
-    // ctx.serial.read_line(port_name, opts) 的 Rust begin 半边。
+    register_read_line_begin(lua, serial, transport, host_services)?;
+    register_read_line_finish(lua, serial)?;
+    Ok(())
+}
+
+/// `read_line` 的 begin 半边：先查缓冲，命中包 `__ready`，否则返回 yield op。
+fn register_read_line_begin(
+    lua: &Lua,
+    serial: &Table,
+    transport: &TransportManager,
+    host_services: &LuaHostServices,
+) -> mlua::Result<()> {
     let lb_read = host_services.line_buffers.clone();
     let pid_read = host_services.plugin_id.clone();
     let transport_read = transport.clone();
@@ -565,7 +344,7 @@ fn register_read_line_apis(
 
             // 先检查行缓冲区是否已有数据
             let key = line_buffer_key(&pid_read, &port);
-            if let Some(ref map) = lb_read
+            if let Some(map) = &lb_read
                 && let Some(line) = map.lock().get_mut(&key).and_then(|b| b.next_line())
             {
                 let result = lua.create_table()?;
@@ -594,8 +373,11 @@ fn register_read_line_apis(
             Ok(Value::Table(op))
         })?,
     )?;
+    Ok(())
+}
 
-    // ctx.serial.read_line(port_name, opts) 的 Rust finish 半边。
+/// `read_line` 的 finish 半边：恢复后从 state 读 `{ line, err }`，缺省为 timeout。
+fn register_read_line_finish(lua: &Lua, serial: &Table) -> mlua::Result<()> {
     serial.set(
         "__read_line_finish",
         lua.create_function(move |lua, ()| {
@@ -625,19 +407,29 @@ fn register_read_line_apis(
             Ok(Value::Table(result))
         })?,
     )?;
-
     Ok(())
 }
 
 /// ── write_line_and_expect ──：`__write_line_and_expect_begin`（发送 + 立即匹配，
 /// 未命中则挂 yield op）与 `__write_line_and_expect_finish`（恢复后读结果）。
-fn register_write_line_and_expect_apis(
+pub(super) fn register_write_line_and_expect_apis(
     lua: &Lua,
     serial: &Table,
     transport: &TransportManager,
     host_services: &LuaHostServices,
 ) -> mlua::Result<()> {
-    // ctx.serial.write_line_and_expect(port, line, opts) 的 Rust begin 半边。
+    register_write_line_and_expect_begin(lua, serial, transport, host_services)?;
+    register_write_line_and_expect_finish(lua, serial)?;
+    Ok(())
+}
+
+/// `write_line_and_expect` 的 begin 半边：清缓冲 → 发送 → 立即匹配 → 否则挂 yield op。
+fn register_write_line_and_expect_begin(
+    lua: &Lua,
+    serial: &Table,
+    transport: &TransportManager,
+    host_services: &LuaHostServices,
+) -> mlua::Result<()> {
     let lb_expect = host_services.line_buffers.clone();
     let pid_expect = host_services.plugin_id.clone();
     let transport_expect = transport.clone();
@@ -662,11 +454,9 @@ fn register_write_line_and_expect_apis(
 
             // 发送前清空旧缓冲，避免 stale ok/error 误匹配当前命令
             let flush_before: bool = opts.get("flush_before_send").unwrap_or(true);
-            if flush_before {
-                let key = line_buffer_key(&pid_expect, &port);
-                if let Some(ref map) = lb_expect {
-                    map.lock().remove(&key);
-                }
+            let key = line_buffer_key(&pid_expect, &port);
+            if flush_before && let Some(map) = &lb_expect {
+                map.lock().remove(&key);
             }
 
             // 发送
@@ -676,36 +466,57 @@ fn register_write_line_and_expect_apis(
                 .map_err(mlua::Error::external)?;
 
             // 先检查缓冲区是否有立即匹配
-            let key = line_buffer_key(&pid_expect, &port);
-            if let Some(ref map) = lb_expect
+            if let Some(map) = &lb_expect
                 && let Some(ready) = scan_immediate_expect(lua, map, &key, &patterns)?
             {
                 return Ok(ready);
             }
 
             // 无匹配，返回 yield op，由 Lua wrapper 执行 coroutine.yield。
-            let task_id = require_task_id(lua, "write_line_and_expect")?;
-
-            // 构造 yield_op（包含 deadline_ms 供 process_tasks 判断超时）
-            let yield_data = lua.create_table()?;
-            yield_data.set(YIELD_KIND, YIELD_WRITE_LINE_AND_EXPECT)?;
-            yield_data.set(YIELD_PORT, port.as_str())?;
-            yield_data.set("delimiter", delimiter.as_str())?;
-            yield_data.set(YIELD_TIMEOUT_MS, timeout_ms)?;
-            yield_data.set(YIELD_CONTINUE_RESETS_TIMEOUT, continue_resets_timeout)?;
-            yield_data.set(
-                YIELD_DEADLINE_MS,
-                tool_core::now_timestamp_ms() + timeout_ms,
+            let yield_data = write_expect_yield_op(
+                lua,
+                &port,
+                patterns,
+                timeout_ms,
+                continue_resets_timeout,
+                &delimiter,
             )?;
-            let _ = yield_data.set("patterns", patterns);
-
-            attach_yield_op(lua, &task_id, &yield_data)?;
-
             Ok(Value::Table(yield_data))
         })?,
     )?;
+    Ok(())
+}
 
-    // ctx.serial.write_line_and_expect(port, line, opts) 的 Rust finish 半边。
+/// 构造 `write_line_and_expect` 的 yield op 并挂到当前任务 state 上。
+fn write_expect_yield_op(
+    lua: &Lua,
+    port: &str,
+    patterns: Table,
+    timeout_ms: u64,
+    continue_resets_timeout: bool,
+    delimiter: &str,
+) -> mlua::Result<Table> {
+    let task_id = require_task_id(lua, "write_line_and_expect")?;
+
+    // 构造 yield_op（包含 deadline_ms 供 process_tasks 判断超时）
+    let yield_data = lua.create_table()?;
+    yield_data.set(YIELD_KIND, YIELD_WRITE_LINE_AND_EXPECT)?;
+    yield_data.set(YIELD_PORT, port)?;
+    yield_data.set("delimiter", delimiter)?;
+    yield_data.set(YIELD_TIMEOUT_MS, timeout_ms)?;
+    yield_data.set(YIELD_CONTINUE_RESETS_TIMEOUT, continue_resets_timeout)?;
+    yield_data.set(
+        YIELD_DEADLINE_MS,
+        tool_core::now_timestamp_ms() + timeout_ms,
+    )?;
+    let _ = yield_data.set("patterns", patterns);
+
+    attach_yield_op(lua, &task_id, &yield_data)?;
+    Ok(yield_data)
+}
+
+/// `write_line_and_expect` 的 finish 半边：恢复后返回 `{ result = {name,line,elapsed_ms}, err }`。
+fn register_write_line_and_expect_finish(lua: &Lua, serial: &Table) -> mlua::Result<()> {
     serial.set(
         "__write_line_and_expect_finish",
         lua.create_function(move |lua, ()| {
@@ -734,7 +545,6 @@ fn register_write_line_and_expect_apis(
             Ok(Value::Table(wrapper))
         })?,
     )?;
-
     Ok(())
 }
 
@@ -841,7 +651,7 @@ fn scan_immediate_expect(
 
 /// 最后一组注册：用 Lua wrapper 覆盖上面注册的内部方法，对外给出可 yield 的
 /// `expect` / `expect_from` / `request` / `read_line` / `write_line_and_expect`。
-fn install_serial_blocking_wrappers(lua: &Lua, serial: &Table) -> mlua::Result<()> {
+pub(super) fn install_serial_blocking_wrappers(lua: &Lua, serial: &Table) -> mlua::Result<()> {
     let install: mlua::Function = lua
         .load(
             r#"
@@ -889,77 +699,4 @@ end
         .set_name("serial-blocking-wrappers")
         .eval()?;
     install.call::<()>(serial.clone())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn match_pat_anchor_matches_plain_line() {
-        // 行首无 (...) 前缀：行为与原 starts_with 一致
-        assert!(match_pat("ok*43", "^ok"));
-        assert!(match_pat("ok", "^ok"));
-        assert!(!match_pat("rookie", "^ok"));
-        assert!(!match_pat("Bed OK", "^ok"));
-    }
-
-    #[test]
-    fn match_pat_anchor_skips_paren_prefix() {
-        // 部分 Marlin 分支给每行加 (数字) 前缀，^ 锚定应跳过它
-        assert!(match_pat("(0.00000)ok*43", "^ok"));
-        assert!(match_pat("(2.00000)Resend: N5", "^Resend:"));
-        assert!(match_pat("(1.00000)Error:Printer halted", "^Error"));
-        assert!(match_pat("(0.00000)OK", "^OK"));
-    }
-
-    #[test]
-    fn match_pat_anchor_with_paren_prefix_still_precise() {
-        // 跳过前缀后仍需精确 starts_with，避免误匹配
-        assert!(!match_pat("(0.00000)rookie", "^ok"));
-        assert!(!match_pat("(0.00000)Bed OK", "^ok"));
-    }
-
-    #[test]
-    fn match_pat_substring_unaffected() {
-        // 无 ^ 的 pattern 走 contains，不受前缀跳过影响
-        assert!(match_pat("(0.00000)echo:busy: processing", "busy"));
-        assert!(!match_pat("(0.00000)ok", "resend"));
-    }
-
-    #[test]
-    fn match_pat_paren_prefix_no_close_is_left_as_is() {
-        // 行首 ( 但无 )：不当作前缀，原样 starts_with（必然不匹配 ^ok）
-        assert!(!match_pat("(unclosed ok", "^ok"));
-    }
-
-    #[test]
-    fn match_pat_regex_prefix() {
-        // re: 前缀走正则（Rust regex 语法），自动跳过 (...) 前缀后匹配
-        assert!(match_pat("done", "re:^done$"));
-        assert!(!match_pat("DONE", "re:^done$")); // regex 默认区分大小写
-        assert!(match_pat("(0.00000)done", "re:^done$"));
-        assert!(match_pat("M105 ok 12.3", "re:\\d+\\.\\d+"));
-        assert!(!match_pat("M105 ok 12.3", "re:^error"));
-        assert!(!match_pat("rookie ok", "re:^ok"));
-    }
-
-    #[test]
-    fn match_pat_regex_skips_paren_prefix() {
-        assert!(match_pat("(1.234)ok", "re:^ok"));
-        assert!(!match_pat("(1.234)rookie", "re:^ok"));
-        assert!(match_pat("(1.234)Error:Line Number", "re:^Error"));
-    }
-
-    #[test]
-    fn match_pat_invalid_regex_returns_false() {
-        // 非法正则不 panic，按不匹配处理
-        assert!(!match_pat("anything", "re:["));
-    }
-
-    #[test]
-    fn match_pat_regex_ignore_case_flag() {
-        // (?i) 内联标志可用
-        assert!(match_pat("DONE", "re:(?i)^done$"));
-    }
 }

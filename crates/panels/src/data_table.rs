@@ -1,3 +1,5 @@
+//! 表格面板：列配置、行替换/追加/删除、排序与行数上限。
+
 use egui::{Button, RichText};
 use serde_json::Value;
 use tool_core::{Direction, Event, Payload, topics};

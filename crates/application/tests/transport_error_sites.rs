@@ -12,7 +12,7 @@
 //! 本来就是中文）、插件扫描与导出落盘（第 25 轮起走 `tool_platform::storage::translate_error`）
 //! 用的都**不是传输映射器** —— 那是另外的靶子，混进来只会让本用例在无关改动时假报警。
 
-const SOURCE: &str = include_str!("../src/workbench.rs");
+const SOURCE: &str = include_str!("../src/workbench/command.rs");
 
 /// `(函数名, 该函数体内必须出现的传输调用, 该函数体内两个映射器各应出现的次数)`。
 ///

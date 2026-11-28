@@ -1,3 +1,5 @@
+//! 状态栏：串口/DTR/RTS、通知摘要与更新图标/下载进度。
+
 use crate::app::WorkbenchApp;
 use crate::state::{Notification, StatusLevel};
 use eframe::egui;
@@ -197,75 +199,25 @@ impl WorkbenchApp {
 
     /// 更新图标与下载进度/按钮。
     fn draw_update_icon(&mut self, ui: &mut egui::Ui) {
-        let us = &self.update_state;
-
         // 正在检查
-        if us.checking {
+        if self.update_state.checking {
             ui.spinner();
             ui.label("检查更新...");
             return;
         }
-
-        // 有新版本可用
-        if us.update_available {
-            let version_str = us.latest_version.as_deref().unwrap_or("?");
-            if let Some(ref err) = us.error {
-                ui.label(
-                    egui::RichText::new(format!("{} 更新失败", ICON_WARNING.codepoint))
-                        .color(theme::yellow()),
-                )
-                .on_hover_text(err);
-            }
-            let label = ui.label(
-                egui::RichText::new(format!(
-                    "{} v{version_str} 可用",
-                    ICON_SYSTEM_UPDATE.codepoint
-                ))
-                .color(theme::cyan()),
-            );
-
-            // hover 显示 changelog
-            if !us.changelog.is_empty() {
-                let changelog_text = us
-                    .changelog
-                    .iter()
-                    .map(|c| format!("• {c}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                label.on_hover_text(format!("v{version_str} 更新内容：\n{changelog_text}"));
-            }
-
-            // 正在下载
-            if us.downloading {
-                let pct = us.download_progress * 100.0;
-                ui.spinner();
-                ui.label(format!("下载中 {pct:.0}%"));
-            } else if us.downloaded {
-                if design::button(ui, ICON_REFRESH, "更新并重启", design::ButtonKind::Primary)
-                    .clicked()
-                {
-                    self.update_state.want_restart = true;
-                }
-            } else if design::button(
-                ui,
-                ICON_CLOUD_DOWNLOAD,
-                "下载更新",
-                design::ButtonKind::Secondary,
-            )
-            .clicked()
-            {
-                self.start_update_download();
-            }
+        if self.update_state.update_available {
+            self.draw_update_available(ui);
             return;
         }
 
         // 错误时显示警告
-        if let Some(ref err) = us.error {
+        if let Some(err) = &self.update_state.error {
             ui.label(design::icon_only(ICON_WARNING, theme::yellow(), 17.0))
                 .on_hover_text(err);
         }
 
         // 图标：未检查=刷新，已检查无更新=完成。
+        let us = &self.update_state;
         let (icon, color, hover) = if us.latest_version.is_some() && us.error.is_none() {
             (
                 ICON_CHECK_CIRCLE,
@@ -281,6 +233,55 @@ impl WorkbenchApp {
             .clicked()
         {
             self.force_check_update();
+        }
+    }
+
+    fn draw_update_available(&mut self, ui: &mut egui::Ui) {
+        let us = &self.update_state;
+        let version_str = us.latest_version.as_deref().unwrap_or("?");
+        if let Some(err) = &us.error {
+            ui.label(
+                egui::RichText::new(format!("{} 更新失败", ICON_WARNING.codepoint))
+                    .color(theme::yellow()),
+            )
+            .on_hover_text(err);
+        }
+        let label = ui.label(
+            egui::RichText::new(format!(
+                "{} v{version_str} 可用",
+                ICON_SYSTEM_UPDATE.codepoint
+            ))
+            .color(theme::cyan()),
+        );
+
+        if !us.changelog.is_empty() {
+            let changelog_text = us
+                .changelog
+                .iter()
+                .map(|c| format!("• {c}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            label.on_hover_text(format!("v{version_str} 更新内容：\n{changelog_text}"));
+        }
+
+        if us.downloading {
+            let pct = us.download_progress * 100.0;
+            ui.spinner();
+            ui.label(format!("下载中 {pct:.0}%"));
+        } else if us.downloaded {
+            if design::button(ui, ICON_REFRESH, "更新并重启", design::ButtonKind::Primary).clicked()
+            {
+                self.update_state.want_restart = true;
+            }
+        } else if design::button(
+            ui,
+            ICON_CLOUD_DOWNLOAD,
+            "下载更新",
+            design::ButtonKind::Secondary,
+        )
+        .clicked()
+        {
+            self.start_update_download();
         }
     }
 }

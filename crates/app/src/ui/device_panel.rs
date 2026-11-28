@@ -1,3 +1,5 @@
+//! 设备面板：串口参数、可用端口、网络串口表单与单端口动作。
+
 use crate::app::WorkbenchApp;
 use crate::reconnect::RECONNECT_MAX_ATTEMPTS;
 use crate::state::StatusLevel;

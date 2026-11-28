@@ -1,3 +1,5 @@
+//! `tool-application` 模块根与公共导出。
+
 pub mod service;
 mod task_model;
 

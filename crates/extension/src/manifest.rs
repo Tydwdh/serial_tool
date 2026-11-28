@@ -67,7 +67,20 @@ pub struct PluginManifest {
 impl PluginManifest {
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
+        self.validate_identity(&mut errors);
+        let command_ids = self.validate_commands(&mut errors);
+        self.validate_ui(&mut errors, &command_ids);
+        self.validate_panels(&mut errors);
+        self.validate_settings(&mut errors);
 
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn validate_identity(&self, errors: &mut Vec<String>) {
         if self.id.trim().is_empty() {
             errors.push("plugin id 不能为空".to_owned());
         } else if !is_safe_plugin_id(&self.id) {
@@ -95,7 +108,9 @@ impl PluginManifest {
                 self.live_main()
             ));
         }
+    }
 
+    fn validate_commands(&self, errors: &mut Vec<String>) -> BTreeSet<&str> {
         // command id 集合要留到后面的 ui 循环：ui[].command 必须指向已声明的 command。
         let mut command_ids = BTreeSet::new();
         for command in &self.contributes.commands {
@@ -107,7 +122,10 @@ impl PluginManifest {
                 errors.push(format!("重复 command id '{}'", command.id));
             }
         }
+        command_ids
+    }
 
+    fn validate_ui(&self, errors: &mut Vec<String>, command_ids: &BTreeSet<&str>) {
         let mut ui_ids = BTreeSet::new();
         for item in &self.contributes.ui {
             if item.id.trim().is_empty() {
@@ -142,7 +160,9 @@ impl PluginManifest {
                 ));
             }
         }
+    }
 
+    fn validate_panels(&self, errors: &mut Vec<String>) {
         let mut panel_ids = BTreeSet::new();
         for panel in &self.contributes.panels {
             if panel.id.trim().is_empty() {
@@ -159,7 +179,9 @@ impl PluginManifest {
                 ));
             }
         }
+    }
 
+    fn validate_settings(&self, errors: &mut Vec<String>) {
         for setting in &self.contributes.settings {
             if !crate::spec::SETTING_KINDS.contains(&setting.kind.as_str()) {
                 errors.push(format!(
@@ -168,11 +190,6 @@ impl PluginManifest {
                 ));
             }
         }
-
-        if !errors.is_empty() {
-            return Err(errors);
-        }
-        Ok(())
     }
 
     pub fn api_version_supported(&self) -> bool {

@@ -1,13 +1,11 @@
 //! 发送命令 → (任务种类, 待投递字节) 的唯一决策点。
 //!
-//! 本模块**不受 `cfg(target_arch)` 门控**：native 的 `Workbench::dispatch` 与 wasm 的
-//! `WebApplication::dispatch` 过去各自实现一遍「这条命令算 serial 还是 network」以及
-//! 「HEX 怎么解码」，两边已经分叉到同一串 HEX 在 native 合法、在 web 非法（web 的手抄
-//! 解析器只剥一层 `0x` 前缀、严格模式只按空白分词）。路由与解码的判定收在这里，
-//! **字节如何真正投递仍由各平台负责**：native 走 `spawn_ordered` + transport/backend，
-//! wasm 走 `spawn` + Web Serial/网络端口，两者的状态提示与事件发布也各自保留。
+//! `Workbench::dispatch` 与周期发送都经这里判定「serial 还是 network」以及
+//! 「HEX 怎么解码」；字节如何真正投递仍由平台负责：native 走
+//! `spawn_ordered` + transport/backend。
 //!
-//! HEX 规则本身在 `tool_core::{parse_hex, parse_hex_strict}`（见 [`decode_hex`]）。
+//! HEX 规则本身在 `tool_core::{parse_hex, parse_hex_strict}`（见
+//! [`decode_hex`](crate::send_plan::decode_hex)）。
 
 use crate::command::AppCommand;
 use crate::task_model::TaskKind;
@@ -49,17 +47,8 @@ impl std::error::Error for SendPlanError {}
 
 /// HEX 解码：`strict` 决定用哪一档规则，两档都在 `tool_core` 里。
 ///
-/// **单点的是"解码"这一件事**：`plan_send`（真正发送）与两平台的 `validate_hex`
-/// （presentation 预检）都走本函数，所以同一条输入不可能在发送路径与预检路径上
-/// 解出不同的字节。
-///
-/// 但**按钮的可点状态不是这里定的**，那是第二个判定来源，且是刻意容忍的：
-/// 两平台的发送按钮都读 `crates/panels/src/sender.rs` 里 `render_actions` 调用的
-/// panels 自己那份 `hex_error`（`0x` 只剥**一层**，`tool_core` 是反复剥），于是
-/// `"0x0xAB"` 这类输入会被门禁判非法、被这里判合法（按钮灰着而 `dispatch` 其实
-/// 收）。实测记录与"为何不在本轮统一"见 `docs/known-gaps.md`「发送路径的残留
-/// 差异」；两侧的实际行为由 `crates/panels/src/sender.rs` 的
-/// `gate_and_decoder_disagree_on_repeated_0x_prefix` 钉住。
+/// `plan_send`（真正发送）与 `sender::hex_error`（按钮预检）共用同一套 `0x`
+/// 规范化规则；`gate_and_decoder_agree_on_repeated_0x_prefix` 钉住一致性。
 pub fn decode_hex(hex: &str, strict: bool) -> Result<Vec<u8>, String> {
     if strict {
         tool_core::parse_hex_strict(hex)

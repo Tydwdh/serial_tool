@@ -1,3 +1,5 @@
+//! 全仓唯一事件总线：订阅模式、有界/环形队列、历史、背压与性能计数。
+
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, unbounded};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -478,14 +480,14 @@ impl DataBus {
         self.register_channel_subscriber(filter, sender, receiver)
     }
 
-    /// [`subscribe_lossless`] 的别名，向后兼容。
+    /// [`Self::subscribe_lossless`] 的别名，向后兼容。
     pub fn subscribe(&self, filter: TopicFilter) -> Subscription {
         self.subscribe_lossless(filter)
     }
 
     /// 有界（lossy）订阅：超过容量时丢弃新事件并计入 dropped_count（DropIncoming 策略）。
     /// 适用于 UI 面板、图表、日志等可容忍丢帧的场景。
-    /// 完整性需求请用 [`subscribe_lossless`]。
+    /// 完整性需求请用 [`Self::subscribe_lossless`]。
     pub fn subscribe_lossy_bounded(&self, filter: TopicFilter, capacity: usize) -> Subscription {
         let (sender, receiver) = crossbeam_channel::bounded(capacity);
         self.register_channel_subscriber(filter, sender, receiver)

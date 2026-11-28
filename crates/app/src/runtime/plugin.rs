@@ -1,3 +1,5 @@
+//! 插件生命周期 tick：恢复启用、动态面板、清理卸载插件与设置事件。
+
 use crate::app::WorkbenchApp;
 use tool_application::AppCommand;
 use tool_application::query::PluginStateView;

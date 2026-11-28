@@ -1,3 +1,5 @@
+//! eframe 组合根与 `WorkbenchApp` 生命周期：启动顺序、主题、每帧 tick。
+
 use crate::config::{ConfigLoadResult, PersistedConfig, load_config, resolve_theme_path};
 use crate::state::{MAX_SEND_HISTORY, NotificationQueue, SendUiState, SerialUiState, UpdateState};
 use eframe::egui;
@@ -134,7 +136,7 @@ impl WorkbenchApp {
 fn startup_config(bus: &DataBus) -> (Option<PersistedConfig>, bool, bool) {
     let config_result = load_config();
     match config_result {
-        ConfigLoadResult::Ok { config, migrated } => (Some(config), migrated, false),
+        ConfigLoadResult::Ok { config, migrated } => (Some(*config), migrated, false),
         ConfigLoadResult::ParseError {
             ref path,
             ref error,

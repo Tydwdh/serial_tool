@@ -1,3 +1,5 @@
+//! 虚拟列表行高索引：Fenwick 树维护总高、行顶与可见范围。
+
 use std::collections::HashMap;
 use std::ops::Range;
 

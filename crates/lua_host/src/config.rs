@@ -1,3 +1,5 @@
+//! 插件配置存储：按 plugin id 分文件、缓存、原子写与 profile。
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Map;

@@ -16,10 +16,10 @@
 - rx / tx 字节每秒，发布事件每秒；
 - Terminal / Log 的 ingest 与 render 采样；
 - DataBus 平均发布耗时、subscriber backlog 事件数 / 字节数与 drop 数；
-- Recorder backlog 事件数 / 字节数 / 落后秒数与写入吞吐；
 - plugin 回调与 Chart 渲染采样。
 
-Recorder backlog 字节数是用于背压判定与排查的估算值，不是文件格式记账口径。
+录制/回放已删除，不再有 Recorder backlog 字段。当前 `log::info!` 没有注册 logger sink；
+要看诊断行，需要在启动时注入 logger，或改用测试/调试器捕获。
 
 ## 固定压力用例
 
@@ -38,7 +38,16 @@ cargo test -p tool-databus --release pressure_3mbps_rx_publish_and_drain -- --ig
 两条用例的断言是结构性的（行索引保持完整、无损订阅不丢事件），不是计时，所以不受
 运行机器快慢影响。
 
-除固定用例外，组合场景（Terminal + Chart + Recorder + 插件）、最小化 / 恢复场景与长
+### 2026-11-28 release 基线
+
+Windows x64、`--release`、本机采集（数值仅作改动前后对照，不是跨机器门槛）：
+
+| 用例 | 结果 |
+| --- | --- |
+| `pressure_50k_rows_stays_indexed` | 50,000 行、visited=6,939、total_height=847,056、elapsed=298.1µs |
+| `pressure_3mbps_rx_publish_and_drain` | 1,000 events、375,000 bytes、queued=drained=1,000、elapsed=1.0603ms、publish=475,300ns |
+
+除固定用例外，组合场景（Terminal + Chart + 插件）、最小化 / 恢复场景与长
 无换行输入场景的运行时诊断行应单独采集。
 
 ## CI gate

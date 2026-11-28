@@ -1,3 +1,5 @@
+//! 串口列表周期刷新：前台 0.5s / 后台 2s，并在真正 open 后显示提示。
+
 use crate::app::WorkbenchApp;
 use crate::state::StatusLevel;
 use eframe::egui;

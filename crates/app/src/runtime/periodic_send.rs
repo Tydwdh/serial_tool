@@ -1,19 +1,19 @@
+//! 周期发送后台线程：绝对 deadline、间隔校验、取消与失败回写。
+
 use crate::app::WorkbenchApp;
 use crate::runtime::timing::wait_until_deadline;
 use crate::state::StatusLevel;
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 
-/// 周期发送的最大间隔：24 小时。超过它的输入不再当作合法周期，
-/// 同时保证 `Duration * 次数` 在可预见的使用期内不会溢出。
+/// 周期发送的最大间隔：24 小时，保证 `Duration * 次数` 在可预见期内不溢出。
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
 
 /// 周期发送后台线程的控制状态。
 pub(crate) struct PeriodicSendState {
     /// 取消信号：true 时后台线程应尽快退出。
     pub(crate) cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// 后台线程结束原因（失败/完成），主线程 tick 读取后回写状态栏。
-    /// 后台线程无 &mut self，只能通过共享通道传递用户可见反馈。
+    /// 后台线程结束原因（失败/完成），主线程 tick 读取后回写状态栏；线程无 &mut self，只能共享通道回传。
     pub(crate) outcome: Arc<Mutex<Option<(StatusLevel, String)>>>,
 }
 
@@ -79,8 +79,12 @@ impl WorkbenchApp {
             return;
         }
 
-        // 克隆 spawn 线程需要的所有数据，然后才能通过 ps 写入 cancel。
-        // 读取 self 必须在 ps (&mut self.periodic_send) 写入之前完成。
+        self.spawn_periodic_send(interval_ms);
+    }
+
+    /// 克隆本帧发送参数并启动后台周期线程；间隔转换失败时回写状态并退出。
+    fn spawn_periodic_send(&mut self, interval_ms: f64) {
+        // 先克隆线程所需数据，再写 cancel；所有 self 读取都在此完成。
         let port = self.send.target_port.clone().unwrap_or_default();
         let input = self.send.input.clone();
         let hex_mode = self.send.hex_mode;
@@ -98,13 +102,10 @@ impl WorkbenchApp {
                 return;
             }
         };
-
         self.periodic_send.cancel = Some(cancel.clone());
-
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             let mut count: u64 = 0;
-
             let stop_with = |message: String| {
                 cancel.store(true, std::sync::atomic::Ordering::Release);
                 event_sink.publish(tool_core::Event::system_log(

@@ -1,3 +1,5 @@
+//! 顶栏：串口选择/连接、设备与插件入口、更多菜单与浮动配置页。
+
 use eframe::egui;
 use egui_material_icons::icons::{ICON_CANCEL, ICON_REFRESH};
 use std::collections::BTreeMap;
@@ -41,7 +43,6 @@ impl WorkbenchApp {
         let mut selected_port = selected_before.clone();
         let mut collapsed = self.serial.top_bar_serial_collapsed;
         let mut serial_actions = Vec::new();
-
         design::toolbar(ui, |ui| {
             let mut view = SerialTopBarView {
                 ports: &ports,
@@ -54,37 +55,8 @@ impl WorkbenchApp {
                 show_request_port: false,
             };
             serial_actions = SerialPanel::top_bar_contents_ui(ui, &mut view);
-
-            // 自动重连进度：拔串口后顶部栏直接可见，无需展开 device_panel。
-            // 多端口同时重连时这里只展示一条（选中的优先），其余由设备面板与日志承载。
-            let pending = self
-                .serial
-                .reconnects
-                .display(self.serial.selected_port.as_deref())
-                .cloned();
-            if let Some(pending) = pending {
-                let now = tool_core::now_timestamp_ms() as f64 / 1000.0;
-                let remaining = (pending.next_try_at - now).max(0.0);
-                let extra = self.serial.reconnects.len().saturating_sub(1);
-                let mut label = format!(
-                    "{} 重连中 {} {:.1}s ({}/{})",
-                    ICON_REFRESH.codepoint,
-                    pending.port,
-                    remaining,
-                    pending.attempts + 1,
-                    RECONNECT_MAX_ATTEMPTS
-                );
-                if extra > 0 {
-                    label.push_str(&format!(" +{extra}"));
-                }
-                ui.label(egui::RichText::new(label).color(theme::yellow()))
-                    .on_hover_text("点击 × 取消这个端口的自动重连");
-                if design::icon_button(ui, ICON_CANCEL, "取消重连").clicked() {
-                    self.cancel_auto_reconnect(&pending.port, "已取消自动重连 ");
-                }
-            }
+            self.top_bar_reconnect_status(ui);
             ui.separator();
-            // ── 插件贡献：top_bar.left ──
             self.ui_contribution_slot(ui, "top_bar.left");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -105,11 +77,9 @@ impl WorkbenchApp {
                         log::warn!("save_config failed: {error}");
                     }
                 }
-                // ── 插件贡献：top_bar.right ──
                 self.ui_contribution_slot(ui, "top_bar.right");
             });
         });
-
         if selected_port != selected_before
             && let Some(new_port) = selected_port.as_deref()
         {
@@ -117,37 +87,68 @@ impl WorkbenchApp {
         }
         self.serial.top_bar_serial_collapsed = collapsed;
         if let Some(action) = serial_actions.into_iter().next() {
-            match action {
-                SerialTopBarAction::Refresh => self.refresh_ports_silent(),
-                SerialTopBarAction::RequestPort => self.refresh_ports_silent(),
-                SerialTopBarAction::Connect { port } => {
-                    if self.serial.selected_port.as_deref() != Some(port.as_str()) {
-                        let old_port = self.serial.selected_port.clone();
-                        self.switch_port_selection(old_port.as_deref(), &port);
-                    }
-                    self.open_selected_port();
+            self.handle_serial_top_bar_action(action);
+        }
+    }
+    fn top_bar_reconnect_status(&mut self, ui: &mut egui::Ui) {
+        let pending = self
+            .serial
+            .reconnects
+            .display(self.serial.selected_port.as_deref())
+            .cloned();
+        if let Some(pending) = pending {
+            let now = tool_core::now_timestamp_ms() as f64 / 1000.0;
+            let remaining = (pending.next_try_at - now).max(0.0);
+            let extra = self.serial.reconnects.len().saturating_sub(1);
+            let mut label = format!(
+                "{} 重连中 {} {:.1}s ({}/{})",
+                ICON_REFRESH.codepoint,
+                pending.port,
+                remaining,
+                pending.attempts + 1,
+                RECONNECT_MAX_ATTEMPTS
+            );
+            if extra > 0 {
+                label.push_str(&format!(" +{extra}"));
+            }
+            ui.label(egui::RichText::new(label).color(theme::yellow()))
+                .on_hover_text("点击 × 取消这个端口的自动重连");
+            if design::icon_button(ui, ICON_CANCEL, "取消重连").clicked() {
+                self.cancel_auto_reconnect(&pending.port, "已取消自动重连 ");
+            }
+        }
+    }
+    fn handle_serial_top_bar_action(&mut self, action: SerialTopBarAction) {
+        match action {
+            SerialTopBarAction::Refresh => self.refresh_ports_silent(),
+            SerialTopBarAction::RequestPort => self.refresh_ports_silent(),
+            SerialTopBarAction::Connect { port } => {
+                if self.serial.selected_port.as_deref() != Some(port.as_str()) {
+                    let old_port = self.serial.selected_port.clone();
+                    self.switch_port_selection(old_port.as_deref(), &port);
                 }
-                SerialTopBarAction::Disconnect { port } => {
-                    self.cancel_pending_port_open_notice(&port);
-                    match self
-                        .workbench
-                        .dispatch(tool_application::AppCommand::Disconnect {
-                            port: tool_platform::PortId::new(port.clone()),
-                        }) {
-                        Ok(tool_application::CommandOutcome::Pending { .. }) => {
-                            self.set_status(StatusLevel::Info, format!("正在关闭 {port}..."));
-                        }
-                        Ok(tool_application::CommandOutcome::Done) => {}
-                        Err(error) => self.set_status(StatusLevel::Error, error.to_string()),
+                self.open_selected_port();
+            }
+            SerialTopBarAction::Disconnect { port } => {
+                self.cancel_pending_port_open_notice(&port);
+                match self
+                    .workbench
+                    .dispatch(tool_application::AppCommand::Disconnect {
+                        port: tool_platform::PortId::new(port.clone()),
+                    }) {
+                    Ok(tool_application::CommandOutcome::Pending { .. }) => {
+                        self.set_status(StatusLevel::Info, format!("正在关闭 {port}..."));
                     }
+                    Ok(tool_application::CommandOutcome::Done) => {}
+                    Err(error) => self.set_status(StatusLevel::Error, error.to_string()),
                 }
-                SerialTopBarAction::Reconnect { port } => {
-                    if self.serial.selected_port.as_deref() != Some(port.as_str()) {
-                        let old_port = self.serial.selected_port.clone();
-                        self.switch_port_selection(old_port.as_deref(), &port);
-                    }
-                    self.reconnect_selected_port();
+            }
+            SerialTopBarAction::Reconnect { port } => {
+                if self.serial.selected_port.as_deref() != Some(port.as_str()) {
+                    let old_port = self.serial.selected_port.clone();
+                    self.switch_port_selection(old_port.as_deref(), &port);
                 }
+                self.reconnect_selected_port();
             }
         }
     }

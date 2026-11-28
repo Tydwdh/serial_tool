@@ -1,3 +1,5 @@
+//! 发送器面板：水平/垂直布局、目标回退与历史菜单。
+
 use crate::app::WorkbenchApp;
 use crate::state::{MAX_SEND_HISTORY, SendUiState, StatusLevel};
 use eframe::egui;
@@ -10,7 +12,6 @@ impl WorkbenchApp {
     /// 确保 send.target_port 指向一个已打开的端口（自动回退逻辑）。
     pub(crate) fn ensure_send_target_port(&mut self) {
         let open_ports = self.workbench.open_port_names();
-
         if self
             .send
             .target_port
@@ -44,7 +45,6 @@ impl WorkbenchApp {
     }
 
     // ── 统一核心渲染 ──
-
     fn send_panel_body(&mut self, ui: &mut egui::Ui, layout: SendLayout) {
         self.shared_send_panel_body(ui, layout);
     }
@@ -62,7 +62,6 @@ impl WorkbenchApp {
         let target_open = self.send_target_port_open();
         let mut line_ending = self.send.line_ending;
         let mut history = self.send.send_history.iter().cloned().collect::<Vec<_>>();
-        let shared_layout = layout;
         let was_periodic = self.send.periodic_enabled;
         let toolbar_buttons: Vec<SendToolbarButton> = self.send_toolbar_buttons();
         let actions = {
@@ -102,14 +101,12 @@ impl WorkbenchApp {
                 rts: rts_high,
                 toolbar_buttons: &toolbar_buttons,
                 max_history: MAX_SEND_HISTORY,
-                layout: shared_layout,
+                layout,
             };
             shared_sender_ui(ui, &mut view)
         };
         self.send.line_ending = line_ending;
-        // 先把发送区这一帧的编辑结果（清空/删除历史）落回状态，再处理动作。
-        // 插件按钮在自己的 `publish_ui_contribution_action` 里直接写 `send.send_history`；
-        // 若这里再晚一步用旧的本地快照覆盖，插件刚记下的命令会被悄悄抹掉。
+        // 先落回本帧编辑结果再处理动作，避免旧快照覆盖插件刚写入的历史。
         self.send.send_history = history.into_iter().collect();
         if was_periodic
             && !self.send.periodic_enabled
@@ -117,6 +114,12 @@ impl WorkbenchApp {
         {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        self.apply_send_actions(actions);
+        self.ui_contribution_non_button_slot(ui, "send.toolbar");
+    }
+
+    /// 逐条执行发送区动作；DTR/RTS 与插件按钮各自先行处理。
+    fn apply_send_actions(&mut self, actions: Vec<SendAction>) {
         for action in actions {
             // SendText / SendHex 只差命令载荷，发送历史与错误处理共用同一段。
             let command = match action {
@@ -169,9 +172,7 @@ impl WorkbenchApp {
                 Err(error) => self.send.error = Some(error.to_string()),
             }
         }
-        self.ui_contribution_non_button_slot(ui, "send.toolbar");
     }
-
     // ── 发送逻辑 ──
 
     pub(crate) fn record_send_history(&mut self, text: impl Into<String>) {

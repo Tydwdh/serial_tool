@@ -1,3 +1,5 @@
+//! 共享基础：Event/Payload/LogLevel、topic、原子写、时间与 HEX/G-code 解析。
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

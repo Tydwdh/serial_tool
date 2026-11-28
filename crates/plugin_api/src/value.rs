@@ -1,3 +1,5 @@
+//! 引擎无关的 `PluginValue` 与 serde_json 双向转换。
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

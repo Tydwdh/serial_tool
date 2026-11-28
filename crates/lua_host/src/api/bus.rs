@@ -1,4 +1,7 @@
 //! `ctx.bus.*` — 总线 API（publish / history / wait / subscribe / on / off）。
+//!
+//! 本文件按能力拆注册函数：发布（保留前缀拦截）、历史快照、等待（阻塞轮询）、回调注册。
+//! 所有子入口都只是往同一张 `ctx.bus` 表里挂方法，`create_bus_api` 负责装配顺序与返回。
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +26,18 @@ pub(crate) fn create_bus_api(
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
 
+    register_publish_api(lua, &table, &bus, &source)?;
+    register_history_api(lua, &table, &bus)?;
+    register_wait_apis(lua, &table, &bus, &stop_flag)?;
+    register_callback_apis(lua, &table)?;
+
+    Ok(table)
+}
+
+/// `publish`：阻止插件通过裸 bus 发布保留前缀，应使用 `ctx.ui.*` / `ctx.serial.*`。
+fn register_publish_api(lua: &Lua, table: &Table, bus: &DataBus, source: &str) -> mlua::Result<()> {
     let publish_bus = bus.clone();
+    let source = source.to_owned();
 
     table.set(
         "publish",
@@ -51,6 +65,11 @@ pub(crate) fn create_bus_api(
         })?,
     )?;
 
+    Ok(())
+}
+
+/// `history`：最近 100 条事件的可选 topic 前缀过滤快照。
+fn register_history_api(lua: &Lua, table: &Table, bus: &DataBus) -> mlua::Result<()> {
     let history_bus = bus.clone();
 
     table.set(
@@ -82,6 +101,16 @@ pub(crate) fn create_bus_api(
         })?,
     )?;
 
+    Ok(())
+}
+
+/// `wait` / `subscribe`：都是阻塞轮询，只是 topic 过滤一个是精确、一个是前缀。
+fn register_wait_apis(
+    lua: &Lua,
+    table: &Table,
+    bus: &DataBus,
+    stop_flag: &Option<Arc<AtomicBool>>,
+) -> mlua::Result<()> {
     let wait_bus = bus.clone();
     let wait_stop = stop_flag.clone();
 
@@ -99,7 +128,7 @@ pub(crate) fn create_bus_api(
     )?;
 
     let subscribe_bus = bus.clone();
-    let sub_stop = stop_flag;
+    let sub_stop = stop_flag.clone();
 
     table.set(
         "subscribe",
@@ -116,6 +145,11 @@ pub(crate) fn create_bus_api(
         )?,
     )?;
 
+    Ok(())
+}
+
+/// `on` / `off`：写入/清除 `__plugin_callbacks`，实际分发在事件循环。
+fn register_callback_apis(lua: &Lua, table: &Table) -> mlua::Result<()> {
     table.set(
         "on",
         lua.create_function(move |lua, (topic, callback): (String, Function)| {
@@ -134,7 +168,7 @@ pub(crate) fn create_bus_api(
         })?,
     )?;
 
-    Ok(table)
+    Ok(())
 }
 
 pub(crate) fn wait_for_event(
@@ -148,7 +182,7 @@ pub(crate) fn wait_for_event(
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.unwrap_or(1_000));
 
     loop {
-        if let Some(ref stop) = stop_flag
+        if let Some(stop) = &stop_flag
             && stop.load(Ordering::Relaxed)
         {
             return Ok(Value::Nil);

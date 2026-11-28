@@ -1,3 +1,5 @@
+//! 内置 `hw.codec` / `hw.utils` Lua 模块。
+
 use mlua::{Lua, Table, Value};
 
 /// 注册 hw.codec 到 package.preload，插件脚本可 require("hw.codec")。
@@ -11,6 +13,15 @@ pub fn register_codec(lua: &Lua) -> mlua::Result<()> {
 fn create_codec_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
     let tbl = lua.create_table()?;
 
+    register_conversion_apis(lua, &tbl)?;
+    register_checksum_apis(lua, &tbl)?;
+    register_text_apis(lua, &tbl)?;
+
+    Ok(Value::Table(tbl))
+}
+
+/// 编码/解码：`to_hex`、`from_hex`。
+fn register_conversion_apis(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
     tbl.set(
         "to_hex",
         lua.create_function(|_, bytes: mlua::String| {
@@ -54,6 +65,11 @@ fn create_codec_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
+    Ok(())
+}
+
+/// 校验和：`xor8`、`crc16_modbus`。
+fn register_checksum_apis(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
     tbl.set(
         "xor8",
         lua.create_function(|_, text: mlua::String| {
@@ -80,6 +96,11 @@ fn create_codec_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
+    Ok(())
+}
+
+/// 文本处理：`trim_line`、`split_lines`。
+fn register_text_apis(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
     tbl.set(
         "trim_line",
         lua.create_function(|_, line: mlua::String| {
@@ -109,7 +130,7 @@ fn create_codec_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
-    Ok(Value::Table(tbl))
+    Ok(())
 }
 
 /// 注册 hw.utils 到 package.preload。提供常用工具函数。
@@ -123,6 +144,15 @@ pub fn register_utils(lua: &Lua) -> mlua::Result<()> {
 fn create_utils_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
     let tbl = lua.create_table()?;
 
+    register_string_utils(lua, &tbl)?;
+    register_table_utils(lua, &tbl)?;
+    register_format_utils(lua, &tbl)?;
+
+    Ok(Value::Table(tbl))
+}
+
+/// 字符串工具：`split` / `join` / `parse_number` / `starts_with` / `ends_with`。
+fn register_string_utils(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
     // hw.utils.split(str, sep) → array of strings
     tbl.set(
         "split",
@@ -166,18 +196,6 @@ fn create_utils_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
-    // hw.utils.table_keys(t) → array of keys
-    tbl.set(
-        "table_keys",
-        lua.create_function(|lua, t: Table| {
-            let arr = lua.create_table()?;
-            for (index, (key, _)) in t.pairs::<Value, Value>().flatten().enumerate() {
-                arr.set(index + 1, key)?;
-            }
-            Ok(Value::Table(arr))
-        })?,
-    )?;
-
     // hw.utils.starts_with(s, prefix) → bool
     tbl.set(
         "starts_with",
@@ -194,6 +212,28 @@ fn create_utils_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
+    Ok(())
+}
+
+/// 表工具：`table_keys(t)`。
+fn register_table_utils(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
+    // hw.utils.table_keys(t) → array of keys
+    tbl.set(
+        "table_keys",
+        lua.create_function(|lua, t: Table| {
+            let arr = lua.create_table()?;
+            for (index, (key, _)) in t.pairs::<Value, Value>().flatten().enumerate() {
+                arr.set(index + 1, key)?;
+            }
+            Ok(Value::Table(arr))
+        })?,
+    )?;
+
+    Ok(())
+}
+
+/// 展示工具：`format_size(bytes)` 转人类可读单位。
+fn register_format_utils(lua: &Lua, tbl: &Table) -> mlua::Result<()> {
     // hw.utils.format_size(bytes) → human-readable string
     tbl.set(
         "format_size",
@@ -213,7 +253,7 @@ fn create_utils_table(lua: &Lua, (): ()) -> mlua::Result<Value> {
         })?,
     )?;
 
-    Ok(Value::Table(tbl))
+    Ok(())
 }
 
 #[cfg(test)]

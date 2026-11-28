@@ -1,3 +1,5 @@
+//! 插件扩展 crate 根：错误类型、中文翻译与子模块导出。
+
 use thiserror::Error;
 use tool_lua_host::LuaHostError;
 

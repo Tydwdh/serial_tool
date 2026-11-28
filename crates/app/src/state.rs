@@ -1,3 +1,5 @@
+//! 应用 UI 状态：通知队列、发送/串口状态、更新状态与 24h 检查缓存。
+
 use tool_application::query::PortView;
 
 // 行尾符表已收进 `tool-core`；桌面设置（`config.rs`）与本文件的发送状态都仍写
@@ -87,16 +89,6 @@ impl NotificationQueue {
         // 过期即删（含 Error，只是它的 deadline 更晚），`retain` 保持插入顺序。
         self.entries.retain(|(_, n)| !n.is_expired(now));
         self.entries.iter().map(|(_, n)| n.clone()).collect()
-    }
-
-    /// 手动移除一个通知（按 source）。用于用户交互关闭。
-    ///
-    /// 尚未接线：Toast 的关闭按钮只翻自己那份 UI 侧副本（`ui/toast.rs` 的
-    /// `dismissing`），而 `current()` 不把 source 交给渲染层，所以按 source 回写队列
-    /// 得先让 Toast 携带 source。删掉本方法就等于放弃这条关闭路径。
-    #[allow(dead_code)]
-    pub(crate) fn dismiss(&mut self, source: &str) {
-        self.entries.retain(|(s, _)| s != source);
     }
 }
 

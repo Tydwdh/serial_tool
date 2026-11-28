@@ -1,3 +1,5 @@
+//! 帧内性能采样：UI 帧、终端/日志 ingest 与渲染、插件回调。
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tool_application::perf::ApplicationPerfSnapshot;
@@ -84,62 +86,30 @@ impl PerfDiagnostics {
         self.frame.push(started.elapsed());
         self.observe_application(snapshot);
     }
-
     pub(crate) fn record_terminal_ingest(&mut self, started: Instant, events: usize) {
         self.terminal_ingest.push(started.elapsed());
         self.last_terminal_ingest_events = events as u64;
     }
-
     pub(crate) fn record_log_ingest(&mut self, started: Instant, events: usize) {
         self.log_ingest.push(started.elapsed());
         self.last_log_ingest_events = events as u64;
     }
-
     pub(crate) fn record_terminal_render(&mut self, started: Instant) {
         self.terminal_render.push(started.elapsed());
     }
-
     pub(crate) fn record_log_render(&mut self, started: Instant) {
         self.log_render.push(started.elapsed());
     }
-
     pub(crate) fn record_plugin_callback(&mut self, started: Instant) {
         self.plugin_callback.push(started.elapsed());
     }
-
     pub(crate) fn record_chart_render(&mut self, started: Instant) {
         self.chart_render.push(started.elapsed());
     }
 
     fn observe_application(&mut self, snapshot: ApplicationPerfSnapshot) {
         let now = Instant::now();
-        let mut rx_bytes_per_sec = 0.0;
-        let mut tx_bytes_per_sec = 0.0;
-        let mut events_per_sec = 0.0;
-        if let Some((previous_at, previous)) = self.last_bus.take() {
-            let seconds = now.duration_since(previous_at).as_secs_f64().max(0.001);
-            let event_delta = snapshot
-                .databus
-                .publish_count
-                .saturating_sub(previous.publish_count);
-            let rx_delta = snapshot.databus.rx_bytes.saturating_sub(previous.rx_bytes);
-            let tx_delta = snapshot.databus.tx_bytes.saturating_sub(previous.tx_bytes);
-            events_per_sec = event_delta as f64 / seconds;
-            rx_bytes_per_sec = rx_delta as f64 / seconds;
-            tx_bytes_per_sec = tx_delta as f64 / seconds;
-            if event_delta > 0 {
-                let nanos = snapshot
-                    .databus
-                    .publish_nanos
-                    .saturating_sub(previous.publish_nanos);
-                if let Some(average_nanos) = nanos.checked_div(event_delta) {
-                    self.databus_publish
-                        .push(Duration::from_nanos(average_nanos));
-                }
-            }
-        }
-        self.last_bus = Some((now, snapshot.databus));
-
+        let (rx_bytes_per_sec, tx_bytes_per_sec, events_per_sec) = self.bus_rates(&snapshot, now);
         let report = PerfReport {
             frame_p50_ms: self.frame.percentile(0.50),
             frame_p95_ms: self.frame.percentile(0.95),
@@ -168,29 +138,61 @@ impl PerfDiagnostics {
         {
             self.last_log_at = Some(now);
             // `last_report` 是这里唯一的读者：日志用的就是刚存进去的这份快照。
-            let report = self.last_report.as_ref().expect("report just stored");
-            log::info!(
-                "perf frame p50/p95/p99={:.2}/{:.2}/{:.2}ms rx={:.0}B/s tx={:.0}B/s events={:.0}/s databus={:.3}ms term_ingest={}/{:.2}ms term_render={:.2}ms log_ingest={}/{:.2}ms log_render={:.2}ms subscriber={}/{}B drop={} plugin={:.2}ms chart={:.2}ms",
-                report.frame_p50_ms,
-                report.frame_p95_ms,
-                report.frame_p99_ms,
-                report.rx_bytes_per_sec,
-                report.tx_bytes_per_sec,
-                report.events_per_sec,
-                report.databus_publish_ms,
-                report.terminal_ingest_events,
-                report.terminal_ingest_ms,
-                report.terminal_render_ms,
-                report.log_ingest_events,
-                report.log_ingest_ms,
-                report.log_render_ms,
-                report.subscriber_backlog_events,
-                report.subscriber_backlog_bytes,
-                report.subscriber_dropped,
-                report.plugin_callback_ms,
-                report.chart_render_ms,
-            );
+            if let Some(report) = self.last_report.as_ref() {
+                log::info!(
+                    "perf frame p50/p95/p99={:.2}/{:.2}/{:.2}ms rx={:.0}B/s tx={:.0}B/s events={:.0}/s databus={:.3}ms term_ingest={}/{:.2}ms term_render={:.2}ms log_ingest={}/{:.2}ms log_render={:.2}ms subscriber={}/{}B drop={} plugin={:.2}ms chart={:.2}ms",
+                    report.frame_p50_ms,
+                    report.frame_p95_ms,
+                    report.frame_p99_ms,
+                    report.rx_bytes_per_sec,
+                    report.tx_bytes_per_sec,
+                    report.events_per_sec,
+                    report.databus_publish_ms,
+                    report.terminal_ingest_events,
+                    report.terminal_ingest_ms,
+                    report.terminal_render_ms,
+                    report.log_ingest_events,
+                    report.log_ingest_ms,
+                    report.log_render_ms,
+                    report.subscriber_backlog_events,
+                    report.subscriber_backlog_bytes,
+                    report.subscriber_dropped,
+                    report.plugin_callback_ms,
+                    report.chart_render_ms,
+                );
+            }
         }
+    }
+
+    /// 与上一帧的 databus 快照求差，得出每秒事件数与收发字节速率。
+    fn bus_rates(&mut self, snapshot: &ApplicationPerfSnapshot, at: Instant) -> (f64, f64, f64) {
+        let mut rx_bytes_per_sec = 0.0;
+        let mut tx_bytes_per_sec = 0.0;
+        let mut events_per_sec = 0.0;
+        if let Some((previous_at, previous)) = self.last_bus.take() {
+            let seconds = at.duration_since(previous_at).as_secs_f64().max(0.001);
+            let event_delta = snapshot
+                .databus
+                .publish_count
+                .saturating_sub(previous.publish_count);
+            let rx_delta = snapshot.databus.rx_bytes.saturating_sub(previous.rx_bytes);
+            let tx_delta = snapshot.databus.tx_bytes.saturating_sub(previous.tx_bytes);
+            events_per_sec = event_delta as f64 / seconds;
+            rx_bytes_per_sec = rx_delta as f64 / seconds;
+            tx_bytes_per_sec = tx_delta as f64 / seconds;
+            if event_delta > 0 {
+                let nanos = snapshot
+                    .databus
+                    .publish_nanos
+                    .saturating_sub(previous.publish_nanos);
+                if let Some(average_nanos) = nanos.checked_div(event_delta) {
+                    self.databus_publish
+                        .push(Duration::from_nanos(average_nanos));
+                }
+            }
+        }
+        self.last_bus = Some((at, snapshot.databus));
+        (rx_bytes_per_sec, tx_bytes_per_sec, events_per_sec)
     }
 }
 

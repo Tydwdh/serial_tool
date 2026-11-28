@@ -1,3 +1,5 @@
+//! 串口插件场景运行器：真实 PluginManager/Lua/虚拟串口执行 JSON 步骤。
+
 use crate::PluginManager;
 use std::collections::VecDeque;
 use std::path::Path;
@@ -5,10 +7,10 @@ use std::time::{Duration, Instant};
 use tool_core::{Direction, Event, Payload, now_timestamp_ms, topics};
 use tool_databus::{DataBus, Subscription, TopicFilter};
 use tool_testing::{
-    SerialPluginScenario, SerialScenarioStep, TestCaseResult, TestPacketLog, TestRunReport,
-    TestStatus,
+    ScenarioData, SerialPluginScenario, SerialScenarioStep, TestCaseResult, TestPacketLog,
+    TestRunReport, TestStatus,
 };
-use tool_transport::{TransportManager, serial_topics};
+use tool_transport::{TransportManager, VirtualSerialPort, serial_topics};
 
 /// 使用真实 PluginManager、Lua runtime 和内存串口执行 JSON 场景。
 pub struct SerialPluginScenarioRunner {
@@ -41,6 +43,19 @@ impl SerialPluginScenarioRunner {
         plugins_root: &Path,
         scenario: &SerialPluginScenario,
     ) -> Result<TestRunReport, String> {
+        let virtual_port = self.prepare(plugins_root, scenario)?;
+        let started_ms = now_timestamp_ms();
+        let started = Instant::now();
+        let (logs, failure, assertions) = self.run_steps(scenario, &virtual_port);
+        self.finish(scenario);
+        Ok(self.build_report(scenario, started_ms, started, logs, failure, assertions))
+    }
+
+    fn prepare(
+        &mut self,
+        plugins_root: &Path,
+        scenario: &SerialPluginScenario,
+    ) -> Result<VirtualSerialPort, String> {
         self.backlog.clear();
         self.observed.clear();
         let _ = self.events.drain();
@@ -55,73 +70,19 @@ impl SerialPluginScenarioRunner {
             .enable(&scenario.plugin_id)
             .map_err(|error| error.to_string())?;
         self.pump(Duration::from_millis(20));
+        Ok(virtual_port)
+    }
 
-        let started_ms = now_timestamp_ms();
-        let started = Instant::now();
+    fn run_steps(
+        &mut self,
+        scenario: &SerialPluginScenario,
+        virtual_port: &VirtualSerialPort,
+    ) -> (Vec<String>, Option<String>, u64) {
         let mut logs = Vec::new();
-        let mut assertions = 0;
+        let mut assertions = 0u64;
         let mut failure = None;
-
         for (index, step) in scenario.steps.iter().enumerate() {
-            let result = match step {
-                SerialScenarioStep::Rx { data } => {
-                    data.bytes().map(|bytes| virtual_port.inject_rx(bytes))
-                }
-                SerialScenarioStep::Execute {
-                    command,
-                    input,
-                    payload,
-                } => {
-                    self.execute(&scenario.plugin_id, command, input, payload.clone());
-                    Ok(())
-                }
-                SerialScenarioStep::Cancel { command } => {
-                    self.execute(&scenario.plugin_id, command, "", serde_json::Value::Null);
-                    Ok(())
-                }
-                SerialScenarioStep::Wait { ms } => {
-                    self.pump(Duration::from_millis(*ms));
-                    Ok(())
-                }
-                SerialScenarioStep::ExpectTx { data, timeout_ms } => {
-                    assertions += 1;
-                    let expected = data.bytes()?;
-                    self.expect_event(timeout_ms.unwrap_or(scenario.timeout_ms), |event| {
-                        event.topic == serial_topics::SERIAL_TX
-                            && event.meta_str("port") == Some(scenario.port.as_str())
-                            && matches!(&event.payload, Payload::Bytes(bytes) if bytes == &expected)
-                    })
-                    .map(|_| ())
-                    .ok_or_else(|| format!("未收到预期 TX: {}", String::from_utf8_lossy(&expected)))
-                }
-                SerialScenarioStep::ExpectNoTx { timeout_ms } => {
-                    assertions += 1;
-                    let unexpected_tx =
-                        self.expect_event(timeout_ms.unwrap_or(scenario.timeout_ms), |event| {
-                            event.topic == serial_topics::SERIAL_TX
-                                && event.meta_str("port") == Some(scenario.port.as_str())
-                        });
-                    if unexpected_tx.is_some() {
-                        Err("等待窗口内出现了意外 TX".to_owned())
-                    } else {
-                        Ok(())
-                    }
-                }
-                SerialScenarioStep::ExpectEvent {
-                    topic,
-                    payload,
-                    timeout_ms,
-                } => {
-                    assertions += 1;
-                    self.expect_event(timeout_ms.unwrap_or(scenario.timeout_ms), |event| {
-                        event.topic == *topic && payload.as_ref().is_none_or(|expected| {
-                            matches!(&event.payload, Payload::Json(actual) if json_contains(actual, expected))
-                        })
-                    })
-                    .map(|_| ())
-                    .ok_or_else(|| format!("未收到预期事件: {topic}"))
-                }
-            };
+            let result = self.run_step(step, scenario, virtual_port, &mut assertions);
             match result {
                 Ok(()) => logs.push(format!("step {} passed", index + 1)),
                 Err(error) => {
@@ -131,10 +92,126 @@ impl SerialPluginScenarioRunner {
             }
             self.pump(Duration::from_millis(5));
         }
+        (logs, failure, assertions)
+    }
 
+    fn run_step(
+        &mut self,
+        step: &SerialScenarioStep,
+        scenario: &SerialPluginScenario,
+        virtual_port: &VirtualSerialPort,
+        assertions: &mut u64,
+    ) -> Result<(), String> {
+        match step {
+            SerialScenarioStep::Rx { data } => {
+                data.bytes().map(|bytes| virtual_port.inject_rx(bytes))
+            }
+            SerialScenarioStep::Execute {
+                command,
+                input,
+                payload,
+            } => {
+                self.execute(&scenario.plugin_id, command, input, payload.clone());
+                Ok(())
+            }
+            SerialScenarioStep::Cancel { command } => {
+                self.execute(&scenario.plugin_id, command, "", serde_json::Value::Null);
+                Ok(())
+            }
+            SerialScenarioStep::Wait { ms } => {
+                self.pump(Duration::from_millis(*ms));
+                Ok(())
+            }
+            SerialScenarioStep::ExpectTx { data, timeout_ms } => {
+                *assertions += 1;
+                self.expect_tx(data, timeout_ms.unwrap_or(scenario.timeout_ms), scenario)
+            }
+            SerialScenarioStep::ExpectNoTx { timeout_ms } => {
+                *assertions += 1;
+                self.expect_no_tx(timeout_ms.unwrap_or(scenario.timeout_ms), scenario)
+            }
+            SerialScenarioStep::ExpectEvent {
+                topic,
+                payload,
+                timeout_ms,
+            } => {
+                *assertions += 1;
+                self.expect_step_event(
+                    topic,
+                    payload.as_ref(),
+                    timeout_ms.unwrap_or(scenario.timeout_ms),
+                )
+            }
+        }
+    }
+
+    fn expect_tx(
+        &mut self,
+        data: &ScenarioData,
+        timeout_ms: u64,
+        scenario: &SerialPluginScenario,
+    ) -> Result<(), String> {
+        let expected = data.bytes()?;
+        self.expect_event(timeout_ms, |event| {
+            event.topic == serial_topics::SERIAL_TX
+                && event.meta_str("port") == Some(scenario.port.as_str())
+                && matches!(&event.payload, Payload::Bytes(bytes) if bytes == &expected)
+        })
+        .map(|_| ())
+        .ok_or_else(|| format!("未收到预期 TX: {}", String::from_utf8_lossy(&expected)))
+    }
+
+    fn expect_no_tx(
+        &mut self,
+        timeout_ms: u64,
+        scenario: &SerialPluginScenario,
+    ) -> Result<(), String> {
+        // Establish the step boundary first: everything already in the backlog
+        // was published before this step and must not fail it.
+        self.collect_events();
+        let baseline = self.latest_seen_id();
+        let unexpected_tx = self.expect_event_after(baseline, timeout_ms, |event| {
+            event.topic == serial_topics::SERIAL_TX
+                && event.meta_str("port") == Some(scenario.port.as_str())
+        });
+        if unexpected_tx.is_some() {
+            Err("等待窗口内出现了意外 TX".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn expect_step_event(
+        &mut self,
+        topic: &str,
+        payload: Option<&serde_json::Value>,
+        timeout_ms: u64,
+    ) -> Result<(), String> {
+        self.expect_event(timeout_ms, |event| {
+            event.topic == topic
+                && payload.is_none_or(|expected| {
+                    matches!(&event.payload, Payload::Json(actual) if json_contains(actual, expected))
+                })
+        })
+        .map(|_| ())
+        .ok_or_else(|| format!("未收到预期事件: {topic}"))
+    }
+
+    fn finish(&mut self, scenario: &SerialPluginScenario) {
         let _ = self.manager.disable(&scenario.plugin_id);
         self.pump(Duration::from_millis(20));
         self.transport.close_port(&scenario.port);
+    }
+
+    fn build_report(
+        &self,
+        scenario: &SerialPluginScenario,
+        started_ms: u64,
+        started: Instant,
+        logs: Vec<String>,
+        failure: Option<String>,
+        assertions: u64,
+    ) -> TestRunReport {
         let status = if failure.is_some() {
             TestStatus::Failed
         } else {
@@ -149,7 +226,7 @@ impl SerialPluginScenarioRunner {
             })
             .map(packet_log)
             .collect();
-        Ok(TestRunReport {
+        TestRunReport {
             run_id: format!("scenario-{}-{started_ms}", scenario.plugin_id),
             source: "serial-plugin-scenario".to_owned(),
             script_name: scenario.name.clone(),
@@ -164,7 +241,7 @@ impl SerialPluginScenarioRunner {
                 error: failure,
                 raw_packets,
             }],
-        })
+        }
     }
 
     fn execute(&self, plugin_id: &str, command: &str, input: &str, payload: serde_json::Value) {
@@ -210,9 +287,26 @@ impl SerialPluginScenarioRunner {
         timeout_ms: u64,
         predicate: impl Fn(&Event) -> bool,
     ) -> Option<Event> {
+        self.expect_event_after(0, timeout_ms, predicate)
+    }
+
+    /// Wait for a matching event published after `after_id`.
+    ///
+    /// `ExpectNoTx` uses this so TX events already sitting in the backlog when the
+    /// step starts are not treated as new output.
+    fn expect_event_after(
+        &mut self,
+        after_id: u64,
+        timeout_ms: u64,
+        predicate: impl Fn(&Event) -> bool,
+    ) -> Option<Event> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
-            if let Some(index) = self.backlog.iter().position(&predicate) {
+            if let Some(index) = self
+                .backlog
+                .iter()
+                .position(|event| event.id > after_id && predicate(event))
+            {
                 return self.backlog.remove(index);
             }
             self.manager.process_pending();
@@ -222,6 +316,15 @@ impl SerialPluginScenarioRunner {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    fn latest_seen_id(&self) -> u64 {
+        self.backlog
+            .iter()
+            .chain(self.observed.iter())
+            .map(|event| event.id)
+            .max()
+            .unwrap_or(0)
     }
 
     fn collect_events(&mut self) {
@@ -313,7 +416,7 @@ mod tests {
             plugin.join("plugin.json"),
             r#"{
           "id":"scenario.fixture","name":"Scenario Fixture","version":"0.1.0",
-          "runtime":"lua","main":"main.lua","permissions":["serial","task"]
+          "runtime":"lua","main":"main.lua","permissions":["serial","task","bus"]
         }"#,
         )
         .unwrap();
@@ -327,11 +430,11 @@ ctx.commands.register("scenario.retry", function(payload)
   current = "scenario.retry." .. tostring(sequence)
   local port = payload.context.send.target_port
   ctx.task.start({ id = current, cancellable = true }, function(task)
-    for _ = 1, 3 do
-      if task:is_cancelled() then return end
+    while not task:is_cancelled() do
       ctx.serial.write_line(port, "PING")
       task:sleep_ms(40)
     end
+    ctx.bus.publish("scenario.stopped", {})
   end)
 end)
 ctx.commands.register("scenario.cancel", function()
@@ -365,28 +468,17 @@ end)
                     data: text("PING\n"),
                     timeout_ms: None,
                 },
-                SerialScenarioStep::Execute {
-                    command: "scenario.retry".to_owned(),
-                    input: String::new(),
-                    payload: serde_json::Value::Null,
-                },
-                SerialScenarioStep::ExpectTx {
-                    data: text("PING\n"),
-                    timeout_ms: None,
-                },
                 SerialScenarioStep::Cancel {
                     command: "scenario.cancel".to_owned(),
                 },
-                // 有界缺席检查：这 80ms 内不得出现任何 TX。两个方向的坑来自同一件事 ——
-                // 取消命令的派发与 TX 事件的送达都要抢 CPU（实测派发最坏 3.3s，端口 worker 还会把
-                // 相隔 40ms 的三次写攒进同一毫秒发布）：
-                //   · 假红（实测抓到）：取消前已写出、还没被前面步骤消费的 PING 留在 backlog 里，
-                //     这一步一进来 0ms 就命中 `等待窗口内出现了意外 TX` —— 改前改后同配方都见红；
-                //   · 假绿（结构性，本次没抓到实例）：3 拍循环经常在取消送达前就跑完（19 轮探测里
-                //     观测到 4 / 5 / 6 条 PING，空载恰好 4 条 = 第一次 3 条 + 第二次 1 条），
-                //     窗口里静悄悄并不等于「循环被取消了」。
-                // 抬高窗口买不到证明力 —— 要越过派发延迟（≈3.3s）才有声音，代价是每次通过都白等
-                // 3.3s。所以维持 80ms，缺的那半条契约与关闭它的代价如实记在 docs/known-gaps.md 的「场景测试缺的半条契约（ExpectNoTx 窗口）」。
+                SerialScenarioStep::ExpectEvent {
+                    topic: "scenario.stopped".to_owned(),
+                    payload: None,
+                    timeout_ms: Some(5_000),
+                },
+                // 正向证明取消：任务退出后发布 scenario.stopped；随后 80ms 内
+                // 不得再出现该端口的 TX。ExpectNoTx 只统计本步之后的事件 id，
+                // 因此取消前留在 backlog 的 PING 不再造成假红。
                 SerialScenarioStep::ExpectNoTx {
                     timeout_ms: Some(80),
                 },

@@ -194,12 +194,17 @@ impl TaskManager {
 
         let events = self.events_tx.clone();
         let work: TaskWork = Box::new(work);
-        std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name(format!("app-task-{}", id.0))
             .spawn(move || {
                 run_task(id, kind, context, work, events);
             })
-            .expect("spawn application task worker");
+        {
+            let _ = self.events_tx.send(AppEvent::TaskFailed {
+                id,
+                error: format!("启动后台任务失败：{error}"),
+            });
+        }
 
         id
     }
@@ -228,7 +233,7 @@ impl TaskManager {
         } else {
             let (sender, receiver) = unbounded::<OrderedTask>();
             let thread_receiver = receiver;
-            std::thread::Builder::new()
+            if let Err(error) = std::thread::Builder::new()
                 .name(format!(
                     "app-transport-{}",
                     key.replace([':', '/', '\\'], "_")
@@ -238,20 +243,30 @@ impl TaskManager {
                         run_task(task.id, task.kind, task.context, task.work, task.events);
                     }
                 })
-                .expect("spawn ordered application task worker");
+            {
+                let _ = self.events_tx.send(AppEvent::TaskFailed {
+                    id,
+                    error: format!("启动后台任务队列失败：{error}"),
+                });
+                return id;
+            }
             self.ordered_queues.insert(key, sender.clone());
             sender
         };
 
-        sender
-            .send(OrderedTask {
+        let task = OrderedTask {
+            id,
+            kind,
+            context,
+            work: Box::new(work),
+            events: self.events_tx.clone(),
+        };
+        if sender.send(task).is_err() {
+            let _ = self.events_tx.send(AppEvent::TaskFailed {
                 id,
-                kind,
-                context,
-                work: Box::new(work),
-                events: self.events_tx.clone(),
-            })
-            .expect("ordered application task worker stopped");
+                error: "后台任务队列已停止".to_owned(),
+            });
+        }
         id
     }
 

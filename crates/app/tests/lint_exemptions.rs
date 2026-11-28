@@ -17,20 +17,9 @@ use std::path::{Path, PathBuf};
 /// 用单字符串而不是元组，是为了让清单留在 rustfmt 的列宽内（元组会被拆成
 /// 四行一组，反而看不出"这是一张清单"）。
 ///
-/// 这份清单是**扫出来的**，不是记出来的。`dead_code` 那 1 条在
-/// `crates/app/src/state.rs`，护着一个刻意暂停、尚无调用者的方法。
+/// 这份清单是**扫出来的**，不是记出来的。
 /// `cfg_attr` 形式也算豁免 —— 它同样只是让告警静默，所以一起钉住。
-const EXPECTED: &[&str] = &[
-    // clippy 豁免（2 条，重新数过；第 29 轮把 `transport/network.rs` 的 2 条
-    // `too_many_arguments` 换成单参数的 `NetworkWorkerContext`、第 30 轮把 `panels/lib.rs`
-    // 的 1 条换成单参数的 `AutoScrollInputs`、第 32 轮把 `panels/gauge.rs` 的 1 条换成
-    // 命名字段的 `ArcSpec`、第 33 轮把 `panels/serial.rs` 的 1 条换成命名字段的
-    // `PortEditorInputs` 之后各删掉）
-    "crates/app/src/config.rs clippy::large_enum_variant",
-    "crates/lua_host/src/lib.rs clippy::too_many_arguments",
-    // dead_code 豁免（1 条）
-    "crates/app/src/state.rs dead_code",
-];
+const EXPECTED: &[&str] = &[];
 
 /// 把清单折成「（路径, lint）→ 条数」。
 fn expected_counts() -> BTreeMap<(String, String), usize> {
@@ -159,15 +148,8 @@ fn collected() -> BTreeMap<(String, String), usize> {
 fn lint_exemptions_match_the_pinned_list() {
     let actual = collected();
     let expected = expected_counts();
-    // 同一 (文件, lint) 的多条豁免要在清单里写多次，否则次数对不上是清单的问题。
+    // 空清单是合法终态：全仓已经没有 `#[allow]`。扫描器本身的覆盖由本文件其它用例保证。
     let expected_total: usize = expected.values().sum();
-
-    // 防空转：清单本身为空、或扫描什么都没抓到，都等于没有守卫。
-    assert!(!expected.is_empty(), "钉住的清单为空，这条守卫没有意义");
-    assert!(
-        !actual.is_empty(),
-        "扫描没抓到任何豁免，说明扫描或过滤写错了（当前应当有 {expected_total} 条）"
-    );
 
     let mut added = Vec::new();
     let mut removed = Vec::new();

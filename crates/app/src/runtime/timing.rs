@@ -1,3 +1,5 @@
+//! 高精度 deadline 等待：Windows 实时优先级、最后 spin 与取消轮询。
+
 use std::time::{Duration, Instant};
 
 /// 提升当前线程为实时优先级，减少 OS 调度延迟。

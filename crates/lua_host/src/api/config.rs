@@ -1,4 +1,7 @@
 //! `ctx.config.*` — 插件配置 API（get/set/remove/keys/profile_*）。
+//!
+//! 值 API 与 profile API 共用同一个 `ConfigStore` 和 plugin_id，但分两组注册：
+//! 单键读写是热路径，profile 是整份具名数据集的导入/导出。
 
 use std::sync::Arc;
 
@@ -14,9 +17,22 @@ pub(crate) fn create_config_api(
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
 
+    register_value_apis(lua, &table, &store, &plugin_id)?;
+    register_profile_apis(lua, &table, store, plugin_id)?;
+
+    Ok(table)
+}
+
+/// 单键读写：`get` / `set` / `remove` / `keys`。
+fn register_value_apis(
+    lua: &Lua,
+    table: &Table,
+    store: &Arc<ConfigStore>,
+    plugin_id: &str,
+) -> mlua::Result<()> {
     // ctx.config.get(key, default)
     let store_get = store.clone();
-    let pid_get = plugin_id.clone();
+    let pid_get = plugin_id.to_owned();
     table.set(
         "get",
         lua.create_function(move |lua, (key, default): (String, Value)| {
@@ -28,7 +44,7 @@ pub(crate) fn create_config_api(
 
     // ctx.config.set(key, value)
     let store_set = store.clone();
-    let pid_set = plugin_id.clone();
+    let pid_set = plugin_id.to_owned();
     table.set(
         "set",
         lua.create_function(move |_lua, (key, value): (String, Value)| {
@@ -41,7 +57,7 @@ pub(crate) fn create_config_api(
 
     // ctx.config.remove(key)
     let store_remove = store.clone();
-    let pid_remove = plugin_id.clone();
+    let pid_remove = plugin_id.to_owned();
     table.set(
         "remove",
         lua.create_function(move |_lua, key: String| {
@@ -53,7 +69,7 @@ pub(crate) fn create_config_api(
 
     // ctx.config.keys()
     let store_keys = store.clone();
-    let pid_keys = plugin_id.clone();
+    let pid_keys = plugin_id.to_owned();
     table.set(
         "keys",
         lua.create_function(move |lua, ()| {
@@ -66,8 +82,16 @@ pub(crate) fn create_config_api(
         })?,
     )?;
 
-    // ── profile API ──
+    Ok(())
+}
 
+/// 具名数据集：`profile_list` / `profile_load` / `profile_save` / `profile_delete`。
+fn register_profile_apis(
+    lua: &Lua,
+    table: &Table,
+    store: Arc<ConfigStore>,
+    plugin_id: String,
+) -> mlua::Result<()> {
     // ctx.config.profile_list()
     let store_pl = store.clone();
     let pid_pl = plugin_id.clone();
@@ -121,5 +145,5 @@ pub(crate) fn create_config_api(
         })?,
     )?;
 
-    Ok(table)
+    Ok(())
 }

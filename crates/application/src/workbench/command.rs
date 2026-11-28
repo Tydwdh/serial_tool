@@ -1,460 +1,31 @@
-use std::collections::{BTreeSet, HashMap};
+//! Command execution: the single `dispatch` adapter plus every native effect a
+//! command can trigger.
+//!
+//! [`crate::command::execute`] owns validation, routing, and outcome text;
+//! `impl CommandEffects for Workbench` below performs the native side through
+//! the private helpers in this module. Helpers that task or query code also
+//! calls are `pub(super)`.
 
-use tool_core::LogLevel;
-use tool_databus::{DataBus, TopicFilter};
-use tool_extension::PluginManager;
-use tool_lua_host::{DialogRequest, FileAccessBroker};
+use std::collections::BTreeSet;
+
 use tool_platform::native::block_on_transport;
-use tool_platform::storage::{FileBlob, FileHandle, native::NativeFileService};
 use tool_platform::{PortDescriptor, PortId, SerialParity, SerialSettings, TransportBackend};
-use tool_transport::{SerialPortDescriptor, TransportManager};
+use tool_transport::SerialPortDescriptor;
 
+use super::{Workbench, network_config_matches, pending};
 use crate::command::{AppCommand, CommandOutcome};
 use crate::error::AppError;
-use crate::query::{NetworkPortConfig, PluginView};
-use crate::send_plan::{self, PlannedSend};
-use crate::task::{AppEvent, TaskContext, TaskId, TaskKind, TaskManager, TaskResult, TaskSnapshot};
+use crate::query::NetworkPortConfig;
+use crate::send_plan::PlannedSend;
+use crate::task::{TaskContext, TaskId, TaskKind, TaskResult};
 use crate::task_model::cancel_deregistered_task;
-use crate::transport::{PortStatusView, PortView, SerialConfigView, TransportView};
-
-#[derive(Debug, Clone)]
-pub struct ApplicationConfig {
-    pub selected_port: Option<String>,
-    pub baud_rate: String,
-    pub data_bits: String,
-    pub stop_bits: String,
-    pub parity: String,
-    pub auto_reconnect: bool,
-    /// Terminal display-block idle-finalize threshold, not a protocol merge window.
-    pub terminal_merge_window_ms: u64,
-    pub terminal_max_entries: usize,
-    pub log_max_entries: usize,
-    pub network_ports: Vec<NetworkPortConfig>,
-    pub port_aliases: HashMap<String, String>,
-    pub port_groups: HashMap<String, String>,
-    pub enabled_plugins: Vec<String>,
-    pub network_proxy_url: Option<String>,
-}
-
-impl Default for ApplicationConfig {
-    fn default() -> Self {
-        Self {
-            selected_port: None,
-            baud_rate: "115200".to_owned(),
-            data_bits: "8".to_owned(),
-            stop_bits: "1".to_owned(),
-            parity: "none".to_owned(),
-            auto_reconnect: true,
-            terminal_merge_window_ms: 5,
-            terminal_max_entries: 50_000,
-            log_max_entries: 50_000,
-            network_ports: Vec::new(),
-            port_aliases: HashMap::new(),
-            port_groups: HashMap::new(),
-            enabled_plugins: Vec::new(),
-            network_proxy_url: None,
-        }
-    }
-}
-
-pub struct Workbench {
-    bus: DataBus,
-    transport: TransportManager,
-    file_service: NativeFileService,
-    plugin_manager: PluginManager,
-    app_config: ApplicationConfig,
-    ports: Vec<SerialPortDescriptor>,
-    selected_port: Option<String>,
-    tasks: TaskManager,
-    reconnect_tasks: HashMap<String, TaskId>,
-    _file_broker: std::sync::Arc<FileAccessBroker>,
-    _dialog_receiver: crossbeam_channel::Receiver<DialogRequest>,
-}
-
-/// Application-owned handle for publishing an application event.
-///
-/// The underlying bus remains an implementation detail of `Workbench`; callers
-/// only receive a cloneable publisher and cannot access transport state
-/// through it.
-#[derive(Clone)]
-pub struct EventSink {
-    bus: DataBus,
-}
-
-impl EventSink {
-    pub fn publish(&self, event: tool_core::Event) {
-        self.bus.publish(event);
-    }
-}
-
-impl tool_databus::EventPublisher for EventSink {
-    fn publish_event(&self, event: tool_core::Event) {
-        self.publish(event);
-    }
-}
-
-/// Application-owned transport endpoint used by long-lived presentation jobs.
-///
-/// It intentionally exposes only sending, not the transport manager itself.
-#[derive(Clone)]
-pub struct TransportEndpoint {
-    transport: TransportManager,
-}
-
-/// UI 需要的应用事件订阅集合。订阅由 Application 创建，UI 只能消费已经
-/// 定义好的事件流，不能自行访问 Application 的内部总线。
-pub struct UiEventSubscriptions {
-    file_browse: tool_databus::Subscription,
-    contribution_set_value: tool_databus::Subscription,
-    set_status: tool_databus::Subscription,
-    serial_closed: tool_databus::Subscription,
-}
-
-impl UiEventSubscriptions {
-    pub fn try_file_browse(&self) -> Option<tool_core::Event> {
-        self.file_browse.try_recv()
-    }
-
-    pub fn drain_contribution_set_value(&self, limit: usize) -> Vec<tool_core::Event> {
-        self.contribution_set_value.drain_limited(limit)
-    }
-
-    pub fn drain_status(&self, limit: usize) -> Vec<tool_core::Event> {
-        self.set_status.drain_limited(limit)
-    }
-
-    /// 端口关闭/失联事件（`transport.serial.closed`）。
-    ///
-    /// 这是 UI 唯一能区分「用户关了端口」与「设备被拔/链路失效」的信号：
-    /// 两者在 `status_port` 上都是 `open: false`，只有 `reason` 分得开。
-    pub fn drain_serial_disconnects(&self, limit: usize) -> Vec<tool_transport::SerialClosed> {
-        self.serial_closed
-            .drain_limited(limit)
-            .iter()
-            .filter_map(tool_transport::serial_closed_from_event)
-            .collect()
-    }
-}
-
-impl TransportEndpoint {
-    /// 周期发送等后台 job 的投递入口。签名不变，但内部不再自己判定「HEX 怎么解、
-    /// 换行加在哪」：命令由 `send_plan::send_command` 构造、字节由 `send_plan::plan_send`
-    /// 解码，与 `Workbench::dispatch_send`（点一次发送）同一份规则。
-    ///
-    /// `plan_send` 的 `is_network` 实参在本端点恒为 `false` 且不改变行为：那个标志只决定
-    /// `PlannedSend::task_kind`（任务队列的标签），而本端点两条路径都是 `send_to(port_name, bytes)`，
-    /// 真正的后端由 `TransportManager` 按端口名选。走哪个后端在这里判定过一次就是第二份规则。
-    pub fn send(
-        &self,
-        port_name: &str,
-        input: &str,
-        hex_mode: bool,
-        line_ending: &str,
-        hex_strict: bool,
-    ) -> Result<(), String> {
-        let command = send_plan::send_command(port_name, input, hex_mode, line_ending, hex_strict);
-        let plan = send_plan::plan_send(&command, false).map_err(|error| error.to_string())?;
-        self.transport
-            .send_to(port_name, plan.bytes)
-            .map_err(|error| tool_transport::translate_error(&error))
-    }
-}
 
 impl Workbench {
-    pub fn new(bus: DataBus) -> Self {
-        let transport = TransportManager::new(bus.clone());
-        let (dialog_sender, dialog_receiver) = crossbeam_channel::unbounded::<DialogRequest>();
-        let file_broker = std::sync::Arc::new(FileAccessBroker::default());
-        let mut pm = PluginManager::new(bus.clone(), transport.clone());
-        pm.set_host_services(dialog_sender, file_broker.clone());
-        Self {
-            bus,
-            transport,
-            file_service: NativeFileService::new("."),
-            plugin_manager: pm,
-            app_config: ApplicationConfig::default(),
-            ports: Vec::new(),
-            selected_port: None,
-            tasks: TaskManager::new(),
-            reconnect_tasks: HashMap::new(),
-            _file_broker: file_broker,
-            _dialog_receiver: dialog_receiver,
-        }
-    }
-
-    pub fn with_config(mut self, config: ApplicationConfig) -> Self {
-        self.selected_port = config.selected_port.clone();
-        self.app_config = config;
-        self
-    }
-
-    pub fn tick(&mut self, _now_secs: f64) {
-        self.poll_tasks();
-    }
-
-    pub fn task_snapshots(&self) -> Vec<TaskSnapshot> {
-        self.tasks.snapshots()
-    }
-
-    pub fn perf_snapshot(&self) -> crate::perf::ApplicationPerfSnapshot {
-        crate::perf::ApplicationPerfSnapshot {
-            databus: self.bus.perf_snapshot(),
-        }
-    }
-
-    pub fn has_active_task_kind(&self, kind: &str) -> bool {
-        self.tasks.snapshots().iter().any(|snapshot| {
-            snapshot.kind == kind
-                && matches!(
-                    snapshot.state,
-                    crate::task::TaskState::Pending | crate::task::TaskState::Running
-                )
-        })
-    }
-
-    pub fn cancel_task(&mut self, task_id: TaskId) -> bool {
-        self.tasks.cancel(task_id)
-    }
-
-    /// 供 Presentation 层提交已经准备好数据的文件导出任务。
-    ///
-    /// Presentation 只把拥有所有权的快照捕获进闭包；格式化和文件 IO 仍由
-    /// Workbench 的统一 worker 执行，因此不会在 egui 事件回调里写大文件。
-    pub fn spawn_file_export<F>(
-        &mut self,
-        kind: impl Into<String>,
-        format: String,
-        file: FileHandle,
-        render: F,
-    ) -> Result<CommandOutcome, AppError>
-    where
-        F: FnOnce() -> Result<String, String> + Send + 'static,
-    {
-        let file_service = self.file_service.clone();
-        let path = file
-            .native_path()
-            .ok_or_else(|| AppError::Storage("Native 导出需要路径型文件句柄".to_owned()))?
-            .to_path_buf();
-        let task_id = self.tasks.spawn(kind, move |_context| {
-            let content = render()?;
-            write_exported_content(&file_service, &path, &file, &format, content)?;
-            Ok(TaskResult::FileExported { file })
-        });
-        Ok(pending(task_id, "正在导出文件"))
-    }
-
     /// One command plan for both roots: [`crate::command::execute`] resolves
     /// validation, routing and outcome text; this adapter performs the native
     /// effects through [`crate::command::CommandEffects`].
     pub fn dispatch(&mut self, command: AppCommand) -> Result<CommandOutcome, AppError> {
         crate::command::execute(self, command).map_err(AppError::from)
-    }
-
-    pub fn query_transport(&self) -> TransportView {
-        let statuses: Vec<PortStatusView> = self
-            .transport
-            .status_all()
-            .into_iter()
-            .map(PortStatusView::from)
-            .collect();
-        let selected = self.selected_port.as_deref();
-        let selected_status = selected.and_then(|port| {
-            statuses
-                .iter()
-                .find(|status| status.port_name.as_deref() == Some(port))
-        });
-        let mut view = TransportView::new(tool_platform::TransportCapabilities::NATIVE_SERIAL);
-        view.ports = self.ports.iter().cloned().map(PortView::from).collect();
-        view.open_ports = self.transport.open_ports();
-        let connected = selected_status
-            .filter(|status| status.open)
-            .and_then(|_| selected.map(|port| PortId::new(port.to_owned())));
-        let connecting = selected_status.is_some_and(|status| status.connecting);
-        view.statuses = statuses;
-        view.connected = connected;
-        view.connecting = connecting;
-        view.settings = self.platform_serial_settings();
-        view.config = SerialConfigView {
-            port_name: self.selected_port.clone().unwrap_or_default(),
-            baud_rate: view.settings.baud_rate,
-            data_bits: self.app_config.data_bits.clone(),
-            stop_bits: self.app_config.stop_bits.clone(),
-            parity: self.app_config.parity.clone(),
-        };
-        view.auto_reconnect = self.app_config.auto_reconnect;
-        view
-    }
-
-    pub fn query_plugins(&self) -> PluginView {
-        PluginView {
-            summaries: self
-                .plugin_manager
-                .summaries()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            diagnostics: self
-                .plugin_manager
-                .diagnostics()
-                .iter()
-                .cloned()
-                .map(Into::into)
-                .collect(),
-        }
-    }
-
-    /// Persisted plugin enablement is application state, not a UI config
-    /// implementation detail.  The Native composition uses this projection
-    /// during startup to turn discovered plugins into running plugins.
-    pub fn query_enabled_plugin_ids(&self) -> Vec<String> {
-        self.app_config.enabled_plugins.clone()
-    }
-
-    /// 发布应用事件。UI/runtime 不需要持有 DataBus 或其他业务管理器。
-    pub fn publish_event(&self, event: tool_core::Event) {
-        self.bus.publish(event);
-    }
-
-    pub fn event_sink(&self) -> EventSink {
-        EventSink {
-            bus: self.bus.clone(),
-        }
-    }
-
-    pub fn subscribe_ui_events(&self) -> UiEventSubscriptions {
-        UiEventSubscriptions {
-            file_browse: self.bus.subscribe_lossy_bounded(
-                TopicFilter::exact(tool_core::topics::UI_FORM_FILE_BROWSE),
-                1024,
-            ),
-            contribution_set_value: self.bus.subscribe_lossy_bounded(
-                TopicFilter::exact(tool_core::topics::UI_CONTRIBUTION_SET_VALUE),
-                1024,
-            ),
-            set_status: self.bus.subscribe_lossy_bounded(
-                TopicFilter::exact(tool_core::topics::UI_SET_STATUS),
-                1024,
-            ),
-            serial_closed: self
-                .bus
-                .subscribe_lossy_bounded(TopicFilter::exact(tool_core::topics::SERIAL_CLOSED), 128),
-        }
-    }
-
-    /// 为后台 presentation job 创建一个只具备发送能力的端点。
-    pub fn transport_endpoint(&self) -> TransportEndpoint {
-        TransportEndpoint {
-            transport: self.transport.clone(),
-        }
-    }
-
-    /// 仅用于进程退出时释放串口资源。
-    pub fn shutdown_serial(&self) {
-        self.transport.close_serial();
-    }
-
-    pub fn set_transport_repaint_waker(
-        &self,
-        waker: std::sync::Arc<dyn tool_transport::RepaintWaker>,
-    ) {
-        self.transport.set_repaint_waker(waker);
-    }
-
-    pub fn open_port_names(&self) -> Vec<String> {
-        self.transport.open_ports()
-    }
-
-    pub fn transport_status(&self, port: &str) -> PortStatusView {
-        self.transport.status_port(port).into()
-    }
-
-    pub fn serial_settings(&self) -> SerialSettings {
-        self.platform_serial_settings()
-    }
-
-    pub fn log(&self, lv: LogLevel, msg: impl Into<String>) {
-        self.bus
-            .publish(tool_core::Event::system_log(lv, "app", msg.into()));
-    }
-
-    pub fn plugin_state(&self, plugin_id: &str) -> Option<crate::query::PluginStateView> {
-        self.plugin_manager.plugin_state(plugin_id).map(Into::into)
-    }
-
-    pub fn plugin_ids(&self) -> Vec<String> {
-        self.plugin_manager.plugin_ids()
-    }
-
-    /// 插件运行时是否仍在关闭中：重启交接等下一帧的依据，来自 PluginManager 的权威状态。
-    pub fn plugin_is_stopping(&mut self, plugin_id: &str) -> bool {
-        self.plugin_manager.is_stopping(plugin_id)
-    }
-
-    pub fn process_plugin_lifecycle(&mut self) -> usize {
-        self.plugin_manager.process_pending()
-    }
-
-    pub fn take_plugin_cleanup_requests(&mut self) -> Vec<String> {
-        self.plugin_manager.take_cleanup_requests()
-    }
-
-    pub fn plugin_config_root(&self) -> String {
-        self.plugin_manager.config_root().display().to_string()
-    }
-
-    pub fn plugin_settings(&self) -> Vec<(String, String, Vec<crate::query::PluginSettingView>)> {
-        self.plugin_manager
-            .plugin_settings()
-            .into_iter()
-            .map(|(plugin_id, plugin_name, settings)| {
-                (
-                    plugin_id,
-                    plugin_name,
-                    settings.into_iter().map(Into::into).collect(),
-                )
-            })
-            .collect()
-    }
-
-    pub fn plugin_setting_value(
-        &self,
-        plugin_id: &str,
-        key: &str,
-        default: serde_json::Value,
-    ) -> serde_json::Value {
-        self.plugin_manager
-            .config_store()
-            .get(plugin_id, key, default)
-    }
-
-    pub fn plugin_setting_keys(&self, plugin_id: &str) -> Vec<String> {
-        self.plugin_manager.config_store().keys(plugin_id)
-    }
-
-    pub fn set_plugin_setting(
-        &self,
-        plugin_id: &str,
-        key: &str,
-        value: serde_json::Value,
-    ) -> Result<(), AppError> {
-        self.plugin_manager
-            .config_store()
-            .set(plugin_id, key, value)
-            .map_err(|error| AppError::Plugin(error.to_string()))
-    }
-
-    pub fn try_dialog_request(&self) -> Option<DialogRequest> {
-        self._dialog_receiver.try_recv().ok()
-    }
-
-    pub fn authorize_plugin_file(&self, plugin_id: &str, file: FileHandle) {
-        if let Some(path) = file.native_path() {
-            self._file_broker.authorize(plugin_id, path.to_path_buf());
-        }
-    }
-
-    pub fn clear_plugin_file_authorization(&self, plugin_id: &str) {
-        self._file_broker.clear(plugin_id);
     }
 
     // —— 以下是 `dispatch` 各命令分支的实现：只搬位置、不改判定，顺序与 dispatch 里的
@@ -617,49 +188,7 @@ impl Workbench {
         }
     }
 
-    /// 用应用侧记录的插件根目录重扫一次（与 `DiscoverPlugins` 的区别只在根从哪来）。
-    fn spawn_reload_plugins(&mut self) -> CommandOutcome {
-        let roots = self.plugin_manager.roots();
-        let task_id = self.tasks.spawn(TaskKind::ReloadPlugins, move |_context| {
-            tool_extension::PluginManager::scan_roots(&roots)
-                .map(TaskResult::PluginsDiscovered)
-                .map_err(|error| tool_extension::translate_error(&error))
-        });
-        pending(task_id, "正在扫描插件")
-    }
-
-    fn spawn_discover_plugins(&mut self, roots: Vec<std::path::PathBuf>) -> CommandOutcome {
-        let task_id = self
-            .tasks
-            .spawn(TaskKind::DiscoverPlugins, move |_context| {
-                tool_extension::PluginManager::scan_roots(&roots)
-                    .map(TaskResult::PluginsDiscovered)
-                    .map_err(|error| tool_extension::translate_error(&error))
-            });
-        pending(task_id, "正在扫描插件")
-    }
-
-    fn publish_plugin_command(
-        &self,
-        plugin_id: String,
-        command_id: String,
-        context: serde_json::Value,
-    ) {
-        let mut payload = context;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("plugin_id".to_owned(), serde_json::json!(plugin_id));
-            obj.insert("command".to_owned(), serde_json::json!(command_id));
-            obj.insert("origin".to_owned(), serde_json::json!("host.command"));
-        }
-        self.bus.publish(tool_core::Event::new(
-            tool_core::topics::PLUGIN_COMMAND_EXECUTE,
-            "plugin.command",
-            tool_core::Direction::Internal,
-            tool_core::Payload::Json(payload),
-        ));
-    }
-
-    fn apply_platform_ports(&mut self, available: Vec<PortDescriptor>) {
+    pub(super) fn apply_platform_ports(&mut self, available: Vec<PortDescriptor>) {
         let ports = available
             .into_iter()
             .map(|port| SerialPortDescriptor {
@@ -670,7 +199,7 @@ impl Workbench {
         self.apply_ports(ports);
     }
 
-    fn apply_ports(&mut self, available: Vec<SerialPortDescriptor>) {
+    pub(super) fn apply_ports(&mut self, available: Vec<SerialPortDescriptor>) {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for descriptor in available {
             seen.insert(descriptor.port_name.clone());
@@ -755,7 +284,7 @@ impl Workbench {
         }
     }
 
-    fn platform_serial_settings(&self) -> SerialSettings {
+    pub(super) fn platform_serial_settings(&self) -> SerialSettings {
         SerialSettings {
             baud_rate: self.app_config.baud_rate.parse().unwrap_or(115_200),
             data_bits: self.app_config.data_bits.parse().unwrap_or(8),
@@ -930,70 +459,6 @@ impl Workbench {
         self.reconnect_tasks.insert(port_name.clone(), task_id);
         Ok(pending(task_id, format!("正在重连 {port_name}")))
     }
-
-    fn poll_tasks(&mut self) {
-        for event in self.tasks.drain_events() {
-            match event {
-                AppEvent::TaskStateChanged { .. } => {}
-                AppEvent::TaskCompleted { id, result } => {
-                    self.remove_reconnect_task(id);
-                    match result {
-                        TaskResult::PortsRefreshed(ports) => self.apply_ports(ports),
-                        TaskResult::PlatformPortsRefreshed(ports) => {
-                            self.apply_platform_ports(ports)
-                        }
-                        TaskResult::Connected { port_name }
-                        | TaskResult::Reconnected { port_name } => {
-                            self.selected_port = Some(port_name.clone());
-                            self.app_config.selected_port = Some(port_name);
-                        }
-                        TaskResult::Disconnected { port_name } => {
-                            if self.selected_port.as_deref() == Some(port_name.as_str()) {
-                                self.selected_port = None;
-                            }
-                        }
-                        TaskResult::TransportConnected { port } => {
-                            let port_name = port.to_string();
-                            self.selected_port = Some(port_name.clone());
-                            self.app_config.selected_port = Some(port_name);
-                        }
-                        TaskResult::TransportDisconnected { port } => {
-                            if self.selected_port.as_deref() == Some(port.as_str()) {
-                                self.selected_port = None;
-                            }
-                        }
-                        TaskResult::TransportSent { .. }
-                        | TaskResult::TransportSignalChanged { .. } => {}
-                        TaskResult::PluginsDiscovered(scan) => {
-                            self.plugin_manager.apply_scan(scan);
-                        }
-                        TaskResult::FileExported { file } => {
-                            self.bus.publish(tool_core::Event::system_log(
-                                LogLevel::Info,
-                                "app",
-                                format!("已导出 {}", file.name()),
-                            ));
-                        }
-                    }
-                }
-                AppEvent::TaskFailed { id, error } => {
-                    self.remove_reconnect_task(id);
-                    self.bus.publish(tool_core::Event::system_log(
-                        LogLevel::Error,
-                        "app.task",
-                        format!("后台任务失败: {error}"),
-                    ));
-                }
-                AppEvent::TaskCancelled { id } => {
-                    self.remove_reconnect_task(id);
-                }
-            }
-        }
-    }
-
-    fn remove_reconnect_task(&mut self, task_id: TaskId) {
-        self.reconnect_tasks.retain(|_, id| *id != task_id);
-    }
 }
 
 impl crate::command::CommandEffects for Workbench {
@@ -1113,63 +578,4 @@ impl crate::command::CommandEffects for Workbench {
     fn set_terminal_max_entries(&mut self, max: usize) {
         self.app_config.terminal_max_entries = max;
     }
-}
-
-/// 导出内容落盘的唯一一处：CSV 前置 UTF-8 BOM（Excel 兼容），其余格式原样写出。
-///
-/// 调用方只剩 `spawn_file_export`：presentation 自己准备好内容交进来，BOM 与文件
-/// 服务的接触都留在这里，也就是 worker 闭包内，不会在 egui 回调里写大文件。
-/// 失败文本在这里就翻译成中文：返回的 `String` 会被 worker 闭包原样抛给任务模型，
-/// 也就是 `TaskSnapshot::message`（状态栏就是它），所以不能再是 `StorageError` 的
-/// 英文 `Display`。
-fn write_exported_content(
-    file_service: &NativeFileService,
-    path: &std::path::Path,
-    file: &FileHandle,
-    format: &str,
-    content: String,
-) -> Result<(), String> {
-    let mut bytes = content.into_bytes();
-    if format == "csv" {
-        let mut csv_bytes = b"\xEF\xBB\xBF".to_vec();
-        csv_bytes.append(&mut bytes);
-        bytes = csv_bytes;
-    }
-    file_service
-        .block_on_write_path(
-            path.to_path_buf(),
-            FileBlob {
-                name: file.name().to_owned(),
-                mime: "application/octet-stream".to_owned(),
-                bytes,
-            },
-        )
-        .map_err(|error| tool_platform::storage::translate_error(&error))
-}
-
-fn pending(task_id: TaskId, message: impl Into<String>) -> CommandOutcome {
-    CommandOutcome::Pending {
-        task_id,
-        message: message.into(),
-    }
-}
-
-/// 「这个名字指的是不是这份已注册的网络端口配置」—— 全平台唯一的这一判定。
-///
-/// 两种形态都认：`display_name()`（`host:port`，本平台注册与 `workspace.json` 用的形态，
-/// 也是 `TransportManager` 端口表的键）与 `port_id()`（`network://host:port`，wasm 侧网络行
-/// 的键形态，见 `crates/app/src/web/serial.rs`）。写成一条而不是各站点抄一份，是因为它
-/// 分叉过：`connect` / `start_reconnect` 只认前者，于是同一个 id 点名时连接、重连、关闭整个
-/// 走错分支，而发送虽然被路由到网络分支，也会因端口表（以 `display_name()` 为键）查不到
-/// 这个名字而拿到 `PortNotOpen` —— 两种形态其实谁都不好用，只是各处坏法不同；而
-/// `RemoveNetworkPort` 删得掉的端口，换个名字就又当成串口。
-///
-/// 串口名不可能误命中：`port_id()` 恒以 `network://` 开头，而真实串口名是 `COMx` /
-/// `/dev/tty*`；由 `headless.rs` 的 `network_port_ids_are_recognized_in_both_naming_forms`
-/// 双向钉住（网络两形态 → `send_network`，普通串口名 → `send_serial`），
-/// `network_ports_connect_and_reconnect_in_both_naming_forms` 钉住 connect / reconnect
-/// 两条分支同样两形态都认。
-fn network_config_matches(config: &NetworkPortConfig, port_name: &str) -> bool {
-    config.display_name() == port_name
-        || tool_platform::network_port_id(config).to_string() == port_name
 }

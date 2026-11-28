@@ -1,8 +1,8 @@
 # 插件开发总览
 
-Hardware Workbench 的插件是一组放在 `plugins/<plugin-id>/` 下的文件。主程序扫描每个子目录里的 `plugin.json`，加载入口 Lua 脚本即可启用，**不需要重新编译主程序**（`crates/extension/src/manager.rs:150-165`）。
+Hardware Workbench 的插件是一组放在 `plugins/<plugin-id>/` 下的文件。主程序扫描每个子目录里的 `plugin.json`，加载入口 Lua 脚本即可启用，**不需要重新编译主程序**（`crates/extension/src/manager/scan.rs`）。
 
-插件列表在应用的插件页刷新时重建；每个插件的解析错误、不兼容 `api_version`、未授权权限都会作为「诊断」显示在该页面（`crates/extension/src/manager.rs:532`，诊断数据结构 `crates/extension/src/manifest.rs:269-295`）。
+插件列表在应用的插件页刷新时重建；每个插件的解析错误、不兼容 `api_version`、未授权权限都会作为「诊断」显示在该页面（`crates/extension/src/manager/mod.rs`，诊断数据结构 `crates/extension/src/manifest.rs`）。
 
 ## 目录结构
 
@@ -94,8 +94,8 @@ end)
 1. 复制模板目录，例如 `plugins/template.hello` -> `plugins/yourname.hello`。
 2. 修改 `plugin.json` 的 `id` / `name` / `version`。
 3. 修改 `main.lua`，必要时修改面板 ID。
-4. 在应用的插件页**刷新**（`crates/extension/src/manager.rs:143`）或重启应用。
-5. 启用插件（`crates/extension/src/manager.rs:308`）。
+4. 在应用的插件页**刷新**（`crates/extension/src/manager/mod.rs`）或重启应用。
+5. 启用插件（`crates/extension/src/manager/mod.rs`）。
 6. 查看日志与动态面板是否正常。
 
 ## 设计建议

@@ -1,3 +1,5 @@
+//! 插件市场运行时：索引刷新、后台安装/卸载与已安装标记回填。
+
 use crate::app::WorkbenchApp;
 use crate::bootstrap::user_plugins_dir;
 use crate::state::StatusLevel;

@@ -3,8 +3,8 @@
 [Hardware Workbench](https://github.com/Tydwdh/serial_tool) 的插件市场目录。
 
 本目录既是插件分发存储，也是市场索引来源。客户端通过拉取这里的
-`registry.json` 浏览插件。Native 与 Web 都安装同一个 zip、读取同一个
-`plugin.json` 和 `main.lua`；浏览器由纯 Rust Lua VM 执行。
+`registry.json` 浏览插件。桌面端安装 zip、读取同一个 `plugin.json` 和
+`main.lua`，由 native Lua 运行时执行。
 
 ## 目录结构
 

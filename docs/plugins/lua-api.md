@@ -43,7 +43,7 @@ fs.read.user_selected, task, config
 
 ### ctx.plugin
 
-插件信息，只读。安装自 `manifest_context`（`crates/extension/src/manager.rs:907`）。
+插件信息，只读。安装自 `manifest_context`（`crates/extension/src/manager/mod.rs`）。
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
@@ -478,7 +478,7 @@ end)
 
 ## ctx.config —— 权限 `config`
 
-`crates/lua_host/src/api/config.rs:11`。按插件 ID 分文件持久化到用户配置目录 `.../HardwareWorkbench/plugin-config/<plugin-id>.json`（`crates/extension/src/manager.rs:71`）。
+`crates/lua_host/src/api/config.rs`。按插件 ID 分文件持久化到用户配置目录 `.../HardwareWorkbench/plugin-config/<plugin-id>.json`（`crates/extension/src/manager/mod.rs`）。
 
 | 函数 | 返回 | 说明 |
 |---|---|---|

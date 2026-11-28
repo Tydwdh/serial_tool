@@ -1,3 +1,5 @@
+//! 姿态面板：订阅 attitude 事件并绘制三维机体投影。
+
 use crate::theme;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use serde_json::Value;

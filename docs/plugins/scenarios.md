@@ -53,21 +53,21 @@ cargo run -p tool-extension --example plugin_scenario -- `
 | `rx` | `text` 或 `hex` | 向内存串口注入字节（`scenario.rs:67`）。 |
 | `execute` | `command`，可选 `input`、`payload` | 以发送区上下文执行插件命令（`scenario.rs:70`）。 |
 | `expect_tx` | `text` 或 `hex`，可选 `timeout_ms` | 在超时前等待**完全相等**的 TX 字节（`scenario.rs:86-92`）。 |
-| `expect_no_tx` | 可选 `timeout_ms` | 确认指定时间窗内没有该端口的 TX（`scenario.rs:97-108`）。 |
+| `expect_no_tx` | 可选 `timeout_ms` | 确认本步开始后指定时间窗内没有该端口的新 TX（步骤前 backlog 不计，`scenario.rs`）。 |
 | `expect_event` | `topic`，可选 `payload`、`timeout_ms` | 等待指定 topic 的事件（`scenario.rs:110-120`）。 |
 | `wait` | `ms` | 持续驱动插件运行时指定毫秒数，不产生断言（`scenario.rs:82`）。 |
 | `cancel` | `command` | 执行取消命令，语义等同宿主按钮触发（`scenario.rs:78`）。 |
 
 - `rx` / `expect_tx` 的 `text` / `hex` 由 `ScenarioData` 承载：`bytes()` 要求**恰好提供 `text` 或 `hex` 之一**；`text` 直接取 UTF-8 字节，`hex` 忽略空白后按字节解析，奇数位报错（`crates/testing/src/lib.rs:141-168`）。
 - `execute` 会发布 `plugin.command.execute`，payload 中包含 `plugin_id`、`command`、`context.send`（`input`、`target_port`、`target_port_open`）以及步骤的 `payload`（`scenario.rs:170-205`）。
-- `expect_tx` 按事件 topic、端口与字节内容精确匹配；`expect_no_tx` 只判断该端口是否出现任意 TX（`scenario.rs:89-92,100-108`）。
+- `expect_tx` 按事件 topic、端口与字节内容精确匹配；`expect_no_tx` 只判断该端口在本步开始后是否出现任意 TX（步骤前 backlog 不计，`scenario.rs`）。
 - `expect_event` 按 topic 精确匹配；提供 `payload` 时按**对象子集**匹配（`json_contains`，`scenario.rs:116-118,262-269`）。
 
 ## 超时语义
 
 - 每个断言步骤的 `timeout_ms` 缺省时回退到场景级 `timeout_ms`（`scenario.rs:89,100,116`）。
 - `expect_tx` / `expect_event` 在超时前循环驱动插件运行时并检查事件；超时未命中即失败。
-- `expect_no_tx` 在上述时间窗内等待：若出现 TX 则失败，窗口结束仍无 TX 则通过。
+- `expect_no_tx` 先建立事件 id 边界，再等待窗口；步骤前已发布的 TX 不计入，窗口结束仍无新 TX 则通过。
 - 任一步骤失败会记录 `step N: ...` 并**立即停止**后续步骤，整个场景标记为 `Failed`（`scenario.rs:125-134`）。
 
 ## 虚拟串口

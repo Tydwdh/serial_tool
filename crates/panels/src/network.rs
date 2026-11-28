@@ -1,3 +1,5 @@
+//! 共享网络串口表单：主机/端口输入与添加动作。
+
 use egui::Ui;
 use tool_platform::NetworkSerialConfig;
 

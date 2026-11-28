@@ -1,3 +1,5 @@
+//! 原生文件对话框桥：插件 `ctx.dialog.open_file` 与 form 文件浏览。
+
 use crate::app::WorkbenchApp;
 use serde_json::Value;
 use tool_core::{Direction, Event, LogLevel, Payload};

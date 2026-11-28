@@ -1,3 +1,5 @@
+//! 实时图表面板：topic/前缀订阅、窗口化缓存与 hover 十字线。
+
 use crate::theme;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use serde_json::Value;
@@ -5,6 +7,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use tool_core::{Event, Payload};
 use tool_databus::{DataBus, Subscription, TopicFilter};
+
+mod hover;
 
 const MAX_CHART_EVENTS_PER_FRAME: usize = 1_000;
 
@@ -437,21 +441,7 @@ fn paint_hover(
     samples: &[(&String, &Vec<Sample>)],
     hover_pos: Pos2,
 ) {
-    // 十字线
-    painter.line_segment(
-        [
-            Pos2::new(hover_pos.x, rect.top()),
-            Pos2::new(hover_pos.x, rect.bottom()),
-        ],
-        Stroke::new(1.0, theme::chart_crosshair()),
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left(), hover_pos.y),
-            Pos2::new(rect.right(), hover_pos.y),
-        ],
-        Stroke::new(1.0, theme::chart_crosshair()),
-    );
+    hover::crosshair(painter, rect, hover_pos);
 
     // 找到 hover X 对应的数据值
     let (min_x, max_x, ..) = bounds;
@@ -460,57 +450,15 @@ fn paint_hover(
 
     // 收集各 series 在 hover X 附近的值
     let mut tooltip_lines = vec![format!("x: {hover_x_val:.1}")];
-    for (index, (name, values)) in samples.iter().enumerate() {
-        // 二分查找最近的样本
-        if let Some(closest) = find_closest_sample(values, hover_x_val) {
-            tooltip_lines.push(format!("{}: {:.3}", name, closest.y));
-            // 在数据点上画高亮圆点
-            let point = map_point(rect, *closest, bounds);
-            painter.circle_filled(point, 4.0, palette(index));
-        }
-    }
-
-    // 绘制 Tooltip 背景 + 文字
-    let font = egui::FontId::proportional(11.0);
-    let line_height = 14.0;
-    let tooltip_width = 100.0;
-    let tooltip_height = tooltip_lines.len() as f32 * line_height + 6.0;
-
-    // Tooltip 位置：优先右上方，溢出则左移
-    let mut tooltip_pos = Pos2::new(hover_pos.x + 8.0, hover_pos.y - tooltip_height - 4.0);
-    if tooltip_pos.x + tooltip_width > rect.right() {
-        tooltip_pos.x = hover_pos.x - tooltip_width - 8.0;
-    }
-    if tooltip_pos.y < rect.top() {
-        tooltip_pos.y = hover_pos.y + 8.0;
-    }
-
-    let tooltip_rect = Rect::from_min_size(tooltip_pos, Vec2::new(tooltip_width, tooltip_height));
-    painter.rect_filled(tooltip_rect, 4.0, theme::chart_tooltip_bg());
-    painter.rect_stroke(
-        tooltip_rect,
-        4.0,
-        Stroke::new(1.0, theme::border_light()),
-        egui::StrokeKind::Inside,
+    hover::mark_series(
+        painter,
+        rect,
+        bounds,
+        samples,
+        hover_x_val,
+        &mut tooltip_lines,
     );
-
-    for (i, line) in tooltip_lines.iter().enumerate() {
-        let color = if i == 0 {
-            theme::text_dimmed()
-        } else {
-            palette(i - 1)
-        };
-        painter.text(
-            Pos2::new(
-                tooltip_rect.left() + 4.0,
-                tooltip_rect.top() + 3.0 + i as f32 * line_height,
-            ),
-            egui::Align2::LEFT_TOP,
-            line,
-            font.clone(),
-            color,
-        );
-    }
+    hover::tooltip(painter, rect, hover_pos, &tooltip_lines);
 }
 
 fn palette(index: usize) -> Color32 {
