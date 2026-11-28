@@ -72,20 +72,25 @@ cargo build -p hardware-workbench-app
 
 ```text
 crates/
-  application/   UI 无关的应用核心：Workbench + AppCommand/Query/Event（不依赖 egui）
   app/           egui 应用壳：eframe 生命周期、dock、对话框、主题
+  application/   UI 无关的应用核心：Workbench + AppCommand/Query/Event
   core/          核心类型：Event、Payload、LogLevel
   databus/       发布/订阅事件总线（唯一 EventBus）
-  transport/     串口抽象层（本地 + 网络串口）
-  panels/        egui 呈现层面板（终端/日志/图表/发送器/设备，纯 View）
-  lua_host/      Lua 运行时、沙箱和 API 绑定
+  platform/      平台抽象：存储、native 端点
+  transport/     串口抽象层（本地 / 网络 / 虚拟串口）
+  panels/        egui 面板（终端/日志/图表/发送器/设备，纯 View）
   extension/     插件发现、加载、权限控制
-  testing/       测试辅助
+  lua_host/      Lua 运行时、沙箱和 API 绑定
+  plugin_api/    插件契约：PluginValue / 权限 / ctx 规则
+  marketplace/   插件市场索引与 SHA256 校验安装
   updater/       自动更新
-docs/            文档（架构/插件开发/发布）
+  testing/       测试辅助
+docs/            文档（架构/插件/发布）
 plugins/         开发期插件模板与本地脚本
 plugin-marketplace/ 插件市场索引、发布脚本与版本化安装包
-installer/       Windows 安装器配置
+scripts/         质量度量工具
+vendor/          egui_tiles 0.16.0 fork（见 PATCHES.md）
+installer/       Windows 安装器与 Ubuntu .deb
 ```
 
 架构与已知缺口见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [docs/known-gaps.md](docs/known-gaps.md)。
