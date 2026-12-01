@@ -4547,6 +4547,7 @@ name = "tool-core"
 version = "2.0.0"
 dependencies = [
  "log",
+ "regex",
  "serde",
  "serde_json",
 ]
@@ -4647,7 +4648,6 @@ name = "tool-plugin-api"
 version = "2.0.0"
 dependencies = [
  "log",
- "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.18",

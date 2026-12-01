@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+pub mod regex_cache;
+pub use regex_cache::cached_regex;
+
 /// JSON 配置文件的通用读写与恢复工具。
 pub mod config {
     use serde::Serialize;

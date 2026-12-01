@@ -2,22 +2,36 @@
 //!
 //! 终端、日志、数据表、插件市场这些用户搜索入口共用同一套
 //! 语义：**普通词做字面子串匹配（保持各入口原有的大小写规则），`re:` 前缀
-//! 的输入按正则匹配**（Rust regex 语法）。与插件侧 `ctx.serial.expect` /
-//! `expect_from` / `request` / `write_line_and_expect` 的响应模式约定保持一致
-//! （那三个形态见 `crates/lua_host/src/api/serial.rs` 的 `match_pat`）。
+//! 的输入按正则匹配**（Rust regex 语法）。
 //!
 //! 覆盖范围：终端、日志、数据表、插件市场，以及发送器的历史过滤框
 //! （`sender.rs` 的 `history_search`）。
 //!
 //! # 规则
 //!
-//! - `re:<regex>`：正则匹配。`case_sensitive=false` 时自动注入大小写不敏感
-//!   （等价 `(?i)`）。非法正则回退为字面量搜索并记录 warning，保证搜索框
-//!   行为可预测（不会出现"搜什么都空"的僵局）。
-//! - 其它输入：字面子串匹配。`case_sensitive=false` 时对查询词与目标文本
-//!   统一转小写（与既有行为一致）。
+//! - `re:<regex>`：正则匹配，编译结果经 `tool_core::cached_regex` 缓存。
+//!   `case_sensitive=false` 时自动注入大小写不敏感（等价 `(?i)`）。
+//!   模式保留 `re:` 之后的原文——正则里的空格有意义，因此字面量搜索的
+//!   trim 不适用于模式部分；只忽略输入最前面的空白以便识别前缀。
+//!   非法正则回退为字面量搜索并记录 warning，保证搜索框行为可预测
+//!   （不会出现"搜什么都空"的僵局）。
+//! - 其它输入：字面子串匹配，两端空白被 trim。`case_sensitive=false` 时对
+//!   查询词与目标文本统一转小写（与既有行为一致）。
+//!
+//! # 与插件响应模式的差异
+//!
+//! `re:` 语法与插件 `ctx.serial.expect` / `expect_from` / `request` /
+//! `write_line_and_expect` 的响应模式（`crates/plugin_api/src/ctx.rs` 的
+//! `match_pattern`）相同，但语义有意不同：
+//!
+//! - **大小写**：搜索框默认不敏感（由 Aa 按钮控制）；插件模式默认敏感，
+//!   需要不敏感时写 `(?i)`。
+//! - **行首 `(...)` 前缀**：插件模式先剥离数字固件前缀（如 `(0.00000)`）
+//!   再匹配；搜索框直接匹配原文。
+//! - **非法正则**：搜索框回退为字面量并在 UI 提示；插件模式不匹配任何行。
 
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
+use std::sync::Arc;
 
 /// 编译后的搜索词。
 pub enum SearchQuery {
@@ -29,27 +43,23 @@ pub enum SearchQuery {
         invalid_regex: bool,
     },
     /// 正则匹配。
-    Regex(Regex),
+    Regex(Arc<Regex>),
 }
 
 impl SearchQuery {
     /// 编译搜索词。`case_sensitive` 控制大小写（正则模式下注入 `(?i)` 等价标志）。
     pub fn new(query: &str, case_sensitive: bool) -> Self {
-        let trimmed = query.trim();
-        if let Some(pattern) = trimmed.strip_prefix("re:") {
-            match RegexBuilder::new(pattern)
-                .case_insensitive(!case_sensitive)
-                .build()
-            {
-                Ok(re) => return Self::Regex(re),
-                Err(e) => {
-                    log::warn!("search: invalid regex pattern {pattern:?}: {e}");
-                    // 回退为字面量，保证行为可预测
-                    return Self::literal(trimmed, case_sensitive, true);
-                }
+        let trimmed_start = query.trim_start();
+        if let Some(pattern) = trimmed_start.strip_prefix("re:") {
+            // 模式保留 `re:` 之后的原文（含尾随空白）：正则里的空格有意义，
+            // 只忽略输入最前面的空白以便识别前缀。
+            if let Some(re) = tool_core::cached_regex(pattern, !case_sensitive) {
+                return Self::Regex(re);
             }
+            // 非法正则回退为字面量，保证行为可预测（warning 由缓存层记录）。
+            return Self::literal(query.trim(), case_sensitive, true);
         }
-        Self::literal(trimmed, case_sensitive, false)
+        Self::literal(query.trim(), case_sensitive, false)
     }
 
     fn literal(needle: &str, case_sensitive: bool, invalid_regex: bool) -> Self {
@@ -165,6 +175,30 @@ mod tests {
         assert!(q.matches("thermal error"));
         assert!(q.matches("build failed"));
         assert!(!q.matches("finished ok"));
+    }
+
+    #[test]
+    fn regex_pattern_keeps_trailing_whitespace() {
+        // 正则里的尾随空格有意义，不能像字面量那样被 trim 掉。
+        let q = SearchQuery::new("re:ok ", false);
+        assert!(q.matches("done ok "));
+        assert!(!q.matches("done ok"));
+    }
+
+    #[test]
+    fn regex_prefix_survives_leading_whitespace() {
+        // 输入最前面的空白只用于识别前缀，不进入模式。
+        let q = SearchQuery::new("  re:^ok", false);
+        assert!(q.matches("ok"));
+        assert!(!q.matches("rookie"));
+    }
+
+    #[test]
+    fn regex_space_after_prefix_is_part_of_the_pattern() {
+        // `re:` 后面紧跟的空格属于模式本身，不是可忽略的格式空白。
+        let q = SearchQuery::new("re: ok", false);
+        assert!(q.matches("x ok"));
+        assert!(!q.matches("xok"));
     }
 
     #[test]

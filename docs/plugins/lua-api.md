@@ -263,7 +263,7 @@ end
 
 ### 响应模式匹配规则
 
-`match_pat`（`crates/lua_host/src/api/serial.rs:32`）同时用于 `expect`、`expect_from`、`request` 的 `expect` 与 `write_line_and_expect` 的 `patterns`。每条模式支持三种形态：
+`match_pat`（实现在 `crates/plugin_api/src/ctx.rs` 的 `match_pattern`，由 `crates/lua_host/src/api/serial/mod.rs` 再导出）同时用于 `expect`、`expect_from`、`request` 的 `expect` 与 `write_line_and_expect` 的 `patterns`。每条模式支持三种形态：
 
 | 形态 | 匹配 | 说明 |
 |---|---|---|
@@ -271,7 +271,7 @@ end
 | `^xxx` | 行首 | 跳过行首可选 `(...)` 前缀后 `starts_with` |
 | 无前缀 | 子串 | `contains`（不做前缀剥离） |
 
-`re:` 与 `^` 会先剥离行首形如 `(0.00000)` 的前缀（`(` 到第一个 `)`），以兼容部分 Marlin 分支在每行前加时间戳的固件；行首无 `(` 时行为不变。非法正则不匹配任何行并记录一条 warning；编译结果按模式字符串缓存（上限 256 条，`serial.rs` `compile_cached_regex`）。`patterns` 的每项为 `{ name?, pattern, action? }`，`action` 取值 `"return"`（默认）或 `"continue"`。
+`re:` 与 `^` 会先剥离行首形如 `(0.00000)` 的**数字**前缀（括号内只允许数字与点），以兼容部分 Marlin 分支在每行前加时间戳的固件；`(echo)` 这类非数字括号是正文，不剥离。非法正则不匹配任何行并记录一条 warning；编译结果按「模式 + 大小写选项」缓存（每张表上限 256 条，见 `tool_core::cached_regex`）。注意插件模式的默认大小写规则与界面搜索框不同：插件模式区分大小写（可写 `(?i)`），搜索框跟随 `Aa` 按钮。`patterns` 的每项为 `{ name?, pattern, action? }`，`action` 取值 `"return"`（默认）或 `"continue"`。
 
 ### 等待与消费语义
 
