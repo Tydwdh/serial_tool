@@ -188,14 +188,30 @@ pub(crate) fn show_dock<H: DockHost>(host: &mut H, ui: &mut egui::Ui) {
 /// 默认标签栏高度：实测不到面板开销时的回退值（正常路径用实测差值）。
 const SEND_TAB_BAR_ALLOWANCE: f32 = 24.0;
 
-/// 发送器所在行的矩形：发送器 pane → 标签组 → 行容器。
+/// 发送器所在的行容器，用于校准「行高度 → 内容区高度」的开销。
+///
+/// - 发送器标签组与其它面板并排（父容器是水平分割）时，行就是该父容器；
+/// - 发送器标签组直接参与垂直分割时，行就是标签组本身。
+///
+/// 不能一律向上取两层：发送器直接位于垂直分割时，上一层是整个 Dock 的根，
+/// 把根当行会把「根高 − 内容区高」算成几百像素的开销，拖动下限会直接顶到
+/// 当前高度。
 fn sender_row_rect(tree: &egui_tiles::Tree<PanelId>) -> Option<egui::Rect> {
     let pane = tree
         .tiles
         .find_pane(&PanelId::builtin(tool_panels::PANEL_SENDER))?;
     let tabs = tree.tiles.parent_of(pane)?;
-    let row = tree.tiles.parent_of(tabs)?;
-    tree.tiles.rect(row)
+    match tree.tiles.parent_of(tabs) {
+        Some(parent) => match tree.tiles.get(parent) {
+            Some(Tile::Container(Container::Linear(linear)))
+                if linear.dir == egui_tiles::LinearDir::Horizontal =>
+            {
+                tree.tiles.rect(parent)
+            }
+            _ => tree.tiles.rect(tabs),
+        },
+        None => tree.tiles.rect(tabs),
+    }
 }
 
 /// 发送器 pane 及其所有祖先 tile：拖动这些 tile 中的任何一个都可能裁掉发送器。
@@ -561,6 +577,32 @@ mod tests {
         (layout, main_tabs, bottom_row)
     }
 
+    /// 复刻用户当前工作区：发送器标签组直接与主区做垂直分割，没有中间的水平行。
+    fn direct_split_layout() -> (TilesLayout, TileId, TileId) {
+        let mut tiles = Tiles::default();
+        let terminal = tiles.insert_pane(PanelId::builtin(PANEL_TERMINAL));
+        let logs = tiles.insert_pane(PanelId::builtin(PANEL_LOGS));
+        let sender = tiles.insert_pane(PanelId::builtin(PANEL_SENDER));
+        let main_tabs = tiles.insert_tab_tile(vec![terminal, logs]);
+        let sender_tabs = tiles.insert_tab_tile(vec![sender]);
+        let mut root = Linear::new(LinearDir::Vertical, vec![main_tabs, sender_tabs]);
+        root.shares.set_share(main_tabs, 0.7668);
+        root.shares.set_share(sender_tabs, 1.2332);
+        let root = tiles.insert_container(root);
+        let tree = Tree::new("test-direct-layout", root, tiles);
+        let layout = TilesLayout {
+            tree,
+            main_tabs,
+            bottom_tabs: sender_tabs,
+            right_tabs: sender_tabs,
+            plugin_panel_owners: BTreeMap::new(),
+            plugin_groups: BTreeMap::new(),
+            bottom_panes: Vec::new(),
+            right_panes: Vec::new(),
+        };
+        (layout, main_tabs, sender_tabs)
+    }
+
     fn run_dock(ctx: &egui::Context, host: &mut TestHost, raw: egui::RawInput) {
         let _ = ctx.run_ui(raw, |ui| show_dock(host, ui));
     }
@@ -574,14 +616,12 @@ mod tests {
             .map_or(0.0, |rect| rect.height())
     }
 
-    /// 把分隔条向下拖：发送器所在行不能低于「内容需求 + 标签栏」。
-    #[test]
-    fn dragging_the_splitter_cannot_shrink_the_sender_below_its_content() {
+    /// 把分隔条向下拖到底，返回每帧被缩小行的高度。
+    fn drag_down(layout: TilesLayout, main_tabs: TileId, row: TileId) -> Vec<f32> {
         const REQUIRED: f32 = 160.0;
         // 模拟实测的「行高度 → 内容区高度」开销（标签栏 + 内边距），刻意与
         // 回退值 `SEND_TAB_BAR_ALLOWANCE` 不同：只有走实测校准才能通过。
         const CHROME: f32 = 32.0;
-        let (layout, main_tabs, bottom_row) = user_like_layout();
         let mut host = TestHost::new(layout);
         let ctx = egui::Context::default();
         egui_material_icons::initialize(&ctx);
@@ -600,7 +640,7 @@ mod tests {
         });
 
         run_dock(&ctx, &mut host, raw.clone());
-        let row_height = bottom_row_height(&mut host, bottom_row);
+        let row_height = bottom_row_height(&mut host, row);
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::new("shared-send-panel-height"),
@@ -610,7 +650,7 @@ mod tests {
         let split_y = {
             let layout = host.panels().ensure_tiles_layout();
             let top = layout.tree.tiles.rect(main_tabs).expect("主区已布局");
-            let bottom = layout.tree.tiles.rect(bottom_row).expect("底部行已布局");
+            let bottom = layout.tree.tiles.rect(row).expect("发送器行已布局");
             (top.bottom() + bottom.top()) * 0.5
         };
 
@@ -628,9 +668,10 @@ mod tests {
         run_dock(&ctx, &mut host, raw.clone());
 
         let mut heights = Vec::new();
-        for step in 1..=6 {
+        // 帧数足够多：初始高度可能接近整个 Dock（用户当前布局里发送器占大头）。
+        for step in 1..=20 {
             // 与真实帧循环一致：发送器每帧上报内容区高度与 deficit。
-            let current = bottom_row_height(&mut host, bottom_row);
+            let current = bottom_row_height(&mut host, row);
             let content = (current - CHROME).max(0.0);
             let deficit = (REQUIRED - content).max(0.0);
             ctx.data_mut(|data| {
@@ -641,18 +682,44 @@ mod tests {
             raw.events = vec![egui::Event::PointerMoved(egui::pos2(400.0, y))];
             raw.time = Some(step as f64 * 0.016);
             run_dock(&ctx, &mut host, raw.clone());
-            heights.push(bottom_row_height(&mut host, bottom_row));
+            heights.push(bottom_row_height(&mut host, row));
         }
+        heights
+    }
 
-        // 第一帧仍是拖动前的布局；从拖动生效的第二帧起检查下限。
-        let minimum = heights
-            .iter()
-            .skip(1)
-            .copied()
-            .fold(f32::INFINITY, f32::min);
+    /// 拖动到底后必须正好停在「内容需求 + 实测开销」：
+    /// 停得更低会丢内容，停得更高说明下限算大了、拖不到底。
+    fn assert_drag_floor(heights: &[f32]) {
+        const REQUIRED: f32 = 160.0;
+        const CHROME: f32 = 32.0;
+        let target = REQUIRED + CHROME;
+        let dragged = &heights[1..];
+        let minimum = dragged.iter().copied().fold(f32::INFINITY, f32::min);
+        let final_height = heights.last().copied().unwrap_or(f32::NAN);
         assert!(
-            minimum >= REQUIRED + CHROME - 2.0,
+            minimum >= target - 2.0,
             "拖动不能把发送器压到内容放不下的高度：heights={heights:?}"
         );
+        assert!(
+            final_height <= target + 4.0,
+            "下限不能高于内容高度，否则会卡在半空拖不下去：heights={heights:?}"
+        );
+    }
+
+    /// 发送器与设备并排成水平行、整行在主区下方（旧工作区布局）。
+    #[test]
+    fn dragging_the_splitter_cannot_shrink_the_sender_below_its_content() {
+        let (layout, main_tabs, row) = user_like_layout();
+        let heights = drag_down(layout, main_tabs, row);
+        assert_drag_floor(&heights);
+    }
+
+    /// 发送器标签组直接位于主区下方的垂直分割（当前工作区布局）。
+    /// 不能把 Dock 根当成「行」：那样实测开销会被算成几百像素，拖动直接卡死。
+    #[test]
+    fn dragging_a_direct_sender_splitter_stops_at_the_content_floor() {
+        let (layout, main_tabs, row) = direct_split_layout();
+        let heights = drag_down(layout, main_tabs, row);
+        assert_drag_floor(&heights);
     }
 }
