@@ -253,7 +253,10 @@ fn startup_panel_manager(config: Option<&PersistedConfig>) -> PanelManager {
     }
 
     panel_manager.dock.normalize_tool_layout();
-    panel_manager.ensure_tiles_layout();
+    // 设备面板不再占用右侧抽屉，固定与接收/日志同级放在主标签区。
+    panel_manager
+        .ensure_tiles_layout()
+        .ensure_devices_in_main_tabs();
     panel_manager
 }
 

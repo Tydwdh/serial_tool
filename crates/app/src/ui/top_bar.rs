@@ -69,13 +69,6 @@ impl WorkbenchApp {
                         ui.close();
                     }
                 });
-                if ui.button("设备").clicked() {
-                    let visible = self.panels.right_visible();
-                    self.panels.set_right_visible(!visible);
-                    if let Err(error) = self.save_config() {
-                        log::warn!("save_config failed: {error}");
-                    }
-                }
                 self.ui_contribution_slot(ui, "top_bar.right");
             });
         });

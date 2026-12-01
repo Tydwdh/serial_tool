@@ -120,8 +120,8 @@ impl TilesLayout {
 
     /// 当前工作区的默认 Dock 布局。
     ///
-    /// 该布局来自用户当前工作区：主标签区与发送器上下排列，接收区和日志
-    /// 放在右侧。这里只固化面板树，不包含串口、主题、历史记录等个人配置。
+    /// 设备面板与接收/日志同级放在主标签区；发送器独占底部区域。
+    /// 这里只固化面板树，不包含串口、主题、历史记录等个人配置。
     /// Native/Web 都从这里开始，再由各自的 capability 过滤不可用面板。
     pub fn current_default() -> Self {
         let mut tiles = Tiles::default();
@@ -131,37 +131,32 @@ impl TilesLayout {
             &[
                 PanelId::builtin(PANEL_TERMINAL),
                 PanelId::builtin(PANEL_LOGS),
+                PanelId::builtin(PANEL_DEVICES),
             ],
         );
         let sender_pane = Self::pane_ids(&mut tiles, &[PanelId::builtin(PANEL_SENDER)]);
-        let side_panes = Self::pane_ids(&mut tiles, &[PanelId::builtin(PANEL_DEVICES)]);
 
         let main_tabs = tiles.insert_tab_tile(center_panes);
         let bottom_tabs = tiles.insert_tab_tile(sender_pane);
-        let right_tabs = tiles.insert_tab_tile(side_panes);
         if let Some(terminal_pane) = tiles.find_pane(&PanelId::builtin(PANEL_TERMINAL))
             && let Some(Tile::Container(Container::Tabs(tabs))) = tiles.get_mut(main_tabs)
         {
             tabs.set_active(terminal_pane);
         }
 
-        let main_column = tiles.insert_vertical_tile(vec![main_tabs, bottom_tabs]);
-        if let Some(Tile::Container(Container::Linear(linear))) = tiles.get_mut(main_column) {
-            linear.shares.set_share(main_tabs, 0.72);
-            linear.shares.set_share(bottom_tabs, 0.28);
-        }
-        let mut root_linear = Linear::new(LinearDir::Horizontal, vec![main_column, right_tabs]);
-        root_linear.shares.set_share(main_column, 0.76);
-        root_linear.shares.set_share(right_tabs, 0.24);
-        let root = tiles.insert_container(root_linear);
-        let mut tree = Tree::new("hardware-workbench-layout", root, tiles);
-        tree.set_visible(right_tabs, false);
+        let mut main_column = Linear::new(LinearDir::Vertical, vec![main_tabs, bottom_tabs]);
+        main_column.shares.set_share(main_tabs, 0.72);
+        main_column.shares.set_share(bottom_tabs, 0.28);
+        let root = tiles.insert_container(main_column);
+        let tree = Tree::new("hardware-workbench-layout", root, tiles);
 
         Self {
             tree,
             main_tabs,
             bottom_tabs,
-            right_tabs,
+            // 设备已移入主标签区；保留一个不存在的占位 id 以兼容按区域显隐的
+            // 旧接口（`right_visible` 会因 tile 不存在而返回 false）。
+            right_tabs: TileId::from_u64(u64::MAX),
             plugin_panel_owners: BTreeMap::new(),
             plugin_groups: BTreeMap::new(),
             bottom_panes: vec![PanelId::builtin(PANEL_SENDER)],
@@ -207,6 +202,33 @@ impl TilesLayout {
 
     pub fn right_visible(&self) -> bool {
         self.tree.tiles.get(self.right_tabs).is_some() && self.tree.is_visible(self.right_tabs)
+    }
+
+    /// 设备面板固定放在主区标签组，与接收/日志同级。
+    ///
+    /// 旧工作区可能把它留在右侧抽屉、或塞进一个隐藏的嵌套标签组里；启动时
+    /// 挪回主区并设为可见。幂等，可安全地重复调用。
+    pub fn ensure_devices_in_main_tabs(&mut self) {
+        let devices = PanelId::builtin(PANEL_DEVICES);
+        let Some(pane) = self.tree.tiles.find_pane(&devices) else {
+            return;
+        };
+        let main_tabs = self.ensure_main_tabs();
+        self.tree.set_visible(pane, true);
+        if self.tree.tiles.parent_of(pane) == Some(main_tabs) {
+            return;
+        }
+        // 先从原容器（可能是隐藏的嵌套标签组或右侧抽屉）摘下，再挂到主区。
+        if let Some(parent) = self.tree.tiles.parent_of(pane)
+            && let Some(Tile::Container(parent)) = self.tree.tiles.get_mut(parent)
+        {
+            parent.remove_child(pane);
+        }
+        if let Some(Tile::Container(Container::Tabs(tabs))) = self.tree.tiles.get_mut(main_tabs)
+            && !tabs.children.contains(&pane)
+        {
+            tabs.children.push(pane);
+        }
     }
 
     /// 记住底部/右侧区域当前容纳的面板，供区域容器被剪掉后重建。
@@ -1004,5 +1026,62 @@ mod tests {
             main_after >= MIN_PANE_SIZE - 1.5,
             "兄弟面板不能被压到 {MIN_PANE_SIZE} 以下：{main_after}"
         );
+    }
+
+    #[test]
+    fn default_layout_puts_devices_next_to_terminal_and_logs() {
+        let layout = TilesLayout::current_default();
+        let devices = layout
+            .tree
+            .tiles
+            .find_pane(&PanelId::builtin(PANEL_DEVICES))
+            .expect("设备面板存在");
+        assert_eq!(
+            layout.tree.tiles.parent_of(devices),
+            Some(layout.main_tabs),
+            "设备应与接收/日志同级放在主标签区"
+        );
+        assert!(layout.tree.is_visible(devices), "设备标签默认可见");
+        assert!(!layout.right_visible(), "不再有独立的设备抽屉");
+    }
+
+    #[test]
+    fn startup_migration_moves_devices_into_main_tabs() {
+        // 复刻旧工作区：设备被塞进一个隐藏的嵌套标签组。
+        let mut tiles = Tiles::default();
+        let terminal = tiles.insert_pane(PanelId::builtin(PANEL_TERMINAL));
+        let logs = tiles.insert_pane(PanelId::builtin(PANEL_LOGS));
+        let sender = tiles.insert_pane(PanelId::builtin(PANEL_SENDER));
+        let devices = tiles.insert_pane(PanelId::builtin(PANEL_DEVICES));
+        let hidden = tiles.insert_tab_tile(vec![devices]);
+        let main_tabs = tiles.insert_tab_tile(vec![hidden, logs, terminal]);
+        let sender_tabs = tiles.insert_tab_tile(vec![sender]);
+        let root = tiles.insert_vertical_tile(vec![main_tabs, sender_tabs]);
+        let mut tree = Tree::new("migration", root, tiles);
+        tree.set_visible(hidden, false);
+        let mut layout = TilesLayout {
+            tree,
+            main_tabs,
+            bottom_tabs: sender_tabs,
+            right_tabs: TileId::from_u64(u64::MAX),
+            plugin_panel_owners: BTreeMap::new(),
+            plugin_groups: BTreeMap::new(),
+            bottom_panes: Vec::new(),
+            right_panes: Vec::new(),
+        };
+
+        layout.ensure_devices_in_main_tabs();
+
+        let devices = layout
+            .tree
+            .tiles
+            .find_pane(&PanelId::builtin(PANEL_DEVICES))
+            .expect("设备面板仍然存在");
+        assert_eq!(
+            layout.tree.tiles.parent_of(devices),
+            Some(main_tabs),
+            "启动迁移应把设备移到主标签组"
+        );
+        assert!(layout.tree.is_visible(devices), "迁移后设备标签必须可见");
     }
 }
