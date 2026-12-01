@@ -39,9 +39,9 @@ impl WorkbenchApp {
         let connecting = selected_before
             .as_deref()
             .is_some_and(|port| self.workbench.transport_status(port).connecting);
-        let settings = self.workbench.serial_settings();
+        let previous_settings = self.workbench.serial_settings();
+        let mut settings = previous_settings;
         let mut selected_port = selected_before.clone();
-        let mut collapsed = self.serial.top_bar_serial_collapsed;
         let mut serial_actions = Vec::new();
         design::toolbar(ui, |ui| {
             let mut view = SerialTopBarView {
@@ -50,8 +50,7 @@ impl WorkbenchApp {
                 selected: &mut selected_port,
                 connected: connected.as_deref(),
                 connecting,
-                collapsed: &mut collapsed,
-                settings,
+                settings: &mut settings,
                 show_request_port: false,
             };
             serial_actions = SerialPanel::top_bar_contents_ui(ui, &mut view);
@@ -85,9 +84,30 @@ impl WorkbenchApp {
         {
             self.switch_port_selection(selected_before.as_deref(), new_port);
         }
-        self.serial.top_bar_serial_collapsed = collapsed;
+        if settings != previous_settings {
+            self.apply_serial_settings(settings);
+        }
         if let Some(action) = serial_actions.into_iter().next() {
             self.handle_serial_top_bar_action(action);
+        }
+    }
+
+    /// 顶栏参数改动：先同步 UI 状态，再派发到应用层。
+    fn apply_serial_settings(&mut self, settings: tool_platform::SerialSettings) {
+        self.serial.baud_rate = settings.baud_rate.to_string();
+        self.serial.data_bits = settings.data_bits.to_string();
+        self.serial.stop_bits = settings.stop_bits.to_string();
+        self.serial.parity = match settings.parity {
+            tool_platform::SerialParity::None => "none",
+            tool_platform::SerialParity::Odd => "odd",
+            tool_platform::SerialParity::Even => "even",
+        }
+        .to_owned();
+        if let Err(error) = self
+            .workbench
+            .dispatch(tool_application::AppCommand::SetSerialSettings { settings })
+        {
+            self.set_status_force(StatusLevel::Error, error.to_string());
         }
     }
     fn top_bar_reconnect_status(&mut self, ui: &mut egui::Ui) {

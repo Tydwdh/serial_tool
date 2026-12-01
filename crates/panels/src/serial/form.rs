@@ -52,10 +52,7 @@ impl SerialPanel {
                     .width(combo_width)
                     .selected_text(settings.baud_rate.to_string())
                     .show_ui(ui, |ui| {
-                        for baud_rate in [
-                            9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600,
-                            1_000_000, 2_000_000, 3_000_000,
-                        ] {
+                        for baud_rate in super::BAUD_RATES {
                             ui.selectable_value(
                                 &mut settings.baud_rate,
                                 baud_rate,
@@ -70,7 +67,7 @@ impl SerialPanel {
                     .width(combo_width)
                     .selected_text(settings.data_bits.to_string())
                     .show_ui(ui, |ui| {
-                        for data_bits in [5, 6, 7, 8] {
+                        for data_bits in super::DATA_BITS {
                             ui.selectable_value(
                                 &mut settings.data_bits,
                                 data_bits,
@@ -85,7 +82,7 @@ impl SerialPanel {
                     .width(combo_width)
                     .selected_text(settings.stop_bits.to_string())
                     .show_ui(ui, |ui| {
-                        for stop_bits in [1, 2] {
+                        for stop_bits in super::STOP_BITS {
                             ui.selectable_value(
                                 &mut settings.stop_bits,
                                 stop_bits,

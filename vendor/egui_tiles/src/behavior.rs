@@ -293,6 +293,16 @@ pub trait Behavior<Pane> {
         32.0
     }
 
+    /// Minimum size of a specific tile when it is the one being shrunk by a
+    /// splitter drag.
+    ///
+    /// Defaults to [`Self::min_size`]. Override to give individual tiles a
+    /// content-dependent floor (e.g. a panel that must not be shrunk below the
+    /// height its content needs).
+    fn min_size_for(&self, _tile_id: TileId) -> f32 {
+        self.min_size()
+    }
+
     /// Show we preview panes that are being dragged,
     /// i.e. show their ui in the region where they will end up?
     fn preview_dragged_panes(&self) -> bool {

@@ -1,4 +1,4 @@
-//! 设备面板：串口参数、可用端口、网络串口表单与单端口动作。
+//! 设备面板：连接选项、可用端口、网络串口表单与单端口动作。
 
 use crate::app::WorkbenchApp;
 use crate::reconnect::RECONNECT_MAX_ATTEMPTS;
@@ -7,55 +7,24 @@ use eframe::egui;
 use egui_material_icons::icons::{ICON_CABLE, ICON_TUNE, ICON_WARNING};
 use std::collections::BTreeSet;
 use tool_panels::{
-    NetworkSerialAction, NetworkSerialFormView, SerialPanel, design, network_serial_form_ui, theme,
+    NetworkSerialAction, NetworkSerialFormView, design, network_serial_form_ui, theme,
 };
-use tool_platform::{SerialParity, SerialSettings};
 
 impl WorkbenchApp {
     pub(crate) fn device_panel(&mut self, ui: &mut egui::Ui) {
-        self.render_serial_settings_card(ui);
+        self.render_connection_options_card(ui);
 
         ui.add_space(8.0);
 
         self.render_available_ports_card(ui);
     }
 
-    /// 串口参数卡片：面板字符串字段与 application 层的数值/枚举设置互转。
-    fn render_serial_settings_card(&mut self, ui: &mut egui::Ui) {
+    /// 连接选项卡片：自动重连开关与重连倒计时。串口线路参数在顶栏。
+    fn render_connection_options_card(&mut self, ui: &mut egui::Ui) {
         design::card().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            design::section_header(ui, ICON_TUNE, "串口参数");
+            design::section_header(ui, ICON_TUNE, "连接选项");
             ui.separator();
-
-            let mut settings = SerialSettings {
-                baud_rate: self.serial.baud_rate.parse().unwrap_or(115_200),
-                data_bits: self.serial.data_bits.parse().unwrap_or(8),
-                stop_bits: self.serial.stop_bits.parse().unwrap_or(1),
-                parity: match self.serial.parity.as_str() {
-                    "odd" => SerialParity::Odd,
-                    "even" => SerialParity::Even,
-                    _ => SerialParity::None,
-                },
-            };
-            let previous_settings = settings;
-            SerialPanel::settings_ui(ui, &mut settings);
-            if settings != previous_settings {
-                self.serial.baud_rate = settings.baud_rate.to_string();
-                self.serial.data_bits = settings.data_bits.to_string();
-                self.serial.stop_bits = settings.stop_bits.to_string();
-                self.serial.parity = match settings.parity {
-                    SerialParity::None => "none",
-                    SerialParity::Odd => "odd",
-                    SerialParity::Even => "even",
-                }
-                .to_owned();
-                if let Err(error) = self
-                    .workbench
-                    .dispatch(tool_application::AppCommand::SetSerialSettings { settings })
-                {
-                    self.set_status_force(StatusLevel::Error, error.to_string());
-                }
-            }
 
             ui.checkbox(&mut self.serial.auto_reconnect, "串口拔出后自动重连");
             if self.serial.auto_reconnect

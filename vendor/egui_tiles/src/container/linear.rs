@@ -463,12 +463,12 @@ fn shrink_shares<Pane>(
 
     let shares_per_point = total_shares / total_points;
 
-    let min_size_in_shares = shares_per_point * behavior.min_size();
-
     let target_in_shares = shares_per_point * target_in_points;
     let mut total_shares_lost = 0.0;
 
     for &child in children {
+        // 按被缩小的具体 tile 取最小尺寸：应用可以给某个面板设内容相关的下限。
+        let min_size_in_shares = shares_per_point * behavior.min_size_for(child);
         let share = &mut shares[child];
         let spare_share = (*share - min_size_in_shares).at_least(0.0);
         let shares_needed = (target_in_shares - total_shares_lost).at_least(0.0);
@@ -577,5 +577,56 @@ pub(super) fn drop_zones(
         if dragged_index != Some(children.len() - 1) {
             add_drop_drect(after_rect(last_rect), children.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 只用来钉 `shrink_shares` 的 per-tile 下限。
+    struct PerTileMin;
+
+    impl Behavior<()> for PerTileMin {
+        fn tab_title_for_pane(&mut self, _pane: &()) -> egui::WidgetText {
+            "pane".into()
+        }
+
+        fn pane_ui(
+            &mut self,
+            _ui: &mut egui::Ui,
+            _tile_id: TileId,
+            _pane: &mut (),
+        ) -> crate::UiResponse {
+            crate::UiResponse::None
+        }
+
+        fn min_size(&self) -> f32 {
+            10.0
+        }
+
+        fn min_size_for(&self, tile_id: TileId) -> f32 {
+            if tile_id == TileId::from_u64(2) {
+                40.0
+            } else {
+                10.0
+            }
+        }
+    }
+
+    #[test]
+    fn shrink_shares_honours_per_tile_min_size() {
+        let child = TileId::from_u64(2);
+        let mut shares = Shares::default();
+        shares.set_share(child, 1.0);
+        // 100 pt 的 tile，1.0 share。请求缩 1000 pt（远超可缩空间）：
+        // 只能缩到该 tile 自己的下限 40 pt（0.4 share），而不是全局下限 10 pt。
+        let shrunk = shrink_shares(&PerTileMin, &mut shares, &[child], 1000.0, |_tile| 100.0);
+        assert!((shrunk - 0.6).abs() < 1e-4, "shrunk={shrunk}");
+        assert!(
+            (shares[child] - 0.4).abs() < 1e-4,
+            "share={}",
+            shares[child]
+        );
     }
 }

@@ -110,8 +110,13 @@ pub struct SendView<'a> {
 
 pub fn sender_ui(ui: &mut Ui, view: &mut SendView<'_>) -> Vec<SendAction> {
     let mut actions = Vec::new();
+    // 在渲染前记录面板给的内容区高度：渲染过程中的布局/溢出会把 `max_rect`
+    // 撑大，末尾再读就不是 Dock 实际分配的尺寸了。
+    let panel_height = ui.max_rect().height();
 
+    let options_top = ui.cursor().min.y;
     render_options(ui, view);
+    let options_height = (ui.cursor().min.y - options_top).max(0.0);
 
     let available = ui.available_size();
     // 操作行一律换行（见 render_actions），插件按钮多时会多占一行。预留高度取
@@ -124,18 +129,37 @@ pub fn sender_ui(ui: &mut Ui, view: &mut SendView<'_>) -> Vec<SendAction> {
         SendLayout::Vertical => 150.0_f32,
     }
     .max(measured.unwrap_or(0.0));
-    let min_input = 40.0_f32.min(available.y.max(0.0));
+    // 输入区的最小高度随已输入行数增长（4–12 行）：Dock 的拖动下限由它决定，
+    // 输入多行内容时不会因为面板被压小而看不到已输入的行。
+    let min_input_lines = view.input.lines().count().max(1).clamp(4, 12) as f32;
+    let min_input_height = min_input_lines * ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+    let min_input = min_input_height.min(available.y.max(0.0));
     let input_height = (available.y - reserved).max(min_input);
     let response = render_input(ui, view, input_height);
 
     let actions_top = ui.cursor().min.y;
     render_actions(ui, view, &mut actions);
-    if let Some(error) = view.error.as_deref() {
-        ui.colored_label(crate::theme::red(), error);
-    }
     let actions_height = (ui.cursor().min.y - actions_top).max(0.0);
     ui.ctx()
         .data_mut(|data| data.insert_temp(height_id, actions_height));
+
+    let error_top = ui.cursor().min.y;
+    if let Some(error) = view.error.as_deref() {
+        ui.colored_label(crate::theme::red(), error);
+    }
+    let error_height = (ui.cursor().min.y - error_top).max(0.0);
+
+    // Dock 面板高度是用户拖出的固定份额，不会跟随内容变化。插件工具栏增删
+    // 按钮、按钮换行或错误行出现时，底部内容会被裁掉；把「所需高度 - 当前
+    // 内容区高度」上报给 Dock，由它从兄弟面板借高度补齐。
+    let required_height = options_height + min_input_height + actions_height + error_height;
+    let deficit = (required_height - panel_height).max(0.0);
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(sender_required_height_id(), required_height);
+        data.insert_temp(sender_panel_height_id(), panel_height);
+        data.insert_temp(sender_height_deficit_id(), deficit);
+    });
+
     ui.take_available_space();
 
     if response.changed() {
@@ -143,6 +167,43 @@ pub fn sender_ui(ui: &mut Ui, view: &mut SendView<'_>) -> Vec<SendAction> {
         *view.error = None;
     }
     actions
+}
+
+fn sender_height_deficit_id() -> Id {
+    Id::new("shared-send-height-deficit")
+}
+
+fn sender_required_height_id() -> Id {
+    Id::new("shared-send-required-height")
+}
+
+fn sender_panel_height_id() -> Id {
+    Id::new("shared-send-panel-height")
+}
+
+/// 读取并清除发送器本帧上报的高度不足量（所需内容高度 - 面板内容区高度）。
+///
+/// Dock 用它自动增高发送器面板；发送器不可见（不在活动标签）时没有上报，
+/// 返回 `None`。
+pub fn take_sender_height_deficit(ctx: &egui::Context) -> Option<f32> {
+    ctx.data_mut(|data| data.remove_temp::<f32>(sender_height_deficit_id()))
+}
+
+/// 发送器本帧内容所需的高度（px），供 Dock 在拖动分屏时用作最小高度。
+///
+/// 与 [`take_sender_height_deficit`] 不同，这里只读不删除：下一次布局阶段
+/// 的拖拽保护要用上一帧的测量值。
+pub fn sender_required_height(ctx: &egui::Context) -> Option<f32> {
+    ctx.data_mut(|data| data.get_temp::<f32>(sender_required_height_id()))
+}
+
+/// 发送器本帧实际分到的内容区高度（px）。
+///
+/// Dock 用它和发送器所在行的高度算出「标签栏 + 内边距」的开销，把拖动下限
+/// 校准到与内容区同一基准；写死标签栏高度会在两者之间留下固定差额，拖动时
+/// 下限与自动补偿互相拉扯，表现为每帧跳动。
+pub fn sender_panel_height(ctx: &egui::Context) -> Option<f32> {
+    ctx.data_mut(|data| data.get_temp::<f32>(sender_panel_height_id()))
 }
 
 /// 记忆操作区实测高度的键（两种布局各自独立，避免拖拽 Dock 时互相污染）。
@@ -309,6 +370,20 @@ fn recall_newer(view: &mut SendView<'_>) {
     }
 }
 
+/// 发送按钮的可用判定。
+///
+/// 文本模式只拒绝**完全空**的输入：空格与换行本身就是可发送的数据（例如只发
+/// 一个回车触发设备空行），不能 trim 后判空。HEX 模式仍要求至少一个可解码的
+/// token，纯空白由 `hex_error` 报“HEX 输入为空”。
+fn send_enabled(target_open: bool, input: &str, hex_mode: bool, hex_error: Option<&str>) -> bool {
+    let has_content = if hex_mode {
+        !input.trim().is_empty()
+    } else {
+        !input.is_empty()
+    };
+    target_open && has_content && hex_error.is_none()
+}
+
 fn render_actions(ui: &mut Ui, view: &mut SendView<'_>, actions: &mut Vec<SendAction>) {
     let input = view.input.trim().to_owned();
     let hex_error = if *view.hex_mode && !input.is_empty() {
@@ -316,7 +391,12 @@ fn render_actions(ui: &mut Ui, view: &mut SendView<'_>, actions: &mut Vec<SendAc
     } else {
         None
     };
-    let can_send = view.target_open && !input.is_empty() && hex_error.is_none();
+    let can_send = send_enabled(
+        view.target_open,
+        view.input,
+        *view.hex_mode,
+        hex_error.as_deref(),
+    );
     let target = view.target_port.clone();
 
     // 主操作行与次操作行一律换行：插件贡献的按钮（G文件/G单条/暂停恢复/取消等）
@@ -531,6 +611,37 @@ mod tests {
         }
     }
 
+    /// 文本模式下空格/回车是数据：按钮必须可用。曾经 `input.trim().is_empty()`
+    /// 把它们判成空输入，用户无法单独发送回车或空格。
+    #[test]
+    fn send_button_allows_whitespace_only_text() {
+        for payload in [" ", "  ", "\n", "\r\n", "\n\n"] {
+            assert!(
+                send_enabled(true, payload, false, None),
+                "文本模式应允许纯空白载荷 {payload:?}"
+            );
+        }
+        assert!(!send_enabled(true, "", false, None), "完全空输入不能发送");
+        assert!(
+            !send_enabled(false, " ", false, None),
+            "端口未打开时按钮必须禁用"
+        );
+    }
+
+    /// HEX 模式没有可解码的 token 时仍禁用，与 `hex_error` 的判定一致。
+    #[test]
+    fn send_button_rejects_whitespace_only_hex() {
+        for payload in ["", " ", "\r\n"] {
+            let error = hex_error(payload, true);
+            assert!(
+                !send_enabled(true, payload, true, error.as_deref()),
+                "HEX 模式不应放行没有 token 的载荷 {payload:?}"
+            );
+        }
+        let error = hex_error("AB", true);
+        assert!(send_enabled(true, "AB", true, error.as_deref()));
+    }
+
     /// 严格档的**形状**规则：长度不等于 2 就拒 —— 包括比 2 长的情况。
     ///
     /// 单列一条而不是只靠表里的格子：把判定放松成 `len() > 2`（本波之前的变异探针
@@ -707,6 +818,83 @@ mod tests {
                 "「{label}」被裁出面板：按钮 {rect:?} 不在 {panel:?} 内"
             );
         }
+    }
+
+    /// `allocate_ui` 会按内容撑大 max_rect，测不出"面板比内容矮"；
+    /// 用固定 max_rect 的 scope 模拟 egui_tiles 分配给 pane 的内容区。
+    fn render_with_fixed_panel(
+        fixture: Rc<RefCell<SenderFixture>>,
+        panel_height: f32,
+    ) -> Harness<'static> {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(560.0, 480.0))
+            .build_ui(move |ui| {
+                let rect =
+                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(430.0, panel_height));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    let mut state = fixture.borrow_mut();
+                    let _ = sender_ui(ui, &mut state.view());
+                });
+            });
+        harness.run();
+        harness
+    }
+
+    /// 发送器必须把「内容所需高度 - 面板高度」上报给 Dock：插件按钮换行或
+    /// 错误行出现后，手动拖出的固定高度会把底部控件裁掉。
+    #[test]
+    fn sender_reports_height_deficit_only_when_content_does_not_fit() {
+        let harness = render_with_fixed_panel(
+            Rc::new(RefCell::new(SenderFixture::new(SendLayout::Horizontal))),
+            480.0,
+        );
+        assert_eq!(
+            take_sender_height_deficit(&harness.ctx),
+            Some(0.0),
+            "空间充足时不应要求 Dock 增高"
+        );
+
+        let harness = render_with_fixed_panel(
+            Rc::new(RefCell::new(
+                SenderFixture::new(SendLayout::Horizontal).with_plugin_buttons(&[
+                    "G文件",
+                    "G单条",
+                    "暂停/恢复",
+                    "取消",
+                    "回零",
+                    "预热",
+                    "校准",
+                    "导出 G",
+                ]),
+            )),
+            64.0,
+        );
+        let deficit = take_sender_height_deficit(&harness.ctx).expect("发送器在本帧上报过差额");
+        assert!(
+            deficit > 0.0,
+            "面板远低于内容需求时必须上报正差额：{deficit}"
+        );
+    }
+
+    /// 输入区的最小高度随已输入行数增长：多行内容不能被面板压到看不见。
+    #[test]
+    fn sender_deficit_grows_with_input_lines() {
+        let single = Rc::new(RefCell::new(SenderFixture::new(SendLayout::Horizontal)));
+        let harness = render_with_fixed_panel(single, 220.0);
+        assert_eq!(
+            take_sender_height_deficit(&harness.ctx),
+            Some(0.0),
+            "单行输入时 220pt 足够，不应要求增高"
+        );
+
+        let many = Rc::new(RefCell::new(SenderFixture::new(SendLayout::Horizontal)));
+        many.borrow_mut().input = (0..14)
+            .map(|index| format!("line{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let harness = render_with_fixed_panel(many, 220.0);
+        let deficit = take_sender_height_deficit(&harness.ctx).expect("发送器在本帧上报过差额");
+        assert!(deficit > 0.0, "多行输入时最小高度应随行数增长：{deficit}");
     }
 
     #[test]

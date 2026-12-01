@@ -42,8 +42,9 @@ pub use dynamic::{
 pub use gauge::GaugePanel;
 pub use log::{LogExportCursor, LogPanel};
 pub use manager::{
-    DockArea, DockLayout, DockStack, PANEL_BUILTIN, PANEL_DEVICES, PANEL_LOGS, PANEL_PLUGINS,
-    PANEL_SENDER, PANEL_SETTINGS, PANEL_TERMINAL, PanelId, PanelManager, TilesLayout,
+    DockArea, DockLayout, DockStack, MIN_PANE_SIZE, PANEL_BUILTIN, PANEL_DEVICES, PANEL_LOGS,
+    PANEL_PLUGINS, PANEL_SENDER, PANEL_SETTINGS, PANEL_TERMINAL, PanelId, PanelManager,
+    TilesLayout,
 };
 pub use network::{NetworkSerialAction, NetworkSerialFormView, network_serial_form_ui};
 pub use plugin_settings::{PluginSettingsView, plugin_settings_ui};
@@ -53,7 +54,8 @@ pub use plugins::{
 pub use search::SearchQuery;
 pub use sender::{
     SEND_LAYOUT_BREAKPOINT, SendAction, SendLayout, SendLineEnding, SendPortItem,
-    SendToolbarButton, SendView, record_history, send_layout_for_width, sender_ui,
+    SendToolbarButton, SendView, record_history, send_layout_for_width, sender_panel_height,
+    sender_required_height, sender_ui, take_sender_height_deficit,
 };
 pub use serial::{
     SerialAction, SerialPanel, SerialPortItem, SerialPortMetadata, SerialTopBarAction,

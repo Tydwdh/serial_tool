@@ -21,6 +21,14 @@ mod top_bar;
 // top of the status row in narrow docks.
 pub(super) const PORT_INLINE_MIN_WIDTH: f32 = 560.0;
 
+/// 串口参数下拉的候选值。顶部栏与设置表单共用，避免两处列表漂移。
+pub(super) const BAUD_RATES: [u32; 11] = [
+    9_600, 19_200, 38_400, 57_600, 115_200, 230_400, 460_800, 921_600, 1_000_000, 2_000_000,
+    3_000_000,
+];
+pub(super) const DATA_BITS: [u8; 4] = [5, 6, 7, 8];
+pub(super) const STOP_BITS: [u8; 2] = [1, 2];
+
 /// 未归入任何分组的端口所在的分组名，同时充当“该端口没有分组”的哨兵值。
 pub(super) const UNGROUPED: &str = "未分组";
 
@@ -89,8 +97,9 @@ pub struct SerialTopBarView<'a> {
     pub selected: &'a mut Option<String>,
     pub connected: Option<&'a str>,
     pub connecting: bool,
-    pub collapsed: &'a mut bool,
-    pub settings: SerialSettings,
+    /// 线路参数（波特率/数据位/停止位/校验）；端口打开时控件会被禁用，
+    /// 改动只对下一次打开生效。
+    pub settings: &'a mut SerialSettings,
     /// Web exposes the browser permission request from the shared top bar.
     /// Native keeps this disabled because its ports are already enumerated.
     pub show_request_port: bool,

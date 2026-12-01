@@ -1,18 +1,21 @@
-//! 共享顶部栏：连接状态 chip、端口选择与打开/关闭/重连按钮。
+//! 共享顶部栏：端口选择、打开/关闭/重连按钮与串口参数。
 //!
 //! 输入：[`SerialTopBarView`]；输出：[`SerialTopBarAction`] 列表。
-//! 不变量：折叠时只渲染 chip；展开状态的任一控件被点击都只上报动作，不直接
-//! 修改传输状态。
+//! 不变量：任一控件被点击都只上报动作，不直接修改传输状态；串口打开或
+//! 连接中时线路参数只读——这些值在打开端口时生效，此时改动会让界面显示
+//! 与实际线路不一致。
 
 use egui::Ui;
 use egui_material_icons::icons::{
-    ICON_CABLE, ICON_CHEVRON_RIGHT, ICON_EXPAND_MORE, ICON_LINK_OFF, ICON_POWER_SETTINGS_NEW,
-    ICON_REFRESH,
+    ICON_CABLE, ICON_LINK_OFF, ICON_POWER_SETTINGS_NEW, ICON_REFRESH,
 };
 use std::collections::BTreeMap;
-use tool_platform::SerialSettings;
+use tool_platform::{SerialParity, SerialSettings};
 
-use super::{SerialPanel, SerialPortItem, SerialTopBarAction, SerialTopBarView};
+use super::{
+    BAUD_RATES, DATA_BITS, STOP_BITS, SerialPanel, SerialPortItem, SerialTopBarAction,
+    SerialTopBarView,
+};
 
 impl SerialPanel {
     pub fn top_bar_contents_ui(
@@ -20,26 +23,11 @@ impl SerialPanel {
         view: &mut SerialTopBarView<'_>,
     ) -> Vec<SerialTopBarAction> {
         let mut actions = Vec::new();
-        let connected_label = view
-            .connected
-            .and_then(|id| view.ports.iter().find(|port| port.id == id))
-            .map(|port| port_display_label(port, view.aliases))
-            .unwrap_or_else(|| "未连接".to_owned());
 
-        if Self::connection_chip(
-            ui,
-            &connected_label,
-            view.connected.is_some(),
-            view.connecting,
-            view.settings,
-            view.collapsed,
-        ) {
-            actions.push(SerialTopBarAction::Refresh);
-        }
+        Self::port_controls(ui, view, &mut actions);
 
-        if !*view.collapsed {
-            Self::top_bar_expanded_controls(ui, view, &mut actions);
-        }
+        let settings_locked = view.connected.is_some() || view.connecting;
+        Self::settings_controls(ui, &mut *view.settings, settings_locked);
 
         if view.show_request_port
             && crate::design::button(ui, ICON_CABLE, "添加设备", crate::design::ButtonKind::Ghost)
@@ -51,76 +39,66 @@ impl SerialPanel {
         actions
     }
 
-    /// 连接 chip；返回 true 表示用户刚从折叠切回展开（需要刷新端口）。
-    fn connection_chip(
-        ui: &mut Ui,
-        connected_label: &str,
-        connected: bool,
-        connecting: bool,
-        settings: SerialSettings,
-        collapsed: &mut bool,
-    ) -> bool {
-        let state_color = if connecting {
-            crate::theme::yellow()
-        } else if connected {
-            crate::theme::green()
-        } else {
-            crate::theme::text_dimmed()
-        };
-        let label_color = if connected {
-            crate::theme::text_primary()
-        } else {
-            crate::theme::text_secondary()
-        };
-        // Linear 式连接 chip：中性表面 + 状态点，不再用红/绿整块染色。
-        let chip = egui::Frame::new()
-            .fill(crate::theme::bg_secondary())
-            .stroke(egui::Stroke::new(1.0, crate::theme::border()))
-            .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(9, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(6.0, 6.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, state_color);
-                    ui.label(
-                        egui::RichText::new(connected_label)
-                            .size(11.5)
-                            .strong()
-                            .color(label_color),
+    /// 串口线路参数。端口打开或连接中时整组禁用；hover 给出原因。
+    fn settings_controls(ui: &mut Ui, settings: &mut SerialSettings, locked: bool) {
+        let response = ui
+            .add_enabled_ui(!locked, |ui| {
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    setting_combo(
+                        ui,
+                        "波特率",
+                        "top-bar-baud-rate",
+                        76.0,
+                        &mut settings.baud_rate,
+                        BAUD_RATES
+                            .iter()
+                            .map(|rate| (*rate, rate.to_string()))
+                            .collect(),
                     );
-                    if connected {
-                        ui.label(
-                            egui::RichText::new(serial_settings_label(settings))
-                                .size(9.5)
-                                .color(crate::theme::text_dimmed()),
-                        );
-                    }
-                    let chevron = if *collapsed {
-                        ICON_CHEVRON_RIGHT.codepoint
-                    } else {
-                        ICON_EXPAND_MORE.codepoint
-                    };
-                    ui.label(
-                        egui::RichText::new(chevron)
-                            .size(14.0)
-                            .color(crate::theme::text_dimmed()),
+                    setting_combo(
+                        ui,
+                        "数据位",
+                        "top-bar-data-bits",
+                        42.0,
+                        &mut settings.data_bits,
+                        DATA_BITS
+                            .iter()
+                            .map(|bits| (*bits, bits.to_string()))
+                            .collect(),
+                    );
+                    setting_combo(
+                        ui,
+                        "停止位",
+                        "top-bar-stop-bits",
+                        42.0,
+                        &mut settings.stop_bits,
+                        STOP_BITS
+                            .iter()
+                            .map(|bits| (*bits, bits.to_string()))
+                            .collect(),
+                    );
+                    setting_combo(
+                        ui,
+                        "校验",
+                        "top-bar-parity",
+                        50.0,
+                        &mut settings.parity,
+                        vec![
+                            (SerialParity::None, "无".to_owned()),
+                            (SerialParity::Odd, "奇".to_owned()),
+                            (SerialParity::Even, "偶".to_owned()),
+                        ],
                     );
                 });
             })
-            .response
-            .interact(egui::Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if chip.clicked() {
-            let was_collapsed = *collapsed;
-            *collapsed = !*collapsed;
-            return was_collapsed;
+            .response;
+        if locked {
+            response.on_hover_text("串口打开时不可修改参数，请先关闭端口");
         }
-        false
     }
 
-    fn top_bar_expanded_controls(
+    fn port_controls(
         ui: &mut Ui,
         view: &mut SerialTopBarView<'_>,
         actions: &mut Vec<SerialTopBarAction>,
@@ -229,6 +207,37 @@ impl SerialPanel {
     }
 }
 
+/// 一个带小标签的参数下拉。`options` 是（值，显示文本）对。
+fn setting_combo<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    label: &str,
+    id: &str,
+    width: f32,
+    value: &mut T,
+    options: Vec<(T, String)>,
+) {
+    let selected = options
+        .iter()
+        .find(|(option, _)| option == value)
+        .map(|(_, text)| text.clone())
+        .unwrap_or_default();
+    ui.label(
+        egui::RichText::new(label)
+            .size(10.5)
+            .color(crate::theme::text_secondary()),
+    );
+    crate::design::combo_slot(ui, width, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                for (option, text) in options {
+                    ui.selectable_value(value, option, text);
+                }
+            });
+    });
+}
+
 fn port_display_label(port: &SerialPortItem, aliases: &BTreeMap<String, String>) -> String {
     if let Some(alias) = aliases
         .get(&port.id)
@@ -242,16 +251,4 @@ fn port_display_label(port: &SerialPortItem, aliases: &BTreeMap<String, String>)
     } else {
         format!("{} ({})", port.label, port.id)
     }
-}
-
-fn serial_settings_label(settings: SerialSettings) -> String {
-    let parity = match settings.parity {
-        tool_platform::SerialParity::None => 'N',
-        tool_platform::SerialParity::Odd => 'O',
-        tool_platform::SerialParity::Even => 'E',
-    };
-    format!(
-        "{} {}{}{}",
-        settings.baud_rate, settings.data_bits, parity, settings.stop_bits
-    )
 }

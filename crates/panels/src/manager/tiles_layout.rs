@@ -12,6 +12,12 @@ use super::dock_layout::DockLayout;
 use super::region::RegionSlot;
 use super::{PANEL_DEVICES, PANEL_LOGS, PANEL_SENDER, PANEL_TERMINAL, PanelId};
 
+/// 分屏拖动与自动适配时任何面板的最小边长（pt）。
+///
+/// 与 `Behavior::min_size` 同源：拖动分屏条时 egui_tiles 不会把被缩小的面板
+/// 压到这个值以下，`fit_sender_deficit` 从兄弟面板借高度时也遵守它。
+pub const MIN_PANE_SIZE: f32 = 120.0;
+
 /// egui_tiles 的持久化布局。额外保存三个默认 tab 容器的 id，
 /// 使顶部工具栏仍能快速显示/隐藏底部、右侧区域。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -212,6 +218,102 @@ impl TilesLayout {
         }
         if let Some(panes) = Self::region_panes(&self.tree.tiles, self.right_tabs) {
             self.right_panes = panes;
+        }
+    }
+
+    /// 发送器内容比当前面板高出 `deficit` 像素时，从同一父容器的兄弟面板借高度。
+    ///
+    /// Dock 面板高度是用户拖出的固定份额，不会跟随插件状态：插件工具栏增删
+    /// 按钮、按钮换行或错误行出现时，底部内容会被裁掉。这里每帧把差额补回
+    /// 发送器，兄弟面板不低于 [`MIN_PANE_SIZE`]。只处理垂直分割（默认的上下
+    /// 布局）；发送器被拖进其它方向的容器时保持用户布局。返回是否真的调整。
+    pub fn fit_sender_deficit(&mut self, deficit: f32) -> bool {
+        const EPSILON: f32 = 0.5;
+        if deficit <= EPSILON {
+            return false;
+        }
+        let Some(sender) = self.tree.tiles.find_pane(&PanelId::builtin(PANEL_SENDER)) else {
+            return false;
+        };
+        // 发送器 pane 的直接父容器通常是标签组；要调整的是通往发送器的那一支
+        // 在最近垂直分割容器里的份额（默认布局里即底部标签组）。
+        let Some((target, parent)) = self.vertical_split_ancestor(sender) else {
+            return false;
+        };
+        let Some(Tile::Container(Container::Linear(linear))) = self.tree.tiles.get(parent) else {
+            return false;
+        };
+        if linear.dir != LinearDir::Vertical {
+            return false;
+        }
+        let children: Vec<TileId> = linear
+            .children
+            .iter()
+            .copied()
+            .filter(|child| self.tree.is_visible(*child))
+            .collect();
+        if !children.contains(&target) {
+            return false;
+        }
+        let points: Vec<(TileId, f32)> = children
+            .iter()
+            .filter_map(|child| {
+                self.tree
+                    .tiles
+                    .rect(*child)
+                    .map(|rect| (*child, rect.height()))
+            })
+            .collect();
+        let total_points: f32 = points.iter().map(|(_, height)| *height).sum();
+        if total_points <= f32::EPSILON {
+            return false;
+        }
+        let total_shares: f32 = children.iter().map(|child| linear.shares[*child]).sum();
+        let shares_per_point = total_shares / total_points;
+        let min_shares = MIN_PANE_SIZE * shares_per_point;
+        let mut remaining = deficit * shares_per_point;
+        let mut moved = 0.0;
+        let mut new_shares: Vec<(TileId, f32)> = Vec::new();
+        for (child, _) in &points {
+            if *child == target {
+                continue;
+            }
+            let share = linear.shares[*child];
+            let spare = (share - min_shares).max(0.0);
+            let take = spare.min(remaining);
+            if take > 0.0 {
+                new_shares.push((*child, share - take));
+                remaining -= take;
+                moved += take;
+            }
+        }
+        if moved <= 0.0 {
+            return false;
+        }
+        let Some(Tile::Container(Container::Linear(linear))) = self.tree.tiles.get_mut(parent)
+        else {
+            return false;
+        };
+        for (child, share) in new_shares {
+            linear.shares.set_share(child, share);
+        }
+        let target_share = linear.shares[target];
+        linear.shares.set_share(target, target_share + moved);
+        true
+    }
+
+    /// 从 `tile` 沿父链向上找第一个垂直 `Linear` 父容器，
+    /// 返回 `(该容器中通往 tile 的直接子项, 父容器 id)`。
+    fn vertical_split_ancestor(&self, tile: TileId) -> Option<(TileId, TileId)> {
+        let mut current = tile;
+        loop {
+            let parent = self.tree.tiles.parent_of(current)?;
+            if let Some(Tile::Container(Container::Linear(linear))) = self.tree.tiles.get(parent)
+                && linear.dir == LinearDir::Vertical
+            {
+                return Some((current, parent));
+            }
+            current = parent;
         }
     }
 
@@ -798,5 +900,109 @@ mod tests {
                 "{pane} 不应游离在树外"
             );
         }
+    }
+
+    /// 渲染一帧以填充各 tile 的 rect：`fit_sender_deficit` 依赖上一帧布局尺寸。
+    fn render_layout(layout: &mut TilesLayout, size: egui::Vec2) {
+        struct Blank;
+        impl egui_tiles::Behavior<PanelId> for Blank {
+            fn tab_title_for_pane(&mut self, pane: &PanelId) -> egui::WidgetText {
+                pane.to_string().into()
+            }
+
+            fn pane_ui(
+                &mut self,
+                _ui: &mut egui::Ui,
+                _tile_id: TileId,
+                _pane: &mut PanelId,
+            ) -> egui_tiles::UiResponse {
+                egui_tiles::UiResponse::None
+            }
+
+            fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
+                // 与应用的 SharedTiles 一致：默认值会剪掉只有一个面板的标签组，
+                // 底部容器从树里消失后 rect 也就取不到了。
+                simplification_options()
+            }
+        }
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut behavior = Blank;
+        let _ = ctx.run_ui(raw, |ui| layout.tree.ui(&mut behavior, ui));
+    }
+
+    #[test]
+    fn sender_deficit_grows_the_bottom_region() {
+        let mut layout = TilesLayout::current_default();
+        let size = egui::vec2(1000.0, 800.0);
+        render_layout(&mut layout, size);
+
+        let bottom_before = layout
+            .tree
+            .tiles
+            .rect(layout.bottom_tabs)
+            .expect("底部容器已布局")
+            .height();
+        let main_before = layout
+            .tree
+            .tiles
+            .rect(layout.main_tabs)
+            .expect("主区已布局")
+            .height();
+        assert!(!layout.fit_sender_deficit(0.0), "没有差额时不应调整");
+        assert!(
+            layout.fit_sender_deficit(40.0),
+            "发送器内容放不下时应自动增高"
+        );
+
+        render_layout(&mut layout, size);
+        let bottom_after = layout
+            .tree
+            .tiles
+            .rect(layout.bottom_tabs)
+            .expect("底部容器已布局")
+            .height();
+        let main_after = layout
+            .tree
+            .tiles
+            .rect(layout.main_tabs)
+            .expect("主区已布局")
+            .height();
+
+        assert!(
+            (bottom_after - bottom_before - 40.0).abs() <= 1.5,
+            "底部区域应增高约 40pt：{bottom_before} -> {bottom_after}"
+        );
+        assert!(
+            (main_before - main_after - 40.0).abs() <= 1.5,
+            "差额应从主区借出：{main_before} -> {main_after}"
+        );
+    }
+
+    #[test]
+    fn sender_deficit_keeps_the_sibling_above_the_minimum() {
+        let mut layout = TilesLayout::current_default();
+        let size = egui::vec2(1000.0, 800.0);
+        render_layout(&mut layout, size);
+
+        assert!(
+            layout.fit_sender_deficit(2000.0),
+            "过大的差额也应借到兄弟允许的部分"
+        );
+        render_layout(&mut layout, size);
+
+        let main_after = layout
+            .tree
+            .tiles
+            .rect(layout.main_tabs)
+            .expect("主区已布局")
+            .height();
+        assert!(
+            main_after >= MIN_PANE_SIZE - 1.5,
+            "兄弟面板不能被压到 {MIN_PANE_SIZE} 以下：{main_after}"
+        );
     }
 }

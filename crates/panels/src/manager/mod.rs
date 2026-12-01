@@ -12,7 +12,7 @@ use egui_tiles::{Tile, TileId};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use self::dock_layout::{DockArea, DockLayout, DockStack};
-pub use self::tiles_layout::TilesLayout;
+pub use self::tiles_layout::{MIN_PANE_SIZE, TilesLayout};
 
 /// 面板标识（布局树中的 pane 类型）。
 ///

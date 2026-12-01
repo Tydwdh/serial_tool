@@ -135,9 +135,42 @@ pub(crate) fn show_shell<H: AppShellHost>(host: &mut H, ui: &mut egui::Ui) {
 pub(crate) fn show_dock<H: DockHost>(host: &mut H, ui: &mut egui::Ui) {
     let original_layout = host.panels().ensure_tiles_layout().clone();
     let mut layout = original_layout.clone();
+    // 发送器内容所需高度（上一帧测量）直接成为拖动分屏时的下限：用户不能把
+    // 面板拖到内容放不下的高度，也就不存在"拖下去再弹回来"。
+    let sender_required = tool_panels::sender_required_height(ui.ctx());
+    let sender_panel_height = tool_panels::sender_panel_height(ui.ctx());
+    // 下限 = 内容需求 + 发送器所在行到内容区的实测开销（标签栏 + 内边距）。
+    // 不能写死标签栏高度：差出的几像素会让拖动下限与下面的自动补偿每帧
+    // 互相拉扯，表现为面板高度来回跳。
+    let sender_min_height = match (
+        sender_required,
+        sender_panel_height,
+        sender_row_rect(&layout.tree),
+    ) {
+        (Some(required), Some(panel), Some(row)) => {
+            let chrome = (row.height() - panel).max(SEND_TAB_BAR_ALLOWANCE);
+            (required + chrome).max(tool_panels::MIN_PANE_SIZE)
+        }
+        (Some(required), _, _) => {
+            (required + SEND_TAB_BAR_ALLOWANCE).max(tool_panels::MIN_PANE_SIZE)
+        }
+        _ => tool_panels::MIN_PANE_SIZE,
+    };
+    let sender_chain = sender_tile_chain(&layout.tree);
     {
-        let mut behavior = SharedTiles { host };
+        let mut behavior = SharedTiles {
+            host,
+            sender_chain,
+            sender_min_height,
+        };
         layout.tree.ui(&mut behavior, ui);
+    }
+    // 兜底：插件在上一帧之后才改变内容高度时，仍由差额补齐（正常拖动已被下限
+    // 挡住，这里只处理内容变化，不会在用户拖拽时来回弹）。
+    if let Some(deficit) = tool_panels::take_sender_height_deficit(ui.ctx())
+        && layout.fit_sender_deficit(deficit)
+    {
+        host.mark_layout_dirty();
     }
     // 记住底部/右侧区域当前容纳的面板：区域被拖空后容器会被剪掉，这份记录是
     // 「显示底部/右侧面板」重建该区域的依据。
@@ -152,8 +185,41 @@ pub(crate) fn show_dock<H: DockHost>(host: &mut H, ui: &mut egui::Ui) {
     }
 }
 
+/// 默认标签栏高度：实测不到面板开销时的回退值（正常路径用实测差值）。
+const SEND_TAB_BAR_ALLOWANCE: f32 = 24.0;
+
+/// 发送器所在行的矩形：发送器 pane → 标签组 → 行容器。
+fn sender_row_rect(tree: &egui_tiles::Tree<PanelId>) -> Option<egui::Rect> {
+    let pane = tree
+        .tiles
+        .find_pane(&PanelId::builtin(tool_panels::PANEL_SENDER))?;
+    let tabs = tree.tiles.parent_of(pane)?;
+    let row = tree.tiles.parent_of(tabs)?;
+    tree.tiles.rect(row)
+}
+
+/// 发送器 pane 及其所有祖先 tile：拖动这些 tile 中的任何一个都可能裁掉发送器。
+fn sender_tile_chain(tree: &egui_tiles::Tree<PanelId>) -> std::collections::HashSet<TileId> {
+    let mut chain = std::collections::HashSet::new();
+    let Some(mut current) = tree
+        .tiles
+        .find_pane(&PanelId::builtin(tool_panels::PANEL_SENDER))
+    else {
+        return chain;
+    };
+    chain.insert(current);
+    while let Some(parent) = tree.tiles.parent_of(current) {
+        chain.insert(parent);
+        current = parent;
+    }
+    chain
+}
+
 struct SharedTiles<'a, H> {
     host: &'a mut H,
+    /// 发送器及其祖先 tile；这些 tile 的最小高度取 `sender_min_height`。
+    sender_chain: std::collections::HashSet<TileId>,
+    sender_min_height: f32,
 }
 
 /// 1px 分隔线的统一构造：颜色全透明时退化为 `Stroke::NONE`。
@@ -367,7 +433,16 @@ impl<H: DockHost> Behavior<PanelId> for SharedTiles<'_, H> {
     }
 
     fn min_size(&self) -> f32 {
-        120.0
+        tool_panels::MIN_PANE_SIZE
+    }
+
+    fn min_size_for(&self, tile_id: TileId) -> f32 {
+        // 发送器（及其祖先容器）不能拖到内容放不下的高度；其余面板用统一下限。
+        if self.sender_chain.contains(&tile_id) {
+            self.sender_min_height
+        } else {
+            tool_panels::MIN_PANE_SIZE
+        }
     }
 
     fn simplification_options(&self) -> SimplificationOptions {
@@ -378,5 +453,206 @@ impl<H: DockHost> Behavior<PanelId> for SharedTiles<'_, H> {
             prune_single_child_tabs: false,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel_registry::{BuiltinPanel, PanelRegistry};
+    use egui_tiles::{Linear, LinearDir, Tiles, Tree};
+    use std::collections::BTreeMap;
+    use tool_panels::{
+        DynamicPanels, LogPanel, PANEL_DEVICES, PANEL_LOGS, PANEL_SENDER, PANEL_TERMINAL, PanelId,
+        PanelManager, TerminalPanel, TilesLayout,
+    };
+
+    struct TestHost {
+        panels: PanelManager,
+        registry: PanelRegistry,
+        terminal: TerminalPanel,
+        log: LogPanel,
+        dynamic: DynamicPanels,
+        dirty: bool,
+    }
+
+    impl TestHost {
+        fn new(layout: TilesLayout) -> Self {
+            let bus = tool_databus::DataBus::new();
+            let panels = PanelManager {
+                tiles: Some(layout),
+                ..Default::default()
+            };
+            Self {
+                terminal: TerminalPanel::new(&bus),
+                log: LogPanel::new(&bus),
+                dynamic: DynamicPanels::new(&bus),
+                panels,
+                registry: PanelRegistry::builtin(),
+                dirty: false,
+            }
+        }
+    }
+
+    impl DockHost for TestHost {
+        type RenderStart = std::time::Instant;
+
+        fn panels(&mut self) -> &mut PanelManager {
+            &mut self.panels
+        }
+
+        fn panels_ref(&self) -> &PanelManager {
+            &self.panels
+        }
+
+        fn panel_registry(&self) -> &PanelRegistry {
+            &self.registry
+        }
+
+        fn shared_panels(&mut self) -> SharedPanels<'_> {
+            SharedPanels {
+                terminal: &mut self.terminal,
+                log: &mut self.log,
+                dynamic: &mut self.dynamic,
+            }
+        }
+
+        fn render_platform_panel(&mut self, _ui: &mut egui::Ui, _kind: BuiltinPanel) {}
+
+        fn panel_render_start(&self) -> Self::RenderStart {
+            std::time::Instant::now()
+        }
+
+        fn mark_layout_dirty(&mut self) {
+            self.dirty = true;
+        }
+    }
+
+    /// 复刻用户工作区：发送器与设备并排在一个水平行里，整行放在主区下方
+    /// （垂直分割）。拖动下限必须认出整行是发送器的祖先。
+    fn user_like_layout() -> (TilesLayout, TileId, TileId) {
+        let mut tiles = Tiles::default();
+        let terminal = tiles.insert_pane(PanelId::builtin(PANEL_TERMINAL));
+        let logs = tiles.insert_pane(PanelId::builtin(PANEL_LOGS));
+        let sender = tiles.insert_pane(PanelId::builtin(PANEL_SENDER));
+        let devices = tiles.insert_pane(PanelId::builtin(PANEL_DEVICES));
+        let main_tabs = tiles.insert_tab_tile(vec![terminal, logs]);
+        let sender_tabs = tiles.insert_tab_tile(vec![sender]);
+        let device_tabs = tiles.insert_tab_tile(vec![devices]);
+        let mut bottom_row = Linear::new(LinearDir::Horizontal, vec![sender_tabs, device_tabs]);
+        bottom_row.shares.set_share(sender_tabs, 0.76);
+        bottom_row.shares.set_share(device_tabs, 0.24);
+        let bottom_row = tiles.insert_container(bottom_row);
+        let mut root = Linear::new(LinearDir::Vertical, vec![main_tabs, bottom_row]);
+        root.shares.set_share(main_tabs, 1.5591);
+        root.shares.set_share(bottom_row, 0.4409);
+        let root = tiles.insert_container(root);
+        let tree = Tree::new("test-layout", root, tiles);
+        let layout = TilesLayout {
+            tree,
+            main_tabs,
+            bottom_tabs: sender_tabs,
+            right_tabs: device_tabs,
+            plugin_panel_owners: BTreeMap::new(),
+            plugin_groups: BTreeMap::new(),
+            bottom_panes: Vec::new(),
+            right_panes: Vec::new(),
+        };
+        (layout, main_tabs, bottom_row)
+    }
+
+    fn run_dock(ctx: &egui::Context, host: &mut TestHost, raw: egui::RawInput) {
+        let _ = ctx.run_ui(raw, |ui| show_dock(host, ui));
+    }
+
+    fn bottom_row_height(host: &mut TestHost, bottom_row: TileId) -> f32 {
+        host.panels()
+            .ensure_tiles_layout()
+            .tree
+            .tiles
+            .rect(bottom_row)
+            .map_or(0.0, |rect| rect.height())
+    }
+
+    /// 把分隔条向下拖：发送器所在行不能低于「内容需求 + 标签栏」。
+    #[test]
+    fn dragging_the_splitter_cannot_shrink_the_sender_below_its_content() {
+        const REQUIRED: f32 = 160.0;
+        // 模拟实测的「行高度 → 内容区高度」开销（标签栏 + 内边距），刻意与
+        // 回退值 `SEND_TAB_BAR_ALLOWANCE` 不同：只有走实测校准才能通过。
+        const CHROME: f32 = 32.0;
+        let (layout, main_tabs, bottom_row) = user_like_layout();
+        let mut host = TestHost::new(layout);
+        let ctx = egui::Context::default();
+        egui_material_icons::initialize(&ctx);
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 800.0),
+            )),
+            time: Some(0.0),
+            ..Default::default()
+        };
+        // 模拟发送器上一帧上报的内容需求（真实渲染写的是同一个 Id）。
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("shared-send-required-height"), REQUIRED);
+        });
+
+        run_dock(&ctx, &mut host, raw.clone());
+        let row_height = bottom_row_height(&mut host, bottom_row);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new("shared-send-panel-height"),
+                (row_height - CHROME).max(0.0),
+            );
+        });
+        let split_y = {
+            let layout = host.panels().ensure_tiles_layout();
+            let top = layout.tree.tiles.rect(main_tabs).expect("主区已布局");
+            let bottom = layout.tree.tiles.rect(bottom_row).expect("底部行已布局");
+            (top.bottom() + bottom.top()) * 0.5
+        };
+
+        // 按下分隔条，然后每帧向下拖 25pt。
+        let at = egui::pos2(400.0, split_y);
+        raw.events = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        run_dock(&ctx, &mut host, raw.clone());
+
+        let mut heights = Vec::new();
+        for step in 1..=6 {
+            // 与真实帧循环一致：发送器每帧上报内容区高度与 deficit。
+            let current = bottom_row_height(&mut host, bottom_row);
+            let content = (current - CHROME).max(0.0);
+            let deficit = (REQUIRED - content).max(0.0);
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::new("shared-send-panel-height"), content);
+                data.insert_temp(egui::Id::new("shared-send-height-deficit"), deficit);
+            });
+            let y = split_y + step as f32 * 25.0;
+            raw.events = vec![egui::Event::PointerMoved(egui::pos2(400.0, y))];
+            raw.time = Some(step as f64 * 0.016);
+            run_dock(&ctx, &mut host, raw.clone());
+            heights.push(bottom_row_height(&mut host, bottom_row));
+        }
+
+        // 第一帧仍是拖动前的布局；从拖动生效的第二帧起检查下限。
+        let minimum = heights
+            .iter()
+            .skip(1)
+            .copied()
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            minimum >= REQUIRED + CHROME - 2.0,
+            "拖动不能把发送器压到内容放不下的高度：heights={heights:?}"
+        );
     }
 }

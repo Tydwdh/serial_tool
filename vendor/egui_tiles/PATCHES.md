@@ -14,19 +14,20 @@
 | P4 | `tree.rs` | 松手/Esc 后清理所有 tile 的平滑预览矩形 | 上游只在 `any_released` 清理 | 小型 bug fix |
 | P5 | `lib.rs` | 投放候选距光标 >16pt 时放弃，不吸附最近目标 | 无 | 有 `drop_candidate_requires_the_cursor_to_stay_close` |
 | P6 | `behavior.rs` | active tab 下划线钩子（默认零宽度） | 无 | 应用在 `shared_shell.rs` 覆盖 |
+| P7 | `behavior.rs`、`container/linear.rs` | `Behavior::min_size_for(tile_id)`：拖动分屏时按被缩小的具体 tile 取最小尺寸（默认回落 `min_size`） | 无 | 应用用它把发送器的下限设为内容高度；有 `shrink_shares_honours_per_tile_min_size` |
 
 已删除：P1 `Behavior::is_container_kind_allowed`。该钩子在应用侧从未有覆盖，默认恒 `true`；删除不改变行为，旧 `docs/ARCHITECTURE.md` 的登记已过期。
 
 ## 不变量
 
 - 本地补丁不修改 serde 结构；`workspace.json` v2 的 dock 布局无需迁移。
-- P0/P2/P3/P4/P5 无法用应用侧 wrapper 等价实现；P6 可用 `tab_ui` 复制实现但成本更高。
+- P0/P2/P3/P4/P5/P7 无法用应用侧 wrapper 等价实现；P6 可用 `tab_ui` 复制实现但成本更高。
 - 升级上游必须逐条重打并跑：`cargo test -p egui_tiles`、`cargo test -p tool-panels`、`cargo test -p hardware-workbench-app`、`cargo test --workspace --all-targets`。
 
 ## 升级流程
 
 1. 取目标上游版本，先替换 `vendor/egui_tiles` 源码，不保留本地改动。
-2. 按 P0 → P2 → P6 → P4 → P5 → P3 顺序重打；P3 需要产品确认。
+2. 按 P0 → P2 → P6 → P4 → P5 → P3 → P7 顺序重打；P3 需要产品确认。
 3. 对照 `crates/app/src/shared_shell.rs` 的 `DragPreview` 用法、`crates/panels/src/manager.rs` 的布局持久化与区域恢复测试。
 4. 跑上面四条测试命令；手工验证拖拽、标签切换、Esc 取消、区域隐藏/恢复。
 5. 更新本文件的基线与补丁表；若上游已吸收某条补丁，删除对应行。
