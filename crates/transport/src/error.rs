@@ -66,20 +66,42 @@ pub fn translate_error(err: &TransportError) -> String {
         TransportError::QueueFull => "发送队列已满：发送过快，请降低频率".into(),
         TransportError::InvalidHex(msg) => format!("无效HEX：{msg}"),
         TransportError::Serial(e) => {
-            // 将常见的英文 serialport 错误转为中文，方便用户排查。
+            // serialport 4.9 在 POSIX 上把 EACCES 保留成 `Io(PermissionDenied)`；
+            // 它的 Windows 后端把 `ERROR_ACCESS_DENIED` 折进 `NoDevice`（与设备
+            // 不存在共用），信息在依赖内部就已合并。因此先读类型化 kind：
+            // 权限/超时/不存在能分就分，分不开的 `NoDevice` 在文案里同时点出
+            // 「不存在或已被占用」两种可能，而不是默认成某一种。
             let msg = e.to_string();
-            let msg_lower = msg.to_ascii_lowercase();
-            if is_permission_denied(&msg_lower) {
-                serial_permission_message(&msg)
-            } else if msg_lower.contains("device not found")
-                || msg_lower.contains("not found")
-                || msg_lower.contains("does not exist")
-            {
-                format!("串口设备不存在：{msg}")
-            } else if msg_lower.contains("timeout") {
-                format!("串口操作超时：{msg}")
-            } else {
-                format!("串口错误：{msg}")
+            match e.kind() {
+                sp::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => {
+                    serial_permission_message(&msg)
+                }
+                sp::ErrorKind::NoDevice => format!(
+                    "串口设备不存在或已被占用：{msg}（请检查设备连接，或是否被其他程序打开）"
+                ),
+                sp::ErrorKind::Io(std::io::ErrorKind::NotFound) => {
+                    format!("串口设备不存在：{msg}")
+                }
+                sp::ErrorKind::Io(std::io::ErrorKind::TimedOut) => {
+                    format!("串口操作超时：{msg}")
+                }
+                // 其余 kind（含 `Unknown`）才退回英文文案谓词：serialport 的描述
+                // 可能来自更底层的后端，kind 未覆盖时仍给本地化系统一次机会。
+                _ => {
+                    let msg_lower = msg.to_ascii_lowercase();
+                    if is_permission_denied(&msg_lower) {
+                        serial_permission_message(&msg)
+                    } else if msg_lower.contains("device not found")
+                        || msg_lower.contains("not found")
+                        || msg_lower.contains("does not exist")
+                    {
+                        format!("串口设备不存在：{msg}")
+                    } else if msg_lower.contains("timeout") {
+                        format!("串口操作超时：{msg}")
+                    } else {
+                        format!("串口错误：{msg}")
+                    }
+                }
             }
         }
         TransportError::Io(e) => {
@@ -173,10 +195,57 @@ mod tests {
             "QueueFull 的文案不是中文：{queue_full:?}"
         );
         assert!(translate_error(&TransportError::InvalidHex("bad".into())).contains("bad"));
-        // 第 7 个变体 `Serial(sp::Error)` 这里**驱动不了**：全仓没有一处构造 `sp::Error`
-        // （唯一的入口是 `#[from]`），本轮不为它编造构造方式。`Io` 变体已有自己的跨平台用例
-        // （权限建议两格 + 超时/泛型框架），本轮另补的是它内部从未驱动过的两格透传，
-        // 见 `translate_error_passes_the_already_chinese_io_arms_through`。
+        // `Serial(sp::Error)` 现在可以用 `sp::Error::new` 直接构造；权限、占用、
+        // 不存在三格由下方 `serial_arm_*` 用例驱动，这里只钉它不会落回英文。
+        let serial = translate_error(&TransportError::Serial(sp::Error::new(
+            sp::ErrorKind::Unknown,
+            "weird backend failure",
+        )));
+        assert!(
+            contains_chinese(&serial),
+            "Serial 的兜底文案不是中文：{serial:?}"
+        );
+    }
+
+    /// serialport 4.9 的 POSIX 后端把 EACCES 保留成 `Io(PermissionDenied)`；
+    /// 这里用类型化 kind 驱动，不依赖描述文案的语言。
+    #[test]
+    fn serial_arm_reads_permission_from_the_typed_kind() {
+        let message = translate_error(&TransportError::Serial(sp::Error::new(
+            sp::ErrorKind::Io(std::io::ErrorKind::PermissionDenied),
+            "拒绝访问。 (os error 5)",
+        )));
+        assert_permission_advice(&message, "拒绝访问。 (os error 5)");
+    }
+
+    /// Windows 后端把 `ERROR_ACCESS_DENIED` 折进 `NoDevice`，与设备不存在共用
+    /// kind；文案必须同时点出两种可能，不能默认成「不存在」。
+    #[test]
+    fn serial_arm_discloses_no_device_as_missing_or_busy() {
+        let message = translate_error(&TransportError::Serial(sp::Error::new(
+            sp::ErrorKind::NoDevice,
+            "Access is denied.",
+        )));
+        assert!(
+            message.contains("不存在或已被占用"),
+            "NoDevice 的两种可能没有同时披露：{message}"
+        );
+        assert!(
+            message.contains("Access is denied."),
+            "OS 原始描述被丢了：{message}"
+        );
+    }
+
+    /// POSIX 的 ENOENT 在 serialport 里是 `Io(NotFound)`；按 kind 直接给出
+    /// 「设备不存在」，不再依赖英文 "not found" 谓词。
+    #[test]
+    fn serial_arm_reads_missing_device_from_the_typed_kind() {
+        let message = translate_error(&TransportError::Serial(sp::Error::new(
+            sp::ErrorKind::Io(std::io::ErrorKind::NotFound),
+            "No such file or directory (os error 2)",
+        )));
+        assert!(message.contains("串口设备不存在"), "{message}");
+        assert!(message.contains("os error 2"), "{message}");
     }
 
     /// `Io` 臂五格里，`PermissionDenied` / `TimedOut` / `other` 三格**已有**跨平台用例

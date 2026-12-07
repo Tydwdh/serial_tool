@@ -69,7 +69,9 @@
 
 | id | 门禁 | 文件/符号 | 理由 | owner | 关闭条件 |
 |---|---|---|---|---|---|
-| - | - | - | - | - | - |
+| E1 | O9 | Linux 辅助功能链 `quick-xml 0.39.4`（egui-winit → accesskit_unix → zbus_xml） | 上游 `zbus_xml 5.x` 的 semver 范围不允许 `quick-xml >= 0.41`；仅 Linux AT-SPI 本地 XML 解析，输入非网络数据 | `hardware-workbench-app` | egui/accesskit 升级到 `zbus_xml 6` 后重跑 `cargo audit` 清零 |
+
+E1 在代码处的引用：根 `Cargo.toml` 的 `eframe` 依赖旁；完整说明见 `known-gaps.md`「依赖审计」。
 
 ## 评分模板
 

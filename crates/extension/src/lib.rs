@@ -101,12 +101,11 @@ pub fn translate_error(err: &ExtensionError) -> String {
         } => format!(
             "插件 {plugin_id} 声明了宿主不允许的权限 {permission}（请检查 plugin.json 的 permissions 字段）"
         ),
-        ExtensionError::Lua(error) => match error {
-            LuaHostError::AlreadyRunning => "插件脚本已在运行（请等待上一次启用结束）".into(),
-            // 内层单独取 mlua 的原文：整只 `LuaHostError` 的 `Display` 自带
-            // 「lua error: 」，套进中文框架就成了「插件脚本错误：lua error: …」那种双重框架。
-            LuaHostError::Lua(detail) => format!("插件脚本错误：{detail}"),
-        },
+        // 内层单独取 mlua 的原文：整只 `LuaHostError` 的 `Display` 自带
+        // 「lua error: 」，套进中文框架就成了「插件脚本错误：lua error: …」那种双重框架。
+        ExtensionError::Lua(LuaHostError::Lua(detail)) => {
+            format!("插件脚本错误：{detail}")
+        }
     }
 }
 

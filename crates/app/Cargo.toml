@@ -10,6 +10,7 @@ publish.workspace = true
 description = "Rust + egui hardware serial debugging workbench with Lua plugins"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe.workspace = true
 egui.workspace = true
 egui_material_icons.workspace = true

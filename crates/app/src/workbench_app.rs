@@ -4,7 +4,9 @@
 //! receive the pieces they render rather than owning runtime state.
 
 use crate::panel_registry::{BuiltinPanel, PanelRegistry};
-use crate::state::{NotificationQueue, SendUiState, SerialUiState, UpdateState};
+#[cfg(not(target_os = "linux"))]
+use crate::state::UpdateState;
+use crate::state::{NotificationQueue, SendUiState, SerialUiState};
 use tool_application::Workbench;
 use tool_panels::{DynamicPanels, LogPanel, PanelManager, PluginsPanel, TerminalPanel, theme};
 
@@ -50,6 +52,8 @@ pub(crate) struct WorkbenchApp {
     pub(crate) last_auto_save_time: f64,
     pub(crate) ui_events: tool_application::UiEventSubscriptions,
     pub(crate) periodic_send: crate::runtime::periodic_send::PeriodicSendState,
+    /// 自动更新状态；Linux 构建不编译更新链路。
+    #[cfg(not(target_os = "linux"))]
     pub(crate) update_state: UpdateState,
     pub(crate) contribution_states: std::collections::HashMap<String, serde_json::Value>,
     pub(crate) plugin_summaries_cache:

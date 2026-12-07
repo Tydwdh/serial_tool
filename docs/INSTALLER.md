@@ -67,8 +67,21 @@ Set-Location <仓库目录>
 | 安装界面语言 | 英文 + `ChineseSimplified.isl`（`:33`） |
 | 启动菜单快捷方式 | 始终创建（`:48`） |
 | 桌面快捷方式 | 可选任务 `desktopicon`，默认不勾选（`:38`） |
-| 安装内容 | `dist\hardware-workbench-app\` 全部文件复制进 `{app}`（`:44`） |
+| 安装内容 | `dist\hardware-workbench-app\` 全部文件复制进 `{app}`；`logs\*` 由 `Excludes` 排除（运行日志属于用户数据，只创建空目录） |
 | 安装后 | 可选启动应用（`:51`） |
+
+### 本地验证
+
+2026-12-05 用 Inno Setup 6.7.3 执行 `build-installer.ps1 -SkipPackage`：
+`dist\HardwareWorkbenchSetup.exe`（18 MB）编译成功；以
+`/VERYSILENT /DIR=<临时目录>` 安装后二进制、`assets`、`plugins` 就位，
+`logs\workbench.log` 没有被带入包；运行 `--check-update-once` 退出码 0 并在安装目录
+`logs\workbench.log` 写入启动行；`unins000.exe /VERYSILENT` 卸载后安装目录整体消失。
+
+> **冒烟警告**：卸载器按设计删除 `{userappdata}\HardwareWorkbench` 与
+> `{userappdata}\hardware-workbench`（配置、插件配置、更新缓存与 eframe 记忆）。
+> 在开发机做安装/卸载冒烟前先备份这两个目录，或使用一次性的 Windows 用户配置；
+> 不要在有真实工作区的机器上直接跑卸载器。
 
 ### 卸载清理范围
 
@@ -141,6 +154,18 @@ sudo apt install ./dist/hardware-workbench_<version>_amd64.deb
 `Development;Electronics;`、`StartupWMClass=hardware-workbench`
 （`installer/linux/hardware-workbench.desktop`）。
 
+### 本地验证
+
+2026-12-05 在 WSL Ubuntu（Rust 1.100.1 stable）执行 `build-deb.sh`，产出
+`hardware-workbench_2.0.0_amd64.deb`（18.1 MB）。`apt install` 后二进制、desktop、
+icon 就位，`ldd` 无缺失；`hardware-workbench-app --check-update-once` 成功启动并在
+`~/.local/share/HardwareWorkbench/logs/workbench.log` 写入启动行（WSL 到
+`raw.githubusercontent.com` 的连接被重置，更新请求本身失败，与包无关）。
+
+完整 GUI 也在 Xvfb 下启动验证：清空失效的 `WAYLAND_DISPLAY`、强制 X11 与
+`LIBGL_ALWAYS_SOFTWARE=1` 后，应用在 `dbus-run-session` + Xvfb 中持续运行 8 秒，
+由 `timeout` 终止（退出码 124，非崩溃）；日志记录 eframe 选择 glow 渲染器。
+
 ### 串口权限
 
 打开 `/dev/ttyUSB0`、`/dev/ttyACM0` 等设备提示 `Permission denied` 时，应用按 Ubuntu 标准做法
@@ -178,7 +203,7 @@ sudo usermod -aG dialout $USER
 | 用户数据根 | 安装目录（Windows 取 exe 所在目录） | `~/.local/share/HardwareWorkbench/` | `crates/app/src/bootstrap.rs:38` |
 | 插件 | 用户数据根 `plugins\` | 用户数据根 `plugins/` | `bootstrap.rs:54` |
 | 主题 | 用户数据根 `themes\` | 用户数据根 `themes/` | `bootstrap.rs:58` |
-| 日志 | 用户数据根 `logs\` | 用户数据根 `logs/` | `bootstrap.rs:64` |
+| 运行日志 | 用户数据根 `logs\workbench.log` | 用户数据根 `logs/workbench.log` | `crates/app/src/logging.rs` |
 | 更新下载与清单 | `%APPDATA%\HardwareWorkbench\update\` | `~/.config/HardwareWorkbench/update/` | `crates/updater/src/lib.rs:415` |
 | 更新 helper 日志 | `%APPDATA%\HardwareWorkbench\updater\` | `~/.config/HardwareWorkbench/updater/` | `crates/updater/src/lib.rs:437` |
 | eframe 窗口/记忆 | `%APPDATA%\hardware-workbench\` | `~/.local/share/hardware-workbench/` | `crates/app/src/main.rs:119` |

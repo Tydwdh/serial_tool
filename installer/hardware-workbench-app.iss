@@ -42,7 +42,9 @@ Name: "{app}\plugins"
 Name: "{app}\logs"
 
 [Files]
-Source: "..\dist\hardware-workbench-app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; `logs\*` 必须排除：本地跑过便携版后再用 -SkipPackage 构建安装器时，
+; dist 里可能已有 workbench.log。运行日志属于用户数据，安装器只创建空目录。
+Source: "..\dist\hardware-workbench-app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "logs\*"
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\assets\app-icon.ico"

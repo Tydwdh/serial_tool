@@ -42,10 +42,10 @@ Tracker: local-markdown
 - [确定大爆炸切换、回滚与发布策略](issues/06-choose-cutover-strategy.md)：3.0.0、`quality-10` 长分支、最终一次合并；保留 v2.0.0 回滚；Go/No-Go 绑定 30 条门禁。
 - [规划文档、ADR 与 AOCI 重建](issues/09-plan-docs-adr-aoci.md)：代码稳定后统一修正文档漂移；7+5 条缺口逐条归属。
 - [定义大爆炸执行切片与 go/no-go](issues/10-define-execution-slices.md)：B1 application/app → panels → transport → lua_host → extension/updater → gaps/docs → 全量 cutover。
+- 2026-12-05：Linux app clippy 缺口关闭（更新链路 cfg 门控 + CI 去 `--exclude`）；logger sink 落地。
 
 ## Not yet specified
 
-- Linux app clippy 的 `-D warnings` 缺口（O2）：需要补 updater cfg 或让 Linux 启用更新器。
 - Inno Setup 安装器与 Ubuntu `.deb` 构建（O8）；release 二进制已构建。
 - 外部依赖漏洞扫描（O9）；`cargo audit` 未运行。
 - `vendor/egui_tiles` 的 P0/P3/P4/P6 回归测试具体形态；P2/P5 已有测试。

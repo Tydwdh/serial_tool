@@ -44,6 +44,45 @@ jobs:
           rustc scripts/quality_metrics.rs -o target/quality_metrics.exe
           ./target/quality_metrics.exe --check
 
+      - name: Test update.json generator
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP "update-json-fixture"
+          New-Item -ItemType Directory -Path $fixture -Force | Out-Null
+          $zip = Join-Path $fixture "hardware-workbench-app.zip"
+          $stream = [System.IO.File]::Create($zip)
+          $stream.SetLength(1048576) # 恰好达到 1 MiB 下限
+          $stream.Dispose()
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $sums = Join-Path $fixture "SHA256SUMS.txt"
+          "$sha  hardware-workbench-app.zip" | Set-Content -LiteralPath $sums -Encoding ascii
+          $out = Join-Path $fixture "update.json"
+          ./scripts/generate-update-json.ps1 `
+            -Version "2.0.0" `
+            -ZipPath $zip `
+            -SumsPath $sums `
+            -UploadedSha $sha `
+            -OutputPath $out `
+            -Date "2026-01-01"
+          $manifest = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+          if ($manifest.sha256 -ne $sha) { throw "manifest sha256 mismatch" }
+          if ($manifest.version -ne "2.0.0") { throw "manifest version mismatch" }
+          if ($manifest.date -ne "2026-01-01") { throw "manifest date mismatch" }
+          if (@($manifest.changelog).Count -eq 0) { throw "manifest changelog empty" }
+          $failed = $false
+          try {
+            ./scripts/generate-update-json.ps1 `
+              -Version "2.0.0" `
+              -ZipPath $zip `
+              -SumsPath $sums `
+              -UploadedSha ("0" * 64) `
+              -OutputPath (Join-Path $fixture "bad-update.json") `
+              -Date "2026-01-01"
+          } catch {
+            $failed = $true
+          }
+          if (-not $failed) { throw "generator accepted a mismatched uploaded SHA" }
+
       - name: Test
         run: cargo test --workspace --all-targets
 
@@ -134,15 +173,10 @@ jobs:
         run: cargo check --workspace
 
       - name: Linux clippy
-        # 整包 `-D warnings` 现在会把作业变红：`crates/app` 的自动更新链路在 Linux 下
-        # 被 cfg 关掉，留下 9 处 dead_code / clippy 诊断（逐条清单与复现方法见
-        # docs/known-gaps.md 的「Linux clippy 的 -D warnings 缺口」）。
-        # 因此先把 `-D warnings` 加在**除 app 之外**的全部 crate 上：Linux 专属
-        # （`cfg(not(windows))` / `cfg(target_os = "linux")`）的 clippy 回归就此无处藏身。
-        # 补齐 app 的 Linux cfg 覆盖后删掉 `--exclude`，本步即与 Windows 作业完全对齐。
-        run: |
-          cargo clippy --workspace --all-targets --exclude hardware-workbench-app -- -D warnings
-          cargo clippy --workspace --all-targets
+        # 自动更新链路只在非 Linux 构建里编译（`crates/app/src/runtime/mod.rs`），
+        # 因此 `hardware-workbench-app` 在 Linux 下不再有 dead_code 豁免，与 Windows
+        # 作业使用同一条 `-D warnings` 门禁。
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Linux tests
         run: cargo test --workspace --all-targets
@@ -195,10 +229,27 @@ jobs:
             dist/hardware-workbench_*.deb
             dist/SHA256SUMS-linux.txt
 
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: RustSec audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # E1（docs/quality-scorecard.md）：Linux 辅助功能链的 quick-xml 0.39.4，
+          # 上游 zbus_xml 5.x 不允许 >=0.41。egui/accesskit 升级后删除这两条 ignore。
+          ignore: RUSTSEC-2026-0194,RUSTSEC-2026-0195
+
   release:
     name: GitHub Release
     runs-on: windows-latest
-    needs: [test, linux-deb]
+    needs: [test, linux-deb, audit]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -263,83 +314,13 @@ jobs:
           $branch = "${{ github.event.repository.default_branch }}"
           $tag = "${{ github.ref_name }}"
           $version = $tag -replace '^[vV]', ''
-          $chinaTime = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date), "China Standard Time")
-          $date = $chinaTime.ToString("yyyy-MM-dd")
-          $downloadUrl = "https://github.com/Tydwdh/serial_tool/releases/download/$tag/hardware-workbench-app.zip"
-          $zipPath = "release-assets/hardware-workbench-app.zip"
-          if (-not (Test-Path -LiteralPath $zipPath)) {
-            throw "release 产物缺失：$zipPath"
-          }
-          # 下限把关：`Get-FileHash -Algorithm SHA256` 对 0 字节或被截断的产物同样给出
-          # **格式完全合法**的 64 位十六进制摘要，所以旧代码那句 `$sha256.Length -ne 64`
-          # 是一条永远不会触发的恒真检查（这就是本步原来唯一的"校验"）。字节数不骗人：
-          # 一个被截断的 zip 必须先在这里红，而不是变成所有客户端的 pinned 值。
-          $minZipBytes = 1048576
-          $zipBytes = (Get-Item -LiteralPath $zipPath).Length
-          if ($zipBytes -lt $minZipBytes) {
-            throw "release 产物过小（$zipBytes < $minZipBytes 字节），拒绝用它的摘要作为 pinned 值：$zipPath"
-          }
-          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
-          # 形状检查**不是**防线（同上，`Get-FileHash` 恒过），留着只防"将来把来源
-          # 换成别的算法或别的文件时把畸形值静默写进 manifest"。真正兜底的是下面两次比对。
-          if ($sha256 -notmatch '^[0-9a-f]{64}$') { throw "SHA256 形状异常：$sha256" }
-          # 比对 1/2：同一份 artifact 自带的 SHA256SUMS.txt（test 作业在打包之后、
-          # 上传之前用同一个 dist/ 生成）。产物被截断、被换成别的文件、或清单与产物
-          # 不匹配，都会在这里变红；"恰好 1 行"这个计数断言同时挡住重复行与缺行。
-          $sumsPath = "release-assets/SHA256SUMS.txt"
-          if (-not (Test-Path -LiteralPath $sumsPath)) {
-            throw "artifact 内缺少 $sumsPath，无法交叉校验 pinned 摘要"
-          }
-          $declared = @(Get-Content -LiteralPath $sumsPath | ForEach-Object {
-            if ($_ -match '^\s*([0-9a-f]{64})\s+hardware-workbench-app\.zip\s*$') { $Matches[1] }
-          })
-          if ($declared.Count -ne 1) {
-            throw "SHA256SUMS.txt 里 hardware-workbench-app.zip 应有且仅有 1 行，实际 $($declared.Count) 行"
-          }
-          # `-ne` 在 PowerShell 里默认大小写无关，与客户端 `verify_stream_sha256` 的
-          # `eq_ignore_ascii_case` 一致：两侧都只认值、不认写法。
-          if ($declared[0] -ne $sha256) {
-            throw "pinned 摘要与 artifact 自带 SHA256SUMS.txt 不一致：待写 $sha256，声明 $($declared[0])"
-          }
-          # 比对 2/2：本步哈希的文件来自第二次 download-artifact，而**上传给用户**的那份
-          # 来自第一次，中间还夹了一次 checkout。分叉的后果是"pin 描述的不是用户装的东西"，
-          # 所以拿 Create Release 之前记下的摘要再对一次。
-          $uploadedSha = '${{ steps.uploaded_zip.outputs.sha256 }}'
-          if (-not $uploadedSha) {
-            throw "未取得已上传产物的摘要（uploaded_zip 步骤的输出为空），拒绝生成 update.json"
-          }
-          if ($uploadedSha -ne $sha256) {
-            throw "pinned 摘要与已上传到 Release 的 zip 不一致：上传 $uploadedSha，待写 $sha256"
-          }
-          Write-Host "update.json pinned sha256: $sha256"
-          $changelog = [System.Collections.Generic.List[string]]::new()
-          $inVersion = $false
-          $heading = '^## \[' + [regex]::Escape($version) + '\](?: - .*)?$'
-          foreach ($line in Get-Content -LiteralPath 'CHANGELOG.md') {
-            if ($line -match $heading) {
-              $inVersion = $true
-              continue
-            }
-            if ($inVersion -and $line -match '^## ') {
-              break
-            }
-            if ($inVersion -and $line -match '^- (.+)$') {
-              $changelog.Add($Matches[1])
-            }
-          }
-          if ($changelog.Count -eq 0) {
-            throw "No changelog entries found for $version"
-          }
-          $json = @{
-            version = $version
-            date = $date
-            download_url = $downloadUrl
-            sha256 = $sha256
-            changelog = @($changelog)
-          } | ConvertTo-Json
-          $json | Out-File -FilePath "update.json" -Encoding utf8NoBOM
-          Write-Host "Generated update.json:"
-          Get-Content update.json
+          ./scripts/generate-update-json.ps1 `
+            -Version $version `
+            -DownloadUrl "https://github.com/Tydwdh/serial_tool/releases/download/$tag/hardware-workbench-app.zip" `
+            -ZipPath "release-assets/hardware-workbench-app.zip" `
+            -SumsPath "release-assets/SHA256SUMS.txt" `
+            -UploadedSha '${{ steps.uploaded_zip.outputs.sha256 }}' `
+            -OutputPath "update.json"
           git add update.json
           $changedFiles = git diff --cached --name-only
           if (-not $changedFiles) {

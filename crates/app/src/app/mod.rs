@@ -1,7 +1,9 @@
 //! eframe 组合根与 `WorkbenchApp` 生命周期：启动顺序、主题、每帧 tick。
 
 use crate::config::{ConfigLoadResult, PersistedConfig, load_config, resolve_theme_path};
-use crate::state::{MAX_SEND_HISTORY, NotificationQueue, SendUiState, SerialUiState, UpdateState};
+#[cfg(not(target_os = "linux"))]
+use crate::state::UpdateState;
+use crate::state::{MAX_SEND_HISTORY, NotificationQueue, SendUiState, SerialUiState};
 use eframe::egui;
 use std::collections::VecDeque;
 use tool_application::{ApplicationConfig, Workbench};
@@ -71,6 +73,7 @@ impl WorkbenchApp {
             ui_events,
             periodic_send: Default::default(),
             panel_registry: crate::panel_registry::PanelRegistry::builtin(),
+            #[cfg(not(target_os = "linux"))]
             update_state: UpdateState::default(),
             contribution_states: std::collections::HashMap::new(),
             plugin_summaries_cache: std::cell::OnceCell::new(),

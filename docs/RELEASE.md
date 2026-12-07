@@ -12,7 +12,7 @@
 
 ## 版本号与提交约定
 
-版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `2.0.0`）。
+版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `3.0.0`）。
 发布时四者必须一致：
 
 | 载体 | 约定 |
@@ -42,67 +42,77 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 cargo test -p tool-panels -p tool-databus -- --ignored
+cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 ```
+
+`cargo audit` 的两条 ignore 是 E1（Linux 辅助功能链的 quick-xml），原因与关闭条件见
+[known-gaps.md](known-gaps.md)「依赖审计」与 [quality-scorecard.md](quality-scorecard.md)。
 
 5. 提交准备变更并打标签，推送 `main` 与标签：
 
 ```bash
 git add -A
-git commit -m "release: v2.0.0"
-git tag -a v2.0.0 -m "v2.0.0"
+git commit -m "release: v3.0.0"
+git tag -a v3.0.0 -m "v3.0.0"
 git push origin main
-git push origin v2.0.0
+git push origin v3.0.0
 ```
 
 ## CI 自动流程
 
 工作流定义在 `.github/workflows/ci.yml`，触发条件为 `workflow_dispatch`、推送到 `main`、
-推送 `v*` 标签或针对 `main` 的 PR（`.github/workflows/ci.yml:3`）。共 3 个作业：
+推送 `v*` 标签或针对 `main` 的 PR（`.github/workflows/ci.yml:3`）。共 4 个作业：
 
 | 作业 | Runner | 作用 |
 |------|--------|------|
-| `test`（Test & Lint） | `windows-latest` | 格式、clippy、测试、压力门禁；标签上再打包并构建安装器 |
+| `test`（Test & Lint） | `windows-latest` | 格式、clippy、质量指标、测试、压力门禁；标签上再打包并构建安装器 |
 | `linux-deb`（Ubuntu .deb） | `ubuntu-22.04` | Linux 检查/测试，构建 `.deb` 并安装冒烟 |
-| `release`（GitHub Release） | `windows-latest` | 仅在标签上运行，依赖前两个作业 |
+| `audit`（Dependency audit） | `ubuntu-latest` | `rustsec/audit-check`；只忽略 E1 两条 advisory |
+| `release`（GitHub Release） | `windows-latest` | 仅在标签上运行，依赖前三个作业 |
 
 ### `test`
 
-始终执行：`cargo fmt --all --check`（`:35`）、`cargo clippy --workspace --all-targets -- -D warnings`
-（`:38`）、`cargo test --workspace --all-targets`（`:41`）、压力门禁
-`cargo test -p tool-panels -p tool-databus -- --ignored`（`:49`）。
+始终执行：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+质量指标 `./target/quality_metrics --check`、`cargo test --workspace --all-targets`、压力门禁
+`cargo test -p tool-panels -p tool-databus -- --ignored`，以及
+`scripts/generate-update-json.ps1` 的 1 MiB 合成产物正/负用例。
 
 推送 `v*` 标签时追加：
 
-1. **校验发布元数据**：tag 版本 == `hardware-workbench-app` 包版本，且 `docs/releases/<tag>.md` 存在
-   （`:52`）。
-2. **便携包**：运行 `.\package.bat`（`:67`）。
-3. **安装器**：`choco install innosetup`，再 `.\installer\build-installer.ps1 -SkipPackage`（`:71`、`:75`）。
+1. **校验发布元数据**：tag 版本 == `hardware-workbench-app` 包版本，且 `docs/releases/<tag>.md` 存在。
+2. **便携包**：运行 `.\package.bat`。
+3. **安装器**：`choco install innosetup`，再 `.\installer\build-installer.ps1 -SkipPackage`。
 4. **校验和**：为 `dist/hardware-workbench-app.zip` 与 `dist/HardwareWorkbenchSetup.exe` 生成
-   `dist/SHA256SUMS.txt`（`:79`）。
-5. 上传 `hardware-workbench-windows` artifact（zip、安装器、`SHA256SUMS.txt`）（`:93`）。
+   `dist/SHA256SUMS.txt`。
+5. 上传 `hardware-workbench-windows` artifact（zip、安装器、`SHA256SUMS.txt`）。
 
 ### `linux-deb`
 
 安装 `libgl1-mesa-dev`、`libssl-dev`、`libudev-dev`、`libwayland-dev`、`libx11-dev`、
-`libxkbcommon-dev`、`pkg-config`（`:115`），然后 `cargo check --workspace`（`:127`）、Linux clippy
-（`:130`，对除 `hardware-workbench-app` 外的成员加 `-D warnings`，缺口说明见
-[known-gaps.md](known-gaps.md)）、`cargo test --workspace --all-targets`（`:141`）。
+`libxkbcommon-dev`、`pkg-config`，然后 `cargo check --workspace`、全 workspace
+`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --all-targets`。
 
-随后构建 `.deb`（`bash ./installer/linux/build-deb.sh`，`:144`），校验包元数据（`:147`），并在
-`/usr/lib/hardware-workbench/`、桌面项、图标与字体上做安装冒烟（`:153`）。标签上再生成
-`dist/SHA256SUMS-linux.txt`（`:172`）并上传 `hardware-workbench-linux` artifact（`:178`）。
+随后构建 `.deb`（`bash ./installer/linux/build-deb.sh`），校验包元数据，并在
+`/usr/lib/hardware-workbench/`、桌面项、图标与字体上做安装冒烟；标签上再生成
+`dist/SHA256SUMS-linux.txt` 并上传 `hardware-workbench-linux` artifact。
+
+### `audit`
+
+`rustsec/audit-check@v2` 对 `Cargo.lock` 做依赖漏洞审计，只忽略 E1 的两条
+`RUSTSEC-2026-0194` / `RUSTSEC-2026-0195`；其余漏洞会让作业变红，`release` 依赖本作业。
 
 ### `release`
 
-仅在 `v*` 标签上运行（`:221`）。步骤：
+仅在 `v*` 标签上运行。步骤：
 
 1. 下载两个 artifact。
-2. **记录将要上传的 zip 摘要**——必须在创建 Release 之前，哈希的对象就是即将上传的那一份
-   （`:237`）。
+2. **记录将要上传的 zip 摘要**——必须在创建 Release 之前，哈希的对象就是即将上传的那一份。
 3. 创建 Release：正文取 `docs/releases/<tag>.md`，附件为 zip、安装器、`.deb`、`SHA256SUMS.txt`、
-   `SHA256SUMS-linux.txt`，并 `generate_release_notes: true`（`:251`）。
-4. 切回默认分支，重新下载 zip 只为计算摘要（`:264`、`:272`）。
-5. 生成 `update.json` 并提交回默认分支（`:278`）。
+   `SHA256SUMS-linux.txt`，并 `generate_release_notes: true`。
+4. 切回默认分支，重新下载 zip 只为计算摘要。
+5. 生成 `update.json` 并提交回默认分支：调用
+   `scripts/generate-update-json.ps1`（zip 字节下限、SHA256SUMS 交叉校验、已上传
+   摘要比对、CHANGELOG 抽取都在脚本内），验证通过后提交 `update.json`。
 
 ## update.json
 
@@ -121,15 +131,19 @@ git push origin v2.0.0
 不会静默接受（`crates/updater/src/update_info.rs:30`、`:57`）。下载流哈希与外置固定值一致前不
 落最终名，apply 前再与磁盘文件比对一次。当前**没有代码签名**，信任根是 GitHub 仓库写权限 + TLS。
 
-发布作业对写入的摘要做双重校核（`.github/workflows/ci.yml:296` 起）：
+发布作业调用 `scripts/generate-update-json.ps1` 写入摘要，并做双重校核：
 
 1. **与 artifact 自带清单比对**：同一份 artifact 里的 `SHA256SUMS.txt` 必须对
    `hardware-workbench-app.zip` 恰好声明 1 行，且与该摘要一致。
 2. **与已上传 Release 的 zip 比对**：拿创建 Release 之前记录的摘要再对一次，避免「pin 描述的
    不是用户拿到的字节」。
 
-此外有下限把关：待发布 zip 小于 1 MiB 时拒绝使用其摘要（`:290`），因为截断的 zip 同样能算出
+此外有下限把关：待发布 zip 小于 1 MiB 时拒绝使用其摘要，因为截断的 zip 同样能算出
 格式合法的 SHA256。
+
+2026-12-05 已用真实 portable zip 本地验证该脚本：正常路径生成 9 条 changelog；错误上传
+摘要、过小 zip、清单不一致、缺 changelog 四条失败路径均按预期报错。CI 的 `test` 作业
+另外用 1 MiB 合成产物跑一遍正常路径与“错误上传摘要必须失败”的用例。
 
 该更新流程用于 **Windows 便携版**；Ubuntu `.deb` 用户下载新版本 `.deb` 后用系统包管理器升级。
 

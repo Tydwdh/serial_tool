@@ -1,4 +1,7 @@
 //! 应用 UI 状态：通知队列、发送/串口状态、更新状态与 24h 检查缓存。
+//!
+//! 更新状态只存在于非 Linux 构建；Linux 不编译自动更新链路（见
+//! `runtime/mod.rs` 与 `docs/known-gaps.md`）。
 
 use tool_application::query::PortView;
 
@@ -116,6 +119,7 @@ mod tests {
     }
 
     /// 与 `tool_updater::is_cache_valid` 同一时间基准（Unix 毫秒）。
+    #[cfg(not(target_os = "linux"))]
     fn now_ms() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -132,6 +136,7 @@ mod tests {
     //      → `download_pin_gate_requires_pinned_sha256` 变红。
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn cached_check_hit_requires_pinned_sha256() {
         let pin = "a".repeat(64);
         let cache = |sha256: &str| tool_updater::CheckCache {
@@ -194,6 +199,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn download_pin_gate_requires_pinned_sha256() {
         let pin = "0123456789abcdef".repeat(4);
         let state = |expected_sha256: Option<String>| UpdateState {
@@ -353,9 +359,10 @@ impl Default for SerialUiState {
     }
 }
 
-// ── 自动更新状态 ──
+// ── 自动更新状态（仅非 Linux 构建） ──
 
 /// 自动更新状态。
+#[cfg(not(target_os = "linux"))]
 pub(crate) struct UpdateState {
     /// 远端最新版本号（如 "0.3.0"）
     pub(crate) latest_version: Option<String>,
@@ -393,6 +400,7 @@ pub(crate) struct UpdateState {
 }
 
 /// 后台检查线程的返回结果。
+#[cfg(not(target_os = "linux"))]
 pub(crate) struct CheckResult {
     pub(crate) version: String,
     pub(crate) download_url: String,
@@ -403,6 +411,7 @@ pub(crate) struct CheckResult {
     pub(crate) cached: bool,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl UpdateState {
     /// gate 2/2（下载与写 manifest 侧）：本次更新唯一可用的校验期望值。
     ///
@@ -429,6 +438,7 @@ impl UpdateState {
 ///
 /// `force`（用户手动检查更新）无视缓存，且连缓存文件都不去读 —— 故缓存用
 /// 惰性读取传入，而不是先读好再传进来。
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn cached_check_result(
     read_cache: impl FnOnce() -> Option<tool_updater::CheckCache>,
     force: bool,
@@ -449,6 +459,7 @@ pub(crate) fn cached_check_result(
     })
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Default for UpdateState {
     fn default() -> Self {
         Self {

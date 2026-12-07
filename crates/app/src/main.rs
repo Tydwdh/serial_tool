@@ -5,6 +5,7 @@ mod app;
 mod bootstrap;
 mod commands;
 mod config;
+mod logging;
 mod panel_registry;
 mod perf;
 mod reconnect;
@@ -30,6 +31,8 @@ fn app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result<()> {
+    logging::install();
+
     #[cfg(windows)]
     if handle_update_helper_args() {
         return Ok(());

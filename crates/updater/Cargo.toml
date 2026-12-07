@@ -15,7 +15,7 @@ log.workspace = true
 
 reqwest = { version = "0.12", features = ["json", "native-tls", "rustls-tls-webpki-roots", "system-proxy"], default-features = false }
 tokio = { version = "1", features = ["rt", "time"] }
-zip = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 url = "2"
 

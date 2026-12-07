@@ -10,6 +10,10 @@ pub(crate) mod periodic_send;
 mod plugin;
 mod port_refresh;
 mod timing;
+// 自动更新链路只在非 Linux 构建里存在：发布清单的下载物是 Windows 便携 zip，
+// Linux 走 `.deb` 包管理器更新。整条链路按 cfg 编译掉，避免 Linux clippy 的
+// dead_code 诊断吞掉真正的回归（见 `docs/known-gaps.md`）。
+#[cfg(not(target_os = "linux"))]
 mod update;
 
 use crate::app::WorkbenchApp;
@@ -36,6 +40,7 @@ impl WorkbenchApp {
         self.tick_reconnects();
         self.tick_periodic_send(ctx);
         self.tick_auto_save(ctx);
+        #[cfg(not(target_os = "linux"))]
         self.tick_update();
         self.tick_marketplace();
         self.tick_native_export(ctx);

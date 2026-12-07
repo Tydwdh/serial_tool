@@ -4,7 +4,9 @@
 
 ## 发送路径的残留差异
 
-`tool_application::send_plan` 收敛了**判定**与编码（`crates/application/src/send_plan.rs`），但没有收敛判定的**输入**与披露方式。以下三项是实测后刻意保留的。
+`tool_application::send_plan` 收敛了**判定**与编码（`crates/application/src/send_plan.rs`），
+但没有收敛判定的**输入**与披露方式。错误文案是当前唯一保留项；其余两项已关闭，
+保留历史记录。
 
 ### 错误文案
 
@@ -23,33 +25,34 @@
 反复剥 `0x` 规则；`"0x0xAB"` 在门禁与 `dispatch` 两侧都接受并解出 `AB`。
 `gate_and_decoder_agree_on_repeated_0x_prefix` 钉住一致性，防止任何一侧退回单层剥。
 
-### `is_network` 的计算规则
+### 已关闭：`is_network` 的计算规则（决定保持 bool）
 
-- 状态：保留（候选重构）。Owner：`tool-application` + `tool-platform`。关闭条件：`plan_send` 收类型化 `SendTarget`，端口不存在不再折叠成串口。
-- 唯一路由输入 `is_network: bool`（`plan_send(command, is_network)`）由 native 组合根计算：
-  比对 `app_config.network_ports` 字符串（同时认 `display_name()` 与 `port_id()` 两种形态）。
-- 两种形态**都被持久化**（`workspace.json`），统一命名会打断已存工作区，故不统一。
-- **候选（下一轮）**：`plan_send` 改收类型化目标 `SendTarget::{Serial, Network}`（来源
-  `tool_platform::PortDescriptor::kind`），让"端口根本不存在"不再被折叠成"串口"。
+2026-12-05 决定保留 `is_network: bool`，不引入 `SendTarget`：
+
+- `crates/application/tests/headless.rs` 的
+  `sending_to_a_port_that_was_never_opened_reads_in_chinese_on_both_entry_points`
+  把「未注册成网络端口的名字走串口后端、以中文 `PortNotOpen` 异步失败」钉成契约；
+  改成 dispatch 阶段报错属于产品语义变更。
+- “端口是否存在”只有 transport 的打开状态知道；`PortDescriptor` 列表可能滞后，
+  不能作为 send 阶段的前置判定而不改变既有行为。
+- `network_config_matches` 已把 `display_name()` / `port_id()` 两种形态收敛到一处，
+  路由输入保持 bool 是最小表示。
 
 ## 平台与构建
 
-### Linux clippy 的 `-D warnings` 缺口
+### 已关闭：Linux clippy 的 `-D warnings` 缺口
 
-- 状态：保留（CI 缺口）。Owner：`hardware-workbench-app` + CI。关闭条件：给更新链路补 cfg 或让 Linux 真正启用更新器后，删掉 CI 的 `--exclude`。
-- Linux 作业对 `hardware-workbench-app` **不加** `-D warnings`（`.github/workflows/ci.yml` 的 `linux-deb`）：
-  自动更新链路被 `cfg(not(target_os = "linux"))` 关掉后，`crates/app` 留 9 处死代码/死读诊断：
-  - `runtime/update.rs`：`start_update_check` / `start_update_download` / `force_check_update` never used；
-  - `state.rs`：`UpdateState` 多字段、`CheckResult` 的 `version`/`download_url`/`sha256`/`cached`/`changelog`、
-    `pinned_update_sha256`、`cached_check_result` never used / never read；
-  - `ui/status_bar.rs`：`clippy::needless_return`（Linux 早返回块）、`draw_update_icon` never used；
-  - `workbench_app.rs`：`update_state` never read。
-- 复现配方（Windows 宿主即可，无需交叉编译）：把源码里 `#[cfg(windows)]` / `#[cfg(target_os = "windows")]`
-  换成 `#[cfg(target_os = "none")]`（本机为假），`#[cfg(not(windows))]` / `#[cfg(target_os = "linux")]`
-  换成 `#[cfg(not(target_os = "none"))]`（本机为真），然后跑
-  `cargo clippy --workspace --all-targets -- -D warnings`——报错只会落在 `hardware-workbench-app`。
-  复刻完用 `git checkout -- crates/` 还原。
-- 收口条件：给更新链路补 cfg 或让 Linux 真正启用更新器后，删掉 CI 里的 `--exclude`，本条目随之关闭。
+2026-12-05 关闭：自动更新链路改为 `#[cfg(not(target_os = "linux"))]` 整体编译门控
+（`runtime/update.rs` 模块、`UpdateState`/`CheckResult`/`cached_check_result`、
+状态栏更新图标与 `WorkbenchApp::update_state` 字段），Linux 不再产生更新相关的
+dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
+`--exclude hardware-workbench-app`，与 Windows 作业同样执行
+`cargo clippy --workspace --all-targets -- -D warnings`。
+
+验证：按「把 `target_os = "linux"` 反转为假」的配方在本机复跑全 workspace clippy
+（含 `--all-targets`），退出码 0；另在 WSL Ubuntu 实际执行
+`cargo clippy --workspace --all-targets -- -D warnings` 与
+`cargo test --workspace --all-targets`，均通过（33 个测试目标，0 失败）。
 
 ### Linux 死代码与豁免
 
@@ -58,15 +61,55 @@
 - 「豁免是不是空转」：把 `crates/` 下的豁免一次摘光，跑 native clippy（去掉 `-D warnings`
   收集全量），仍报的就是需要的。
 
-### 串口权限错误的逐平台修法（`Serial` 臂）
+### 已关闭：串口权限错误的逐平台修法（`Serial` 臂）
 
-- 状态：保留（依赖限制）。Owner：`tool-transport`。关闭条件：serialport 暴露权限 kind，或把 POSIX/Windows 两套错误形状写进用例后分叉。
-- `tool_transport::translate_error` 的 `Io` 臂已按 kind 判定（权限格并进 `match e.kind()`，OS 原话留在冒号后）。
-- 仍未闭合的是 `Serial` 臂：serialport 的 Windows 后端把 `ERROR_ACCESS_DENIED` 折进
-  `ErrorKind::NoDevice`（与 FILE/PATH_NOT_FOUND 共用），权限信息在依赖内部就已销毁——
-  Windows 半边按 kind 分不出「端口被占用」与「设备不存在」。
-- 逐平台修法需要先把 `serialport::Error` 的 POSIX / Windows 两套形状写进用例，再做分叉。
-  位置：`crates/transport/src/lib.rs::is_permission_denied` 附近。
+2026-12-05 关闭：`translate_error` 的 `Serial(sp::Error)` 臂改为先读
+`sp::ErrorKind`：`Io(PermissionDenied)` 走权限建议、`Io(NotFound)` 走设备不存在、
+`NoDevice` 同时披露「不存在或已被占用」（Windows 后端把 `ERROR_ACCESS_DENIED` 与
+设备不存在都折进这一 kind）。英文文案谓词只保留给其余 kind 兜底。
+
+两条路径核实：serialport 4.9 的 POSIX 后端把 `EACCES` 映射为
+`Io(PermissionDenied)`（`posix/error.rs`）；Windows 生产打开路径是
+`windows_native::NativeSerialPort::open`（`CreateFileW` → `io::Error`），权限由
+`Io(PermissionDenied)` 保留，不经过 serialport 的 `Serial` 臂。
+
+验证：`serial_arm_reads_permission_from_the_typed_kind`、
+`serial_arm_discloses_no_device_as_missing_or_busy`、
+`serial_arm_reads_missing_device_from_the_typed_kind` 在 Windows 与 WSL Ubuntu 均通过。
+
+## 依赖审计
+
+### 已登记例外 E1：Linux 辅助功能链的 `quick-xml 0.39.4`
+
+- 状态：保留（上游依赖限制）。Owner：`hardware-workbench-app` + 依赖升级。关闭条件：
+  egui/accesskit 上游切换到 `zbus_xml 6` / `quick-xml >= 0.41` 后重跑 `cargo audit`，
+  O9 与本例外一起关闭。
+- 2026-12-05 用 RustSec Advisory DB 本地快照审计：漏洞从 28 条降到 2 条；剩余两条
+  都是 `quick-xml 0.39.4` 的 `RUSTSEC-2026-0194` / `RUSTSEC-2026-0195`（high，
+  恶意 XML 导致的 DoS）。
+- 依赖链只在 Linux 构建编译：
+  `egui-winit 0.35 → accesskit_winit 0.32 → accesskit_unix 0.21 → atspi 0.29 →
+  zbus_xml 5.1.1 → quick-xml 0.39.4`。输入来自本机 AT-SPI D-Bus，不是网络数据；
+  Windows 包不包含该链。`zbus_xml` 5.x 的 semver 范围不允许 `quick-xml 0.41`，
+  升级需要 egui/accesskit 上游换代。
+- 已清零的其余漏洞来自 `rustls 0.23.46`、`rustls-webpki 0.103.16`、
+  `webpki-roots 1.0.10`、`url 2.5.9`、`webbrowser 1.2.2`、`quinn-proto 0.11.19`、
+  `quinn-udp 0.5.16`、`zip 9.9.0`（`default-features = false, features = ["deflate"]`）、
+  `event-listener 5.4.2`、`rustix 1.1.6`、`tokio 1.53.3` 等升级。
+- 剩余 5 条是 `unmaintained` 警告（chrono / ttf-parser / zbus_names / zvariant /
+  zvariant_derive），不是漏洞；`cargo audit` 退出码为 1 仅因上述 2 条 quick-xml。
+- CI 已加入 `rustsec/audit-check@v2`（`.github/workflows/ci.yml`），只忽略 E1 的
+  两条 advisory；其余新增漏洞会让作业变红。本地以同样两条 `--ignore` 验证退出码 0。
+- 复现：`curl -L https://codeload.github.com/RustSec/advisory-db/tar.gz/refs/heads/main`
+  解压后 `cargo audit --db <解压目录> --no-fetch --stale`。直接 `cargo audit` 在本
+  环境会因 git 握手超时失败，故用 HTTPS 快照 + `--no-fetch`。
+
+### `unsafe` 登记守卫
+
+`crates/app/tests/unsafe_allowlist.rs` 扫描 `crates/**/*.rs` 与 `vendor/**/*.rs`
+（忽略注释与字符串），把 `unsafe` 按文件计数并与 `EXPECTED` 对账；新增或消失都会
+变红。当前 7 个文件、39 处，全部是 Windows FFI / 更新 helper / 计时器 FFI，
+`vendor/` 无 `unsafe`。
 
 ## 测试
 
@@ -88,17 +131,26 @@
 改为硬失败；`extract_zip_rejects_traversal_entries` 与
 `extract_zip_filtered_rejects_traversal_entries` 钉住。
 
-## 已登记保留
+## 已关闭（2026-12-05）
 
-### `vendor/egui_tiles/Cargo.toml` 不在 lint 豁免扫描
+### 已关闭：无 `log` logger sink
 
-- 状态：保留（工具范围）。Owner：`vendor/egui_tiles` + `lint_exemptions` 测试。关闭条件：扫描器覆盖 vendor 清单，或显式登记“不适用”并说明理由。
+2026-12-05 关闭：`crates/app/src/logging.rs` 在 `main` 启动时安装按大小轮转的文件
+logger（默认 `info`，环境变量 `HARDWARE_WORKBENCH_LOG` 可调），写入
+`<用户数据目录>/logs/workbench.log`，单文件上限 4 MiB、保留一份 `.1` 备份；
+`perf.rs` 每 5 秒的诊断行现在可以落盘。单元测试：
+`cargo test -p hardware-workbench-app logging::`。
 
-### `LuaHostError::AlreadyRunning` 零生产者
+### 已关闭：`vendor/egui_tiles/Cargo.toml` 不在 lint 豁免扫描
 
-- 状态：保留（错误面兼容）。Owner：`tool-lua-host` + `tool-extension`。关闭条件：删除变体并同步 `ExtensionError::Lua` 映射，或补上真实的“已在运行”路径与测试。
+2026-12-05 关闭：`crates/app/tests/lint_exemptions.rs::no_lint_allowance_in_manifests`
+的 manifest 扫描加入 `vendor/`，fork 的 `[lints]` 现在与自有 crate 一样受
+「豁免只准减、不准悄悄加」守卫；`no_lint_allowance_in_manifests` 通过。
 
-### 无 `log` logger sink
+### 已关闭：`LuaHostError::AlreadyRunning` 零生产者
 
-- 状态：保留（可观测性）。Owner：`hardware-workbench-app`。关闭条件：启动时安装最小 logger，或把性能诊断改为可注入 sink；`docs/performance.md` 已注明当前行为。
+2026-12-05 关闭：删除 `LuaHostError::AlreadyRunning` 与 `translate_error` 里对应的
+死文案分支；`error_wording.rs` 的变体表改用真实 mlua 失败覆盖 `Lua` 臂，
+动态细节按框架前缀断言（`exact: false`），不再维护永远到不了用户的句子。
+验证：`cargo test -p tool-extension --test error_wording`、`cargo test -p tool-lua-host`。
 

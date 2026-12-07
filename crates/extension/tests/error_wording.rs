@@ -2,7 +2,8 @@
 //!
 //! 状态栏上那句中文由 `translate_error` 决定（第 22 轮把 Enable/Disable 两条派发与
 //! `reload_plugins` / `discover_plugins` 两个后台任务从 `.to_string()` 改到它）。本文件钉两件事：
-//! 1. 八个变体各有其**逐字**的中文，没有哪个变体落进兜底文案；
+//! 1. 每个变体各有其**逐字**的中文（`Lua` 的第三方细节除外，按中文框架前缀断言），
+//!    没有哪个变体落进兜底文案；
 //! 2. 「中文框架 + 外来细节」这一取舍没走样：OS / serde / mlua 的原文要留在句子里（否则
 //!    没法排查），但英文 `Display` 的那层**框架**（`io error:` 一类）一个字都不许跟着进来，
 //!    否则就成了「插件文件访问失败：io error: …」这种双重框架。
@@ -27,15 +28,19 @@ const STOPPING: &str = "插件 demo.probe 正在停止，请稍候再启用";
 const UNSUPPORTED_RUNTIME: &str = "不支持的插件运行时 nodejs（请检查 plugin.json 的 runtime 字段）";
 const PERMISSION_DENIED: &str =
     "插件 demo.probe 声明了宿主不允许的权限 filesystem（请检查 plugin.json 的 permissions 字段）";
-const ALREADY_RUNNING: &str = "插件脚本已在运行（请等待上一次启用结束）";
 
 /// 一格 = 一个变体：`name` 与 `variant_name` 对账，`expected` 是逐字中文，
 /// `english_frame` 是该变体英文 `Display` 里的框架部分（payload 为空的变体就是整句），
 /// 期望中文里不得出现它。
+///
+/// `exact == false` 用于细节来自第三方运行时的变体（Lua）：mlua 的原文无法逐字钉住，
+/// 此时 `expected` 是中文框架前缀，细节由 `lua_script_failure_is_framed_once_not_twice`
+/// 单独验证非空。
 struct Case {
     name: &'static str,
     error: ExtensionError,
     expected: &'static str,
+    exact: bool,
     english_frame: &'static str,
 }
 
@@ -53,36 +58,42 @@ fn all_variants() -> Vec<Case> {
             name: "Io",
             error: ExtensionError::Io(io_failure()),
             expected: "插件文件访问失败：No such file or directory (os error 2)",
+            exact: true,
             english_frame: "io error:",
         },
         Case {
             name: "Manifest",
             error: ExtensionError::Manifest(manifest_failure()),
             expected: "manifest 解析失败：EOF while parsing an object at line 1 column 1",
+            exact: true,
             english_frame: "manifest parse error:",
         },
         Case {
             name: "NotFound",
             error: ExtensionError::NotFound("demo.missing".to_owned()),
             expected: NOT_FOUND,
+            exact: true,
             english_frame: "plugin 'demo.missing' was not found",
         },
         Case {
             name: "AlreadyEnabled",
             error: ExtensionError::AlreadyEnabled("demo.probe".to_owned()),
             expected: ALREADY_ENABLED,
+            exact: true,
             english_frame: "plugin 'demo.probe' is already enabled",
         },
         Case {
             name: "Stopping",
             error: ExtensionError::Stopping("demo.probe".to_owned()),
             expected: STOPPING,
+            exact: true,
             english_frame: "plugin 'demo.probe' is still shutting down",
         },
         Case {
             name: "UnsupportedRuntime",
             error: ExtensionError::UnsupportedRuntime("nodejs".to_owned()),
             expected: UNSUPPORTED_RUNTIME,
+            exact: true,
             english_frame: "unsupported runtime 'nodejs'",
         },
         Case {
@@ -92,13 +103,15 @@ fn all_variants() -> Vec<Case> {
                 permission: "filesystem".to_owned(),
             },
             expected: PERMISSION_DENIED,
+            exact: true,
             english_frame: "permission 'filesystem' is not allowed for plugin 'demo.probe'",
         },
         Case {
             name: "Lua",
-            error: ExtensionError::Lua(LuaHostError::AlreadyRunning),
-            expected: ALREADY_RUNNING,
-            english_frame: "script is already running",
+            error: ExtensionError::Lua(real_mlua_failure()),
+            expected: LUA_FRAME,
+            exact: false,
+            english_frame: "lua error:",
         },
     ]
 }
@@ -184,14 +197,6 @@ fn undeclared_permission_gets_its_own_chinese_message() {
     );
 }
 
-#[test]
-fn already_running_script_gets_its_own_chinese_message() {
-    assert_eq!(
-        translate_error(&ExtensionError::Lua(LuaHostError::AlreadyRunning)),
-        ALREADY_RUNNING
-    );
-}
-
 /// `LuaHostError::Lua(mlua::Error)` 只能由真实 Lua VM 造出来：`mlua` 不是本 crate 的
 /// 依赖，测试里连那个类型都写不出来。所以这里跑一段语法不通的脚本，拿一个**真的**
 /// mlua 失败来钉这一臂 —— 细节是第三方的原文，钉不住，能钉的是框架。
@@ -273,7 +278,16 @@ fn every_variant_has_its_own_chinese_message_and_none_falls_through() {
 
     for case in &table {
         let message = translate_error(&case.error);
-        assert_eq!(message, case.expected, "{} 的中文文案被改动了", case.name);
+        if case.exact {
+            assert_eq!(message, case.expected, "{} 的中文文案被改动了", case.name);
+        } else {
+            assert!(
+                message.starts_with(case.expected),
+                "{} 的中文必须以 {:?} 开头，实际 {message:?}",
+                case.name,
+                case.expected
+            );
+        }
         assert!(
             has_cjk(&message),
             "{} 必须给出中文文案，实际 {message:?}（落进兜底/未翻译就是这个形状）",

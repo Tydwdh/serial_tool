@@ -2,7 +2,7 @@
 
 本项目的重要变更记录于此。版本号遵循语义化版本。
 
-## [Unreleased]
+## [3.0.0] - 2026-12-07
 
 ### 工程质量
 
@@ -15,6 +15,20 @@
 - 移除生产 `unwrap`/`expect`/`panic!`；`workspace.json` 覆盖保存产生 `.backup`；updater 的 zip 越界条目
   改为硬失败；场景 `ExpectNoTx` 改为事件 id 边界 + `scenario.stopped` 正向标记。
 - `vendor/egui_tiles` 保留 0.16.0 fork，删除死钩子 P1，补丁登记到 `vendor/egui_tiles/PATCHES.md`。
+- **运行日志落盘**：启动时安装 4 MiB 轮转文件 logger，写入用户数据目录 `logs/workbench.log`
+  （保留一份 `.1` 备份），级别由 `HARDWARE_WORKBENCH_LOG` 控制；此前 `perf` 诊断行会被直接丢弃。
+  目录不可写时回退到系统配置目录或临时目录。
+- **依赖审计**：升级 rustls / rustls-webpki / webpki-roots / url / webbrowser / quinn / zip 9 /
+  tokio / rustix 等，`cargo audit` 漏洞从 28 条降到 2 条（仅剩 Linux 辅助功能链的 quick-xml E1，
+  见 `docs/known-gaps.md`）；CI 新增 `rustsec/audit-check`。
+- **`unsafe` 登记守卫**：新增扫描测试，`crates/` 与 `vendor/` 中的 39 处 `unsafe` 全部登记，
+  新增或消失都会让测试变红。
+- Linux 的自动更新链路按 `cfg(not(target_os = "linux"))` 整体编译掉，Linux clippy 与 Windows
+  同样执行 `-D warnings`，不再 `--exclude hardware-workbench-app`。
+- `update.json` 生成逻辑外提为 `scripts/generate-update-json.ps1`，发布作业与 CI 正/负用例共用；
+  保留 1 MiB 下限与两次 SHA256 对账。
+- 删除零生产者的 `LuaHostError::AlreadyRunning` 变体及其死文案分支；`lint_exemptions` 的
+  manifest 扫描覆盖 `vendor/`。
 
 ### 破坏性变更
 
@@ -45,13 +59,15 @@
 - **导出与面板**：终端/日志导出冻结开始时的过滤条件并改用稳定 id，保留上限裁剪不会漏行；日志双击跳转支持视口外目标；图表清空会排空队列并清缓存；长 UI 停滞后丢包提示重新武装。
 - **周期发送与通知**：间隔必须是 1–86400000 的有限值，计时溢出会停止而不是 panic；Toast 按 id 排序，较新的 Info 不会挡掉旧 Error。
 - **配置兼容**：workspace 配置 schema 升到 v2；移除必填字段后，旧版会走「未来版本只读」而不是把新配置当损坏文件隔离。
+- **串口权限提示**：打开失败时按 `serialport::ErrorKind` 区分 POSIX 权限拒绝、设备不存在与 Windows「不存在或已被占用」，各给出可操作文案。
 
 ### 验证
 
-- `cargo fmt --all --check`、`cargo test --workspace --all-targets`、
-  `cargo test -p tool-panels -p tool-databus -- --ignored` 全部通过；Linux clippy 门禁
-  （`--exclude hardware-workbench-app -- -D warnings`）通过。Windows 专属串口路径另用
-  `x86_64-pc-windows-gnu` 交叉检查 `tool-transport`/`tool-platform` 编译通过。
+- `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`（Windows 与 Linux）、
+  `cargo test --workspace --all-targets`、`cargo test -p tool-panels -p tool-databus -- --ignored`
+  全部通过；`cargo audit` 仅剩 E1 两条 ignore；便携 zip、Inno 安装器与 Ubuntu `.deb`
+  均完成本地安装/启动冒烟。Windows 专属串口路径另用 `x86_64-pc-windows-gnu`
+  交叉检查 `tool-transport`/`tool-platform` 编译通过。
 
 ## [2.0.0] - 2026-10-30
 

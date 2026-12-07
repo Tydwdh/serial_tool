@@ -1,15 +1,20 @@
 //! 状态栏：串口/DTR/RTS、通知摘要与更新图标/下载进度。
+//!
+//! 更新图标只在非 Linux 构建里存在；Linux 不编译自动更新链路。
 
 use crate::app::WorkbenchApp;
 use crate::state::{Notification, StatusLevel};
 use eframe::egui;
+#[cfg(not(target_os = "linux"))]
 use egui_material_icons::icons::{
-    ICON_CHECK_CIRCLE, ICON_CLOUD_DOWNLOAD, ICON_ERROR, ICON_NOTIFICATIONS, ICON_REFRESH,
-    ICON_SYSTEM_UPDATE, ICON_WARNING,
+    ICON_CHECK_CIRCLE, ICON_CLOUD_DOWNLOAD, ICON_REFRESH, ICON_SYSTEM_UPDATE,
 };
+use egui_material_icons::icons::{ICON_ERROR, ICON_NOTIFICATIONS, ICON_WARNING};
 use tool_application::query::PortStatusView;
+#[cfg(not(target_os = "linux"))]
+use tool_panels::design;
 use tool_panels::{
-    StatusBarAction, StatusBarView, StatusSignalView, design, status_bar_contents_ui, theme,
+    StatusBarAction, StatusBarView, StatusSignalView, status_bar_contents_ui, theme,
 };
 
 /// 状态栏内联展示的通知条数：状态栏只保留一条摘要，其余消息放入通知列表，
@@ -50,7 +55,8 @@ impl WorkbenchApp {
             // ── 插件贡献：status_bar.right ──
             self.ui_contribution_slot(ui, "status_bar.right");
 
-            // ── 更新图标（最右边） ──
+            // ── 更新图标（最右边，仅非 Linux） ──
+            #[cfg(not(target_os = "linux"))]
             self.draw_update_status(ui);
         });
 
@@ -184,20 +190,15 @@ impl WorkbenchApp {
     }
 
     /// 更新图标（靠右对齐）。
+    #[cfg(not(target_os = "linux"))]
     fn draw_update_status(&mut self, ui: &mut egui::Ui) {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = ui;
-            return;
-        }
-
-        #[cfg(not(target_os = "linux"))]
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             self.draw_update_icon(ui);
         });
     }
 
     /// 更新图标与下载进度/按钮。
+    #[cfg(not(target_os = "linux"))]
     fn draw_update_icon(&mut self, ui: &mut egui::Ui) {
         // 正在检查
         if self.update_state.checking {
@@ -236,6 +237,7 @@ impl WorkbenchApp {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn draw_update_available(&mut self, ui: &mut egui::Ui) {
         let us = &self.update_state;
         let version_str = us.latest_version.as_deref().unwrap_or("?");

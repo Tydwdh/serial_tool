@@ -36,9 +36,6 @@ const LUA_DEFAULT_PERMISSIONS: &[&str] =
 
 #[derive(Debug, Error)]
 pub enum LuaHostError {
-    #[error("script is already running")]
-    AlreadyRunning,
-
     #[error("lua error: {0}")]
     Lua(#[from] mlua::Error),
 }

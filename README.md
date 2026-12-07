@@ -32,6 +32,12 @@ Ubuntu `.deb` 安装中，插件、主题和日志文件写入当前用户的
 
 配置采用原子写入（先写临时文件再 rename），崩溃时不会留下半写文件，旧文件备份为 `.backup`。
 
+运行日志写入应用数据目录的 `logs\workbench.log`（Windows 为可执行文件所在目录，
+Linux 为 `~/.local/share/HardwareWorkbench/logs/workbench.log`；目录不可写时回退到
+系统配置目录或临时目录）。单文件上限 4 MiB，保留一份 `.1` 备份；级别用环境变量
+`HARDWARE_WORKBENCH_LOG`（`off`/`error`/`warn`/`info`/`debug`/`trace`）调整，默认 `info`。
+多实例共享同一 `workbench.log`（追加写）；轮转在并发写入时是尽力而为。
+
 同一窗口同一时刻只保持一个活动连接；切换端口会先关闭旧连接，终端在切换时清空。多端口并行监控请启动多个实例。
 
 ## 构建
@@ -88,7 +94,7 @@ crates/
 docs/            文档（架构/插件/发布）
 plugins/         开发期插件模板与本地脚本
 plugin-marketplace/ 插件市场索引、发布脚本与版本化安装包
-scripts/         质量度量工具
+scripts/         质量度量与发布辅助脚本（update.json 生成）
 vendor/          egui_tiles 0.16.0 fork（见 PATCHES.md）
 installer/       Windows 安装器与 Ubuntu .deb
 ```

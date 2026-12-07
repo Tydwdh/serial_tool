@@ -1,4 +1,7 @@
 //! 桌面自动更新调度：检查/下载结果收割、pinned SHA 校验与重启交接。
+//!
+//! 本模块只在非 Linux 构建里编译（见 `runtime/mod.rs`）：发布清单的下载物是
+//! Windows 便携 zip，Linux 通过 `.deb` 与包管理器更新。
 
 use crate::app::WorkbenchApp;
 use crate::state::{CheckResult, cached_check_result};
@@ -7,12 +10,6 @@ use std::sync::Arc;
 impl WorkbenchApp {
     /// 自动更新调度：启动检查、收割结果、启动下载、收割下载、处理重启。
     pub(super) fn tick_update(&mut self) {
-        #[cfg(not(target_os = "linux"))]
-        self.tick_update_desktop();
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn tick_update_desktop(&mut self) {
         // 从 Arc 读取下载进度
         if let Some(progress_arc) = &self.update_state.download_progress_arc {
             let raw = progress_arc.load(std::sync::atomic::Ordering::Relaxed);

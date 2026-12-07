@@ -277,12 +277,13 @@ fn no_lint_allowance_in_manifests() {
             manifests.push(path);
         }
     }
-    for dir in ["crates", "xtask"] {
+    // `vendor/` 也算：fork 的 manifest 同样能靠 `[lints]` 静默告警。
+    for dir in ["crates", "xtask", "vendor"] {
         let base = root.join(dir);
         if !base.is_dir() {
             continue;
         }
-        for entry in fs::read_dir(&base).expect("读 crates/ 失败") {
+        for entry in fs::read_dir(&base).unwrap_or_else(|e| panic!("读 {dir}/ 失败：{e}")) {
             let path = entry.expect("读目录项失败").path().join("Cargo.toml");
             if path.is_file() {
                 manifests.push(path);

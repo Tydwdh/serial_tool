@@ -148,6 +148,8 @@ crates/app ──────────> crates/panels ───────�
 
 - `workspace.json`（Windows：`%APPDATA%\HardwareWorkbench\`）：schema_version v2、原子写
   （临时文件 + rename）、旧文件 `.backup`、损坏隔离 `.corrupt-*.backup`（`crates/app/src/config.rs`）。
+- 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/logging.rs` 安装
+  （4 MiB 轮转、保留一份 `.1`；级别由 `HARDWARE_WORKBENCH_LOG` 控制，默认 `info`）。
 - eframe persistence 的 app_id 是 `hardware-workbench`，与 `HardwareWorkbench` 是**两个不同目录**；
   安装器卸载范围两者都覆盖（`crates/app/tests/installer_uninstall_scope.rs` 钉住）。
 - 归属：`Workbench` 拥有 transport/plugins；`WorkbenchApp` 持 UI 状态与配置；
