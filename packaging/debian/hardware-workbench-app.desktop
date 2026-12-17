@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Hardware Workbench
+Comment=Hardware serial debugging workbench
+Exec=/opt/hardware-workbench-app/hardware-workbench-app
+Icon=hardware-workbench-app
+Terminal=false
+Type=Application
+Categories=Development;Electronics;

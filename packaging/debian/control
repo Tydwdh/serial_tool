@@ -1,0 +1,10 @@
+Package: hardware-workbench-app
+Version: 1.0.0
+Section: electronics
+Priority: optional
+Architecture: amd64
+Maintainer: Tydwdh
+Description: Hardware Workbench serial debugging tool
+ Rust and egui desktop serial debugging workbench with Lua plugins and replay.
+Depends: libgtk-3-0, libudev1, libgl1, libx11-6, libxcb1, libxkbcommon0
+

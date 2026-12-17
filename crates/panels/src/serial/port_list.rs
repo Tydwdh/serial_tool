@@ -81,6 +81,7 @@ impl SerialPanel {
                             settings: *view.settings,
                         });
                     }
+                    Self::network_remove_button(ui, port, &mut actions);
                 });
             }
         }
@@ -403,7 +404,22 @@ impl SerialPanel {
         if !port.kind.is_empty() {
             ui.label(&port.kind);
         }
-        if port.kind == "网络" && ui.small_button("×").on_hover_text("移除网络端口").clicked()
+        Self::network_remove_button(ui, port, actions);
+    }
+
+    /// 网络端口行的「移除」按钮。分组列表（[`Self::render_port_status`]）与设备
+    /// 面板的扁平列表（[`Self::port_list_ui`]）共用同一判据：`kind == "网络"`。
+    /// 两处各写一份的话，扁平列表曾经漏掉它，网络端口加进来后就删不掉了。
+    fn network_remove_button(
+        ui: &mut Ui,
+        port: &SerialPortItem,
+        actions: &mut Vec<SerialAction>,
+    ) {
+        if port.kind == "网络"
+            && ui
+                .small_button("×")
+                .on_hover_text("移除网络端口")
+                .clicked()
         {
             actions.push(SerialAction::RemoveNetwork {
                 port: port.id.clone(),
