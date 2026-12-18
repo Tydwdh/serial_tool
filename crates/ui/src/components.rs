@@ -48,9 +48,10 @@ pub fn icon_button(
 pub fn primary_button(
     id: impl Into<gpui::ElementId>,
     icon_src: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex()
@@ -77,9 +78,10 @@ pub fn primary_button(
 pub fn ghost_button(
     id: impl Into<gpui::ElementId>,
     icon_src: Option<&'static str>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex()

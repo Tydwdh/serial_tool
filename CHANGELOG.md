@@ -18,6 +18,9 @@
   插件管理浮层（已安装列表、启用/禁用、重载、卸载确认、命令、诊断、动态设置表单）、
   插件市场（真实索引刷新、安装进度、已安装标记）与自动更新（24h 缓存 + pinned SHA 校验、
   下载、更新并重启）。
+  - 动态插件面板宿主迁入 GPUI：`ui.panel.create` / `remove`、`ui.form.*` 与 `ui.table.*`
+    事件摄入与 owner 鉴权；支持表单全字段类型、图表、仪表盘、姿态、表格，插件文件选择对话框
+    与授权桥；实测 Widget 展示插件的 5 个面板随插件启用自动打开并实时更新。
 - 旧 `workspace.json` 配置、Dock 中心/右侧/底部可见性与发送器/最大值/字体/主题字段首次启动迁移。
 - 架构守卫将 `tool-ui`、`hardware-workbench-gpui` 纳入 presentation 层，`gpui`/`gpui_platform`
   加入非 presentation crate 的 UI 禁令。

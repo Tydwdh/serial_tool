@@ -147,13 +147,14 @@ crates/app ──────────> crates/panels ───────�
   设置与插件管理以模态浮层打开；布局/设置写入 `HardwareWorkbench/gpui-workspace.json`，首次启动迁移旧
   `workspace.json` 的可识别字段与 Dock 布局。
 - 兼容期保留：`crates/app`（egui 壳）+ `crates/panels` + `vendor/egui_tiles` 仍可用
-  `cargo run -p hardware-workbench-app` 显式构建；动态插件面板（chart/gauge/attitude/table/form
-  宿主与文件选择桥）尚未迁入 GPUI，待迁完后再删除旧壳与 egui 依赖。
+  `cargo run -p hardware-workbench-app` 显式构建；动态插件面板已由 GPUI 宿主
+  `crates/gpui_app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 事件并提供表单、图表、仪表盘、
+  姿态、表格与文件选择桥，旧壳仅作为兼容回退，待测试与发布切换后删除。
 - **并行 GPUI 组合根**：`crates/gpui_app`（`hardware-workbench-gpui`）复用同一
   `tool-application::Workbench` 与 `DataBus`，使用 `tool-ui` 设计系统与自研多窗格 Dock；
   当前接入真实串口枚举/连接/断开/收发/DTR/RTS、接收/日志/设备/发送器、布局持久化
-  （独立 `gpui-workspace.json`，不覆盖 egui `workspace.json`）。双轨期间默认仍交付 egui 壳，
-  `cargo run -p hardware-workbench-gpui` 启动迁移预览。
+  （独立 `gpui-workspace.json`，不覆盖 egui `workspace.json`）。默认 `cargo run` 启动 GPUI 壳，
+  旧 egui 壳仅在兼容期显式构建。
 
 ## 9. 状态与持久化
 

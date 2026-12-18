@@ -6,6 +6,7 @@
 
 mod config;
 mod dock;
+mod dynamic;
 mod export;
 mod layout;
 
@@ -35,6 +36,7 @@ use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, W
 use tool_core::topics;
 use tool_core::{Direction, Event, LineEnding, LogLevel, Payload};
 use tool_databus::{DataBus, Subscription, TopicFilter};
+use tool_platform::storage::FileHandle;
 use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
 use tool_ui::TextInput;
 use tool_ui::components::{
@@ -491,6 +493,17 @@ struct Showcase {
     reconnect: Option<ReconnectState>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    dynamic: dynamic::DynamicPanels,
+    file_dialog_tx: std::sync::mpsc::Sender<FileDialogResult>,
+    file_dialog_rx: std::sync::mpsc::Receiver<FileDialogResult>,
+    file_dialog_active: bool,
+}
+
+struct FileDialogResult {
+    owner: Option<String>,
+    panel_id: String,
+    field_id: String,
+    path: Option<PathBuf>,
 }
 
 impl Showcase {
@@ -588,7 +601,9 @@ impl Showcase {
         let net_key_input =
             cx.new(|cx| TextInput::new("API Key（可选）", "", cx).font_size(px(11.5)));
 
+        let dynamic = dynamic::DynamicPanels::new(&bus);
         let (export_tx, export_rx) = std::sync::mpsc::channel();
+        let (file_dialog_tx, file_dialog_rx) = std::sync::mpsc::channel();
         let mut terminal = TerminalState::default();
         terminal.set_limits(settings.terminal_max_entries);
         let mut logs = LogState::default();
@@ -649,6 +664,10 @@ impl Showcase {
             reconnect: None,
             export_tx,
             export_rx,
+            dynamic,
+            file_dialog_tx,
+            file_dialog_rx,
+            file_dialog_active: false,
         };
         Self::start_poll_loop(cx);
         state
@@ -675,6 +694,8 @@ impl Showcase {
         self.workbench.tick(self.started.elapsed().as_secs_f64());
         let mut changed = self.sync_inputs(cx);
         changed |= self.tick_plugins(cx);
+        changed |= self.tick_dynamic(cx);
+        changed |= self.poll_file_dialogs();
         changed |= self.tick_periodic_send(cx);
         changed |= self.tick_marketplace();
         changed |= self.tick_update(cx);
@@ -881,6 +902,114 @@ impl Showcase {
             source: event.source,
             message,
         })
+    }
+
+    fn tick_dynamic(&mut self, cx: &mut Context<Self>) -> bool {
+        let result = self.dynamic.tick(cx);
+        let mut changed = result.changed;
+        for id in result.opened {
+            if self.dock.open_plugin_panel(id) {
+                self.persist();
+                changed = true;
+            }
+        }
+        for id in result.closed {
+            if self.dock.close_plugin_panel(id) {
+                self.persist();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn poll_file_dialogs(&mut self) -> bool {
+        let mut changed = false;
+        if let Ok(result) = self.file_dialog_rx.try_recv() {
+            self.file_dialog_active = false;
+            if let Some(path) = result.path {
+                if let Some(owner) = result.owner.as_deref() {
+                    self.workbench
+                        .authorize_plugin_file(owner, FileHandle::from_native_path(path.clone()));
+                }
+                self.workbench.publish_event(Event::new(
+                    topics::UI_FORM_FILE_SELECTED,
+                    "ui",
+                    Direction::Internal,
+                    Payload::Json(serde_json::json!({
+                        "panel_id": result.panel_id,
+                        "field_id": result.field_id,
+                        "path": path.display().to_string(),
+                    })),
+                ));
+                changed = true;
+            }
+        }
+        if !self.file_dialog_active
+            && let Some(event) = self.ui_events.try_file_browse()
+            && let Payload::Json(value) = event.payload
+        {
+            self.spawn_file_dialog(&value);
+        }
+        changed
+    }
+
+    fn spawn_file_dialog(&mut self, value: &serde_json::Value) {
+        let panel_id = value
+            .get("panel_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let field_id = value
+            .get("field_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let owner = self.dynamic.owner_of(&panel_id).map(str::to_owned);
+        let filters: Vec<(String, Vec<String>)> = value
+            .get("filters")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|filter| {
+                        let name = filter
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let extensions = filter
+                            .get("extensions")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|exts| {
+                                exts.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (name, extensions)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let tx = self.file_dialog_tx.clone();
+        self.file_dialog_active = true;
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("选择文件");
+            for (name, extensions) in filters {
+                if extensions.is_empty() || extensions[0] == "*" {
+                    continue;
+                }
+                let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+                dialog = dialog.add_filter(name, &ext_refs);
+            }
+            let path = dialog.pick_file();
+            let _ = tx.send(FileDialogResult {
+                owner,
+                panel_id,
+                field_id,
+                path,
+            });
+        });
     }
 
     fn persist(&self) {
@@ -1426,6 +1555,10 @@ impl Showcase {
                     self.status_message = format!("已启用插件 {plugin_id}");
                 } else {
                     self.settings.enabled_plugins.retain(|id| id != plugin_id);
+                    let closed = self.dynamic.remove_by_plugin(plugin_id);
+                    for id in &closed {
+                        self.dock.close_plugin_panel(*id);
+                    }
                     self.status_message = format!("已禁用插件 {plugin_id}");
                 }
                 self.persist();
@@ -3690,7 +3823,7 @@ impl Showcase {
                             .pr(px(4.))
                             .text_size(px(10.5))
                             .text_color(tool_ui::theme::c(TEXT_FAINT))
-                            .child(active.meta()),
+                            .child(self.panel_meta(active)),
                     ),
             )
             .child(
@@ -3752,6 +3885,34 @@ impl Showcase {
             PanelKind::Terminal => self.terminal_view(cx).into_any_element(),
             PanelKind::Logs => self.logs_view(cx).into_any_element(),
             PanelKind::Devices => self.devices_view(cx).into_any_element(),
+            PanelKind::Plugin(id) => {
+                let ports: Vec<String> = self
+                    .view
+                    .ports
+                    .iter()
+                    .map(|port| port.label.clone())
+                    .collect();
+                self.dynamic.render_panel(id, &ports, cx)
+            }
+        }
+    }
+
+    fn panel_title(&self, panel: PanelKind) -> String {
+        match panel {
+            PanelKind::Plugin(id) => self.dynamic.title(id).unwrap_or("插件面板").to_owned(),
+            other => other.title().to_owned(),
+        }
+    }
+
+    fn panel_meta(&self, panel: PanelKind) -> String {
+        match panel {
+            PanelKind::Plugin(id) => self
+                .dynamic
+                .panel(id)
+                .and_then(|entry| entry.owner.as_deref())
+                .map(|owner| format!("插件 {owner}"))
+                .unwrap_or_else(|| "插件面板".to_owned()),
+            other => other.meta().to_owned(),
         }
     }
 
@@ -3764,9 +3925,16 @@ impl Showcase {
     ) -> Stateful<Div> {
         let drag = TabDrag { pane_id, panel };
         let weak = cx.weak_entity();
-        let tab_id = pane_id * 100 + panel as u64;
+        let tab_key = match panel {
+            PanelKind::Terminal => 0_u64,
+            PanelKind::Logs => 1,
+            PanelKind::Devices => 2,
+            PanelKind::Plugin(id) => id,
+        };
+        let tab_title = self.panel_title(panel);
+        let ghost_title = tab_title.clone();
         div()
-            .id(("dock-tab", tab_id))
+            .id(SharedString::from(format!("dock-tab-{pane_id}-{tab_key}")))
             .relative()
             .flex()
             .items_center()
@@ -3805,7 +3973,7 @@ impl Showcase {
                 })
                 .ok();
                 cx.new(|_| TabDragGhost {
-                    label: info.panel.title(),
+                    label: ghost_title.clone(),
                     position,
                 })
             })
@@ -3821,7 +3989,7 @@ impl Showcase {
                         .bg(tool_ui::theme::c(ACCENT)),
                 )
             })
-            .child(panel.title())
+            .child(tab_title)
     }
 
     fn drop_zone(
@@ -5635,7 +5803,7 @@ fn cycle_field(
 }
 
 struct TabDragGhost {
-    label: &'static str,
+    label: String,
     position: Point<Pixels>,
 }
 
@@ -5662,7 +5830,7 @@ impl Render for TabDragGhost {
                     .text_size(px(11.5))
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    .child(self.label),
+                    .child(self.label.clone()),
             )
     }
 }

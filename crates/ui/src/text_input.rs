@@ -108,6 +108,16 @@ impl TextInput {
         &self.content
     }
 
+    pub fn set_text_silent(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let text = text.into();
+        self.content = text;
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.notify();
+    }
+
     pub fn set_value(
         &mut self,
         text: impl Into<SharedString>,

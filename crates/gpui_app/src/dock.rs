@@ -17,6 +17,7 @@ pub enum PanelKind {
     Terminal,
     Logs,
     Devices,
+    Plugin(u64),
 }
 
 impl PanelKind {
@@ -25,6 +26,7 @@ impl PanelKind {
             PanelKind::Terminal => "接收",
             PanelKind::Logs => "日志",
             PanelKind::Devices => "设备",
+            PanelKind::Plugin(_) => "插件",
         }
     }
 
@@ -34,6 +36,7 @@ impl PanelKind {
             PanelKind::Terminal => "terminal",
             PanelKind::Logs => "logs",
             PanelKind::Devices => "devices",
+            PanelKind::Plugin(_) => "plugin",
         }
     }
 
@@ -42,6 +45,7 @@ impl PanelKind {
             PanelKind::Terminal => "串口收发",
             PanelKind::Logs => "系统日志",
             PanelKind::Devices => "端口与参数",
+            PanelKind::Plugin(_) => "插件面板",
         }
     }
 }
@@ -391,6 +395,86 @@ impl DockTree {
 
     pub fn reset(&mut self) {
         *self = DockTree::default();
+    }
+
+    pub fn focus_panel_any(&mut self, panel: PanelKind) -> bool {
+        let pane = self
+            .root
+            .panes_mut()
+            .into_iter()
+            .find(|pane| pane.tabs.contains(&panel));
+        if let Some(pane) = pane {
+            pane.active = pane.tabs.iter().position(|tab| *tab == panel).unwrap_or(0);
+            return true;
+        }
+        false
+    }
+
+    pub fn open_plugin_panel(&mut self, id: u64) -> bool {
+        let panel = PanelKind::Plugin(id);
+        if self.focus_panel_any(panel) {
+            return false;
+        }
+        let Some(pane) = self.root.panes_mut().into_iter().next() else {
+            self.reset();
+            return self.open_plugin_panel(id);
+        };
+        pane.tabs.push(panel);
+        pane.active = pane.tabs.len().saturating_sub(1);
+        true
+    }
+
+    pub fn close_plugin_panel(&mut self, id: u64) -> bool {
+        let panel = PanelKind::Plugin(id);
+        for pane in self.root.panes_mut() {
+            if let Some(index) = pane.tabs.iter().position(|tab| *tab == panel) {
+                pane.tabs.remove(index);
+                if index < pane.active {
+                    pane.active = pane.active.saturating_sub(1);
+                }
+                pane.active = pane.active.min(pane.tabs.len().saturating_sub(1));
+                self.collapse();
+                if self
+                    .root
+                    .panes()
+                    .into_iter()
+                    .all(|pane| pane.tabs.is_empty())
+                {
+                    self.reset();
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
+
+trait DockNodePanes {
+    fn panes(&self) -> Vec<&TabPane>;
+    fn panes_mut(&mut self) -> Vec<&mut TabPane>;
+}
+
+impl DockNodePanes for DockNode {
+    fn panes(&self) -> Vec<&TabPane> {
+        match self {
+            DockNode::Tabs(pane) => vec![pane],
+            DockNode::Split(split) => {
+                let mut out = split.first.panes();
+                out.extend(split.second.panes());
+                out
+            }
+        }
+    }
+
+    fn panes_mut(&mut self) -> Vec<&mut TabPane> {
+        match self {
+            DockNode::Tabs(pane) => vec![pane],
+            DockNode::Split(split) => {
+                let mut out = split.first.panes_mut();
+                out.extend(split.second.panes_mut());
+                out
+            }
+        }
     }
 }
 
