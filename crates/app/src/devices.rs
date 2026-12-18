@@ -157,11 +157,27 @@ impl Showcase {
     }
 
     fn devices_ports_section(&self, connecting: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let stale_ports: Vec<String> = self
+            .view
+            .open_ports
+            .iter()
+            .filter(|name| {
+                !self
+                    .view
+                    .ports
+                    .iter()
+                    .any(|port| port.id.as_str() == name.as_str())
+            })
+            .cloned()
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .child(section_title("可用端口"))
+            .when(!stale_ports.is_empty(), |el| {
+                el.child(self.devices_stale_ports(&stale_ports, cx))
+            })
             .when(self.view.ports.is_empty(), |el| {
                 el.child(
                     div()
@@ -182,6 +198,77 @@ impl Showcase {
                     .enumerate()
                     .map(|(index, port)| self.devices_port_row(index, port, connecting, cx)),
             )
+    }
+
+    fn devices_stale_ports(&self, stale: &[String], cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let rows: Vec<Stateful<Div>> = stale
+            .iter()
+            .map(|name| {
+                let armed = self.force_close_confirm.as_ref().is_some_and(|(port, at)| {
+                    port == name && now.duration_since(*at) < Duration::from_secs(5)
+                });
+                let action = name.clone();
+                div()
+                    .id(format!("dev-stale-row-{name}"))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .bg(tool_ui::theme::a(0xFFA50014))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                    .child(
+                        div()
+                            .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
+                            .text_size(px(11.5))
+                            .text_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                            .child(name.clone()),
+                    )
+                    .child(mini_button(
+                        format!("dev-stale-force-{name}"),
+                        if armed { "确认?" } else { "强制关闭" },
+                        armed,
+                        cx.listener(move |this, _, _, cx| {
+                            let confirmed =
+                                this.force_close_confirm.as_ref().is_some_and(|(port, at)| {
+                                    port == &action && at.elapsed() < Duration::from_secs(5)
+                                });
+                            if confirmed {
+                                this.force_close_confirm = None;
+                                match this.workbench.dispatch(AppCommand::Disconnect {
+                                    port: PortId::new(action.clone()),
+                                }) {
+                                    Ok(_) => {
+                                        this.status_message = format!("正在强制关闭 {action}");
+                                    }
+                                    Err(error) => {
+                                        this.status_message = error.to_string();
+                                    }
+                                }
+                            } else {
+                                this.force_close_confirm = Some((action.clone(), Instant::now()));
+                                this.status_message = format!("再次点击确认强制关闭 {action}");
+                            }
+                            cx.notify();
+                        }),
+                    ))
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                    .child("以下端口已打开但可能已拔出："),
+            )
+            .children(rows)
     }
 
     fn devices_port_row(

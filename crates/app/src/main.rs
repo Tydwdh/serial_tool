@@ -533,6 +533,7 @@ struct Showcase {
     top_param_bounds: Rc<RefCell<HashMap<SerialParam, Bounds<Pixels>>>>,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
+    force_close_confirm: Option<(String, Instant)>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     dynamic: dynamic::DynamicPanels,

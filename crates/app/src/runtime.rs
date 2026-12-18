@@ -243,6 +243,7 @@ impl Showcase {
             top_param_bounds: Rc::new(RefCell::new(HashMap::new())),
             contribution_states: HashMap::new(),
             reconnect: None,
+            force_close_confirm: None,
             export_tx,
             export_rx,
             dynamic,
