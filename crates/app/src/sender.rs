@@ -387,19 +387,7 @@ impl Showcase {
             "DTR",
             self.serial.dtr,
             cx.listener(|this, _, _, cx| {
-                let value = !this.serial.dtr;
-                if let Some(port) = this.connected_port()
-                    && this
-                        .workbench
-                        .dispatch(AppCommand::SetDtr {
-                            port: PortId::new(port),
-                            value,
-                        })
-                        .is_ok()
-                {
-                    this.serial.dtr = value;
-                }
-                cx.notify();
+                this.toggle_line_signal(true, cx);
             }),
         )
     }
@@ -410,19 +398,7 @@ impl Showcase {
             "RTS",
             self.serial.rts,
             cx.listener(|this, _, _, cx| {
-                let value = !this.serial.rts;
-                if let Some(port) = this.connected_port()
-                    && this
-                        .workbench
-                        .dispatch(AppCommand::SetRts {
-                            port: PortId::new(port),
-                            value,
-                        })
-                        .is_ok()
-                {
-                    this.serial.rts = value;
-                }
-                cx.notify();
+                this.toggle_line_signal(false, cx);
             }),
         )
     }

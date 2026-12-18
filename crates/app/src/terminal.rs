@@ -3,6 +3,7 @@ use super::*;
 impl Showcase {
     pub(crate) fn terminal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.terminal.visible.len();
+        let list_height = self.terminal.list_height.clone();
         div()
             .flex()
             .flex_col()
@@ -11,28 +12,50 @@ impl Showcase {
             .child(self.terminal_toolbar(cx))
             .child(self.terminal_header())
             .child(
-                div().flex().flex_col().flex_1().min_h(px(0.)).child(
-                    uniform_list(
-                        "hardware-terminal-list",
-                        count,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                            let mut rows = Vec::with_capacity(range.len().min(96));
-                            for index in range {
-                                let Some(row_index) = this.terminal.visible.get(index).copied()
-                                else {
-                                    break;
-                                };
-                                let Some(row) = this.terminal.rows.get(row_index) else {
-                                    break;
-                                };
-                                rows.push(this.terminal_row(row));
-                            }
-                            rows
-                        }),
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let height = bounds.size.height.as_f32();
+                                if (list_height.get() - height).abs() > 0.5 {
+                                    list_height.set(height);
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .track_scroll(&self.terminal.scroll)
-                    .h_full(),
-                ),
+                    .child(
+                        uniform_list(
+                            "hardware-terminal-list",
+                            count,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                                let mut rows = Vec::with_capacity(range.len().min(96));
+                                for index in range {
+                                    let Some(row_index) = this.terminal.visible.get(index).copied()
+                                    else {
+                                        break;
+                                    };
+                                    let Some(row) = this.terminal.rows.get(row_index) else {
+                                        break;
+                                    };
+                                    rows.push(this.terminal_row(row));
+                                }
+                                rows
+                            }),
+                        )
+                        .track_scroll(&self.terminal.scroll)
+                        .w_full()
+                        .h(px(self.terminal.list_height.get())),
+                    ),
             )
     }
 
@@ -97,6 +120,7 @@ impl Showcase {
                 "term-clear",
                 "清空",
                 cx.listener(|this, _, _, cx| {
+                    this.serial_lines.clear();
                     this.terminal.clear();
                     cx.notify();
                 }),
@@ -222,6 +246,7 @@ impl Showcase {
         };
         div()
             .flex()
+            .w_full()
             .items_center()
             .gap(px(9.))
             .h(px(self.settings.monospace_font_size + 15.0))

@@ -37,7 +37,16 @@ impl Showcase {
         match handle.join() {
             Ok(Ok(result)) => {
                 if result.cached {
-                    self.update.latest_version = Some(result.version);
+                    let newer = tool_updater::update_info::is_newer_version(
+                        &result.version,
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                    self.update.latest_version = Some(result.version.clone());
+                    self.update.update_available = newer;
+                    if newer {
+                        self.status_message =
+                            "缓存提示有新版本，点击“检查更新”获取下载信息".to_owned();
+                    }
                 } else if result.download_url.is_empty() {
                     self.update.latest_version = Some(result.version);
                     self.status_message = "已是最新版本".to_owned();
@@ -71,6 +80,7 @@ impl Showcase {
             return false;
         }
         self.update.downloading = false;
+        self.update.download_progress_arc = None;
         match handle.join() {
             Ok(Ok(_)) => {
                 self.update.download_progress = 1.0;
@@ -113,6 +123,15 @@ impl Showcase {
         self.update.checking = true;
         self.update.force_check = false;
         self.update.error = None;
+        if force {
+            self.update.latest_version = None;
+            self.update.update_available = false;
+            self.update.downloaded = false;
+            self.update.download_url = None;
+            self.update.expected_sha256 = None;
+            self.update.download_progress = 0.0;
+            self.update.changelog.clear();
+        }
         let current_version = env!("CARGO_PKG_VERSION").to_owned();
         let network = self.network_settings();
         self.update.check_handle = Some(std::thread::spawn(move || {
@@ -157,14 +176,29 @@ impl Showcase {
     }
 
     pub(crate) fn force_check_update(&mut self) {
+        if self.update.checking {
+            self.update.force_check = true;
+            self.update.error = None;
+            return;
+        }
+        if self.update.downloading {
+            self.status_message = "正在下载更新，请稍候".to_owned();
+            return;
+        }
         self.update.force_check = true;
         self.update.error = None;
         self.update.latest_version = None;
         self.update.update_available = false;
+        self.update.downloaded = false;
+        self.update.download_url = None;
+        self.update.expected_sha256 = None;
         self.update.changelog.clear();
     }
 
     pub(crate) fn start_update_download(&mut self) {
+        if self.update.downloading || self.update.downloaded {
+            return;
+        }
         let Some(url) = self.update.download_url.clone() else {
             self.update.error = Some("无下载 URL".into());
             return;

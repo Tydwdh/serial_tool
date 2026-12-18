@@ -3,6 +3,7 @@ use super::*;
 impl Showcase {
     pub(crate) fn logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.logs.visible.len();
+        let list_height = self.logs.list_height.clone();
         div()
             .flex()
             .flex_col()
@@ -11,27 +12,50 @@ impl Showcase {
             .child(self.logs_toolbar(cx))
             .child(self.logs_header())
             .child(
-                div().flex().flex_col().flex_1().min_h(px(0.)).child(
-                    uniform_list(
-                        "hardware-log-list",
-                        count,
-                        cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                            let mut rows = Vec::with_capacity(range.len().min(96));
-                            for index in range {
-                                let Some(row_index) = this.logs.visible.get(index).copied() else {
-                                    break;
-                                };
-                                let Some(row) = this.logs.rows.get(row_index) else {
-                                    break;
-                                };
-                                rows.push(this.logs_row(row));
-                            }
-                            rows
-                        }),
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_h(px(0.))
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let height = bounds.size.height.as_f32();
+                                if (list_height.get() - height).abs() > 0.5 {
+                                    list_height.set(height);
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .track_scroll(&self.logs.scroll)
-                    .h_full(),
-                ),
+                    .child(
+                        uniform_list(
+                            "hardware-log-list",
+                            count,
+                            cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                                let mut rows = Vec::with_capacity(range.len().min(96));
+                                for index in range {
+                                    let Some(row_index) = this.logs.visible.get(index).copied()
+                                    else {
+                                        break;
+                                    };
+                                    let Some(row) = this.logs.rows.get(row_index) else {
+                                        break;
+                                    };
+                                    rows.push(this.logs_row(row));
+                                }
+                                rows
+                            }),
+                        )
+                        .track_scroll(&self.logs.scroll)
+                        .w_full()
+                        .h(px(self.logs.list_height.get())),
+                    ),
             )
     }
 
@@ -183,6 +207,7 @@ impl Showcase {
         let (fg, bg) = level_style(row.level);
         div()
             .flex()
+            .w_full()
             .items_center()
             .gap(px(9.))
             .h(px(self.settings.monospace_font_size + 15.0))

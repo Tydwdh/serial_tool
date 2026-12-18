@@ -13,7 +13,7 @@ pub(crate) fn port_row(
     kind_detail: &str,
     open: bool,
     connecting: bool,
-    action_id: &'static str,
+    action_id: impl Into<gpui::ElementId>,
     cx: &mut Context<Showcase>,
     on_action: impl Fn(&mut Showcase) + 'static,
 ) -> Div {
@@ -256,8 +256,8 @@ pub(crate) fn parse_serial_settings(
 pub(crate) fn short_port(port: &str) -> String {
     if port.is_empty() {
         "—".to_owned()
-    } else if port.len() > 10 {
-        format!("{}…", &port[..9])
+    } else if port.chars().count() > 10 {
+        format!("{}…", port.chars().take(9).collect::<String>())
     } else {
         port.to_owned()
     }
@@ -279,6 +279,69 @@ pub(crate) fn level_style(level: LogLevel) -> (u32, u32) {
         LogLevel::Warn => (AMBER, 0xF6C4531A),
         LogLevel::Info => (CYAN, 0x5EEAD41A),
         LogLevel::Debug | LogLevel::Trace => (TEXT_MUTED, 0xFFFFFF0A),
+    }
+}
+
+/// 取出换行符结尾的完整行；`\r\n` 只算一个分隔符。未结束的尾部保留在缓冲。
+pub(crate) fn drain_complete_lines(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
+    let Some(last) = buffer.iter().rposition(|byte| *byte == b'\n') else {
+        return Vec::new();
+    };
+    let chunk: Vec<u8> = buffer.drain(..=last).collect();
+    split_line_bytes(&chunk)
+}
+
+/// 把一段字节按 CR/LF/CRLF 切成行；结尾分隔符不再产生额外空行。
+pub(crate) fn split_line_bytes(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut lines = Vec::new();
+    let mut current = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\r' => {
+                lines.push(std::mem::take(&mut current));
+                index += if bytes.get(index + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+            }
+            b'\n' => {
+                lines.push(std::mem::take(&mut current));
+                index += 1;
+            }
+            byte => {
+                current.push(byte);
+                index += 1;
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+pub(crate) fn normalized_needle(query: &str) -> String {
+    if query.is_ascii() {
+        query.to_owned()
+    } else {
+        query.to_lowercase()
+    }
+}
+
+/// 不分配小写副本的 ASCII 大小写不敏感包含判断；非 ASCII 退回到 Unicode lower。
+pub(crate) fn contains_query(haystack: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if query.is_ascii() {
+        haystack
+            .as_bytes()
+            .windows(query.len())
+            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
+    } else {
+        haystack.to_lowercase().contains(query)
     }
 }
 
@@ -317,4 +380,38 @@ pub(crate) fn cached_check_result(
         changelog: Vec::new(),
         cached: true,
     })
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+
+    #[test]
+    fn line_splitting_handles_crlf_split_across_chunks() {
+        let mut pending = b"hello\r".to_vec();
+        assert!(drain_complete_lines(&mut pending).is_empty());
+        pending.extend_from_slice(b"\nworld\r\n");
+        let lines = drain_complete_lines(&mut pending);
+        assert_eq!(lines, vec![b"hello".to_vec(), b"world".to_vec()]);
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn line_splitting_keeps_partial_and_cr_only_lines() {
+        let mut pending = b"abc".to_vec();
+        assert!(drain_complete_lines(&mut pending).is_empty());
+        assert_eq!(pending, b"abc");
+        assert_eq!(
+            split_line_bytes(b"a\rb\r\nc\n"),
+            vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
+        );
+    }
+
+    #[test]
+    fn query_matching_is_case_insensitive_and_unicode_safe() {
+        assert!(contains_query("Hello 世界", "hello"));
+        assert!(contains_query("Hello 世界", "世界"));
+        assert!(!contains_query("Hello", "world"));
+        assert!(contains_query("anything", ""));
+    }
 }

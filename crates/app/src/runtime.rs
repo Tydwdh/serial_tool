@@ -189,11 +189,7 @@ impl Showcase {
         let dynamic = dynamic::DynamicPanels::new(&bus);
         let (export_tx, export_rx) = std::sync::mpsc::channel();
         let (file_dialog_tx, file_dialog_rx) = std::sync::mpsc::channel();
-        let mut terminal = TerminalState::default();
-        terminal.set_limits(settings.terminal_max_entries);
-        let mut logs = LogState::default();
-        logs.set_limits(settings.log_max_entries);
-        let sender = Self::sender_state(inputs.sender, &settings);
+        let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
 
         Self {
             workbench,
@@ -205,6 +201,7 @@ impl Showcase {
             view,
             selected_port: settings.selected_port.clone(),
             serial,
+            serial_lines: HashMap::new(),
             settings: settings.clone(),
             sender,
             terminal,
@@ -218,6 +215,7 @@ impl Showcase {
             net_port_input: inputs.net_port,
             net_key_input: inputs.net_key,
             plugin_setting_inputs: HashMap::new(),
+            plugin_setting_input_cache: HashMap::new(),
             plugin_confirm_uninstall: None,
             started: Instant::now(),
             last_refresh: Instant::now(),
@@ -249,6 +247,18 @@ impl Showcase {
         }
     }
 
+    fn initial_panels(
+        settings: &AppSettings,
+        sender_input: Entity<TextInput>,
+    ) -> (SenderState, TerminalState, LogState) {
+        let mut terminal = TerminalState::default();
+        terminal.set_limits(settings.terminal_max_entries);
+        let mut logs = LogState::default();
+        logs.set_limits(settings.log_max_entries);
+        let sender = Self::sender_state(sender_input, settings);
+        (sender, terminal, logs)
+    }
+
     pub(crate) fn start_poll_loop(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -277,9 +287,12 @@ impl Showcase {
         changed |= self.tick_update(cx);
         self.refresh_ports_if_due();
 
-        let (stream_changed, received_rows) = self.drain_stream_events();
+        let (stream_changed, mut received_rows) = self.drain_stream_events();
         changed |= stream_changed;
         changed |= self.drain_ui_events();
+        let idle_rows = self.flush_idle_serial_lines();
+        changed |= idle_rows;
+        received_rows |= idle_rows;
         changed |= self.sync_transport_view();
         changed |= self.tick_reconnect();
 
@@ -450,40 +463,89 @@ impl Showcase {
                     .to_owned()
             });
         let timestamp = format_timestamp_ms(event.timestamp_ms);
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let hex = format_hex(&bytes);
-        let lines: Vec<String> = if text.contains('\n') || text.contains('\r') {
-            let mut lines = Vec::new();
-            let mut current = String::new();
-            for ch in text.chars() {
-                if ch == '\n' || ch == '\r' {
-                    lines.push(std::mem::take(&mut current));
-                } else {
-                    current.push(ch);
-                }
-            }
-            if !current.is_empty() || lines.is_empty() {
-                lines.push(current);
-            }
-            lines.retain(|line| !line.is_empty());
-            if lines.is_empty() {
-                vec![String::new()]
+        let is_rx = direction == Direction::Rx;
+        let key = (port.clone(), is_rx);
+        let (complete, leftover, pending_timestamp) = {
+            let window = self.settings.terminal_merge_window_ms;
+            let pending =
+                self.serial_lines
+                    .entry(key.clone())
+                    .or_insert_with(|| PendingSerialLine {
+                        bytes: Vec::new(),
+                        timestamp: timestamp.clone(),
+                        last_instant: Instant::now(),
+                    });
+            pending.bytes.extend_from_slice(&bytes);
+            pending.last_instant = Instant::now();
+            let complete = drain_complete_lines(&mut pending.bytes);
+            let flush_now = !pending.bytes.is_empty()
+                && (window == 0 || pending.bytes.len() >= MAX_PENDING_SERIAL_BYTES);
+            let leftover = if flush_now {
+                std::mem::take(&mut pending.bytes)
             } else {
-                lines
-            }
-        } else {
-            vec![text]
+                Vec::new()
+            };
+            (complete, leftover, pending.timestamp.clone())
         };
+        if self
+            .serial_lines
+            .get(&key)
+            .is_some_and(|pending| pending.bytes.is_empty())
+        {
+            self.serial_lines.remove(&key);
+        }
         let mut changed = false;
-        for line in lines {
-            changed |= self.terminal.push(TermRow {
-                id: 0,
-                timestamp: timestamp.clone(),
-                port: port.clone(),
-                direction,
-                text: line,
-                hex: hex.clone(),
-            });
+        for line in complete {
+            changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
+        }
+        if !leftover.is_empty() {
+            for line in split_line_bytes(&leftover) {
+                changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
+            }
+        }
+        changed
+    }
+
+    fn push_terminal_bytes(
+        &mut self,
+        timestamp: &str,
+        port: &str,
+        direction: Direction,
+        bytes: &[u8],
+    ) -> bool {
+        self.terminal.push(TermRow {
+            id: 0,
+            timestamp: timestamp.to_owned(),
+            port: port.to_owned(),
+            direction,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            hex: format_hex(bytes),
+        })
+    }
+
+    pub(crate) fn flush_idle_serial_lines(&mut self) -> bool {
+        let window = Duration::from_millis(self.settings.terminal_merge_window_ms);
+        let now = Instant::now();
+        let ready: Vec<(String, bool)> = self
+            .serial_lines
+            .iter()
+            .filter(|(_, pending)| {
+                pending.bytes.is_empty() || now.duration_since(pending.last_instant) >= window
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut changed = false;
+        for key in ready {
+            let Some(pending) = self.serial_lines.remove(&key) else {
+                continue;
+            };
+            if pending.bytes.is_empty() {
+                continue;
+            }
+            let direction = if key.1 { Direction::Rx } else { Direction::Tx };
+            for line in split_line_bytes(&pending.bytes) {
+                changed |= self.push_terminal_bytes(&pending.timestamp, &key.0, direction, &line);
+            }
         }
         changed
     }

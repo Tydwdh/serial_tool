@@ -46,6 +46,9 @@ impl Render for Showcase {
                         .overflow_hidden()
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .w_full()
                                 .h(px(main_height))
                                 .flex_1()
                                 .min_h(px(0.))

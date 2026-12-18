@@ -75,21 +75,11 @@ impl Showcase {
         let current =
             self.workbench
                 .plugin_setting_value(plugin_id, &setting.id, setting.default.clone());
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .w(px(160.))
-                        .text_size(px(11.5))
-                        .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                        .child(setting.title.clone()),
-                )
-                .into_any_element(),
-        );
+        let label = div()
+            .w(px(160.))
+            .text_size(px(11.5))
+            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+            .child(setting.title.clone());
         let control = match setting.kind.as_str() {
             "boolean" | "bool" | "checkbox" => {
                 self.plugin_setting_bool(plugin_id, setting, &current, cx)
@@ -102,23 +92,23 @@ impl Showcase {
             }
             _ => self.plugin_setting_text(setting, &current, &key, cx),
         };
-        children.push(control);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(label)
+            .child(control);
+        let mut column = div().flex().flex_col().gap(px(4.)).child(row);
         if let Some(description) = setting.description.as_deref() {
-            children.push(
+            column = column.child(
                 div()
                     .pl(px(168.))
                     .text_size(px(10.))
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child(description.to_owned())
-                    .into_any_element(),
+                    .child(description.to_owned()),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(div().flex().items_center().gap(px(8.)).children(children))
-            .into_any_element()
+        column.into_any_element()
     }
 
     fn plugin_setting_bool(
@@ -272,9 +262,12 @@ impl Showcase {
         } else {
             let title = setting.title.clone();
             let initial = text.clone();
-            let entity = cx.new(|cx| TextInput::new(title, initial, cx).font_size(px(11.5)));
+            let entity =
+                cx.new(|cx| TextInput::new(title, initial.clone(), cx).font_size(px(11.5)));
             self.plugin_setting_inputs
                 .insert(key.to_owned(), entity.clone());
+            self.plugin_setting_input_cache
+                .insert(key.to_owned(), initial);
             entity
         };
         self.input_box(entity, px(260.), cx).into_any_element()
@@ -362,6 +355,9 @@ impl Showcase {
         let update = &self.update;
         let downloaded = update.downloaded;
         let available = update.update_available;
+        let downloading = update.downloading;
+        let can_download =
+            available && !downloaded && !downloading && update.download_url.is_some();
         div()
             .flex()
             .flex_col()
@@ -397,7 +393,7 @@ impl Showcase {
                             cx.notify();
                         }),
                     ))
-                    .when(available && !downloaded, |el| {
+                    .when(can_download, |el| {
                         el.child(primary_button(
                             "update-download",
                             icons::REFRESH,
@@ -448,9 +444,11 @@ impl Showcase {
         let defaults = AppSettings {
             enabled_plugins: self.settings.enabled_plugins.clone(),
             network_ports: self.settings.network_ports.clone(),
+            selected_port: self.settings.selected_port.clone(),
             ..AppSettings::default()
         };
         self.settings = defaults.clone();
+        self.reconnect = None;
         self.serial.baud_rate = defaults.baud_rate.clone();
         self.serial.data_bits = defaults.data_bits.clone();
         self.serial.stop_bits = defaults.stop_bits.clone();

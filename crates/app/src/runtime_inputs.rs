@@ -95,7 +95,7 @@ impl Showcase {
         changed
     }
 
-    fn sync_plugin_setting_inputs(&mut self, cx: &Context<Self>) -> bool {
+    fn sync_plugin_setting_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let keys: Vec<String> = self.plugin_setting_inputs.keys().cloned().collect();
         for key in keys {
@@ -106,12 +106,14 @@ impl Showcase {
                 continue;
             };
             let text = entity.read(cx).value().to_owned();
-            let current = self.workbench.plugin_setting_value(
-                plugin_id,
-                setting_id,
-                serde_json::Value::String(String::new()),
-            );
-            if current.as_str().unwrap_or_default() != text {
+            let cached = self
+                .plugin_setting_input_cache
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            if text != cached {
+                self.plugin_setting_input_cache
+                    .insert(key.clone(), text.clone());
                 if let Err(error) = self.workbench.set_plugin_setting(
                     plugin_id,
                     setting_id,
@@ -120,7 +122,48 @@ impl Showcase {
                     self.status_message = format!("保存插件设置失败：{error}");
                 }
                 changed = true;
+                continue;
             }
+            let current =
+                self.workbench
+                    .plugin_setting_value(plugin_id, setting_id, serde_json::Value::Null);
+            let current_text = match current {
+                serde_json::Value::String(text) => text,
+                serde_json::Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if current_text != cached {
+                self.plugin_setting_input_cache
+                    .insert(key.clone(), current_text.clone());
+                entity.update(cx, |input, cx| {
+                    input.set_text_silent(current_text, cx);
+                });
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn cleanup_plugin_runtime(&mut self, plugin_id: &str) -> Vec<u64> {
+        self.workbench.clear_plugin_file_authorization(plugin_id);
+        let contribution_prefix = format!("{plugin_id}:");
+        self.contribution_states
+            .retain(|key, _| !key.starts_with(&contribution_prefix));
+        let setting_prefix = format!("{plugin_id}\0");
+        self.plugin_setting_inputs
+            .retain(|key, _| !key.starts_with(&setting_prefix));
+        self.plugin_setting_input_cache
+            .retain(|key, _| !key.starts_with(&setting_prefix));
+        self.dynamic.remove_by_plugin(plugin_id)
+    }
+
+    fn close_plugin_panels(&mut self, closed: &[u64]) -> bool {
+        let mut changed = false;
+        for id in closed {
+            changed |= self.dock.close_plugin_panel(*id);
+        }
+        if changed {
+            self.persist();
         }
         changed
     }
@@ -158,10 +201,8 @@ impl Showcase {
             }
         }
         for plugin_id in self.workbench.take_plugin_cleanup_requests() {
-            self.workbench.clear_plugin_file_authorization(&plugin_id);
-            let prefix = format!("{plugin_id}:");
-            self.contribution_states
-                .retain(|key, _| !key.starts_with(&prefix));
+            let closed = self.cleanup_plugin_runtime(&plugin_id);
+            let _ = self.close_plugin_panels(&closed);
             changed = true;
         }
         changed
@@ -262,6 +303,9 @@ impl Showcase {
             return;
         }
         let _ = cx;
+        if self.settings.send_history.last() == Some(&text) {
+            return;
+        }
         self.settings.send_history.retain(|entry| entry != &text);
         self.settings.send_history.push(text);
         if self.settings.send_history.len() > MAX_SEND_HISTORY {
@@ -390,6 +434,10 @@ impl Showcase {
             let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
                 plugin_id: plugin_id.to_owned(),
             });
+            let closed = self.cleanup_plugin_runtime(plugin_id);
+            self.close_plugin_panels(&closed);
+            self.settings.enabled_plugins.retain(|id| id != plugin_id);
+            self.persist();
         }
         self.market.installing_ids.insert(plugin_id.to_owned());
         self.market.progress.insert(plugin_id.to_owned(), 0.0);
@@ -459,9 +507,8 @@ impl Showcase {
         let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
             roots: vec![plugin_dir],
         });
-        if let Ok(enabled) = serde_json::to_value(&self.settings.enabled_plugins) {
-            let _ = enabled;
-        }
+        let closed = self.cleanup_plugin_runtime(plugin_id);
+        self.close_plugin_panels(&closed);
         self.settings.enabled_plugins.retain(|id| id != plugin_id);
         self.persist();
         self.status_message = format!("插件 {plugin_id} 已卸载");
@@ -491,10 +538,8 @@ impl Showcase {
                     self.status_message = format!("已启用插件 {plugin_id}");
                 } else {
                     self.settings.enabled_plugins.retain(|id| id != plugin_id);
-                    let closed = self.dynamic.remove_by_plugin(plugin_id);
-                    for id in &closed {
-                        self.dock.close_plugin_panel(*id);
-                    }
+                    let closed = self.cleanup_plugin_runtime(plugin_id);
+                    self.close_plugin_panels(&closed);
                     self.status_message = format!("已禁用插件 {plugin_id}");
                 }
                 self.persist();

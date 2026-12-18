@@ -80,10 +80,10 @@ impl Showcase {
             None,
             "重新扫描",
             cx.listener(|this, _, _, cx| {
-                if let Err(error) = this.workbench.dispatch(AppCommand::ReloadPlugins) {
-                    this.status_message = error.to_string();
-                }
-                this.status_message = "正在重新扫描插件…".to_owned();
+                this.status_message = match this.workbench.dispatch(AppCommand::ReloadPlugins) {
+                    Ok(_) => "正在重新扫描插件…".to_owned(),
+                    Err(error) => error.to_string(),
+                };
                 cx.notify();
             }),
         )

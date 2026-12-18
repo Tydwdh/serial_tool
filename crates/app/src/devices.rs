@@ -223,19 +223,7 @@ impl Showcase {
                 "DTR",
                 self.serial.dtr,
                 cx.listener(|this, _, _, cx| {
-                    let value = !this.serial.dtr;
-                    if let Some(port) = this.connected_port()
-                        && this
-                            .workbench
-                            .dispatch(AppCommand::SetDtr {
-                                port: PortId::new(port),
-                                value,
-                            })
-                            .is_ok()
-                    {
-                        this.serial.dtr = value;
-                    }
-                    cx.notify();
+                    this.toggle_line_signal(true, cx);
                 }),
             ))
             .child(checkbox(
@@ -243,19 +231,7 @@ impl Showcase {
                 "RTS",
                 self.serial.rts,
                 cx.listener(|this, _, _, cx| {
-                    let value = !this.serial.rts;
-                    if let Some(port) = this.connected_port()
-                        && this
-                            .workbench
-                            .dispatch(AppCommand::SetRts {
-                                port: PortId::new(port),
-                                value,
-                            })
-                            .is_ok()
-                    {
-                        this.serial.rts = value;
-                    }
-                    cx.notify();
+                    this.toggle_line_signal(false, cx);
                 }),
             ))
             .child(checkbox(
@@ -327,13 +303,7 @@ impl Showcase {
         } else {
             format!("{kind_label} · {detail}")
         };
-        let button_id = match index {
-            0 => "port-connect-0",
-            1 => "port-connect-1",
-            2 => "port-connect-2",
-            3 => "port-connect-3",
-            _ => "port-connect-more",
-        };
+        let button_id = format!("port-connect-{index}");
         port_row(
             &name,
             &kind_detail,
@@ -444,11 +414,7 @@ impl Showcase {
     ) -> Div {
         let display = config.display_name();
         let remove_name = display.clone();
-        let id = match index % 3 {
-            0 => "net-remove-0",
-            1 => "net-remove-1",
-            _ => "net-remove-2",
-        };
+        let id = format!("net-remove-{index}");
         div()
             .flex()
             .items_center()
@@ -484,6 +450,44 @@ impl Showcase {
         });
         let _ = self.workbench.dispatch(AppCommand::RefreshPorts);
         self.status_message = format!("已移除 {remove_name}");
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_line_signal(&mut self, is_dtr: bool, cx: &mut Context<Self>) {
+        let name = if is_dtr { "DTR" } else { "RTS" };
+        let current = if is_dtr {
+            self.serial.dtr
+        } else {
+            self.serial.rts
+        };
+        let value = !current;
+        let Some(port) = self.connected_port() else {
+            self.status_message = format!("请先连接端口再切换 {name}");
+            cx.notify();
+            return;
+        };
+        let command = if is_dtr {
+            AppCommand::SetDtr {
+                port: PortId::new(port),
+                value,
+            }
+        } else {
+            AppCommand::SetRts {
+                port: PortId::new(port),
+                value,
+            }
+        };
+        match self.workbench.dispatch(command) {
+            Ok(_) => {
+                if is_dtr {
+                    self.serial.dtr = value;
+                } else {
+                    self.serial.rts = value;
+                }
+                self.status_message = format!("{name} -> {}", if value { "开" } else { "关" });
+            }
+            Err(error) => self.status_message = format!("设置 {name} 失败：{error}"),
+        }
         cx.notify();
     }
 

@@ -31,7 +31,7 @@ mod terminal;
 
 use helpers::*;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -79,6 +79,7 @@ const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_SEND_HISTORY: usize = 100;
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
+pub(crate) const MAX_PENDING_SERIAL_BYTES: usize = 4096;
 pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
 pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
 
@@ -192,6 +193,7 @@ struct TerminalState {
     dirty_visible: bool,
     max_rows: usize,
     query: String,
+    list_height: Rc<Cell<f32>>,
 }
 
 impl Default for TerminalState {
@@ -207,6 +209,7 @@ impl Default for TerminalState {
             dirty_visible: true,
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
+            list_height: Rc::new(Cell::new(0.0)),
         }
     }
 }
@@ -245,16 +248,16 @@ impl TerminalState {
             return;
         }
         self.visible.clear();
-        let needle = self.query.to_lowercase();
+        let needle = normalized_needle(&self.query);
         for (index, row) in self.rows.iter().enumerate() {
             if !self.filter.accepts(row.direction) {
                 continue;
             }
             if !needle.is_empty()
-                && !row.text.to_lowercase().contains(&needle)
-                && !row.hex.to_lowercase().contains(&needle)
-                && !row.port.to_lowercase().contains(&needle)
-                && !row.timestamp.to_lowercase().contains(&needle)
+                && !contains_query(&row.text, &needle)
+                && !contains_query(&row.hex, &needle)
+                && !contains_query(&row.port, &needle)
+                && !contains_query(&row.timestamp, &needle)
             {
                 continue;
             }
@@ -280,6 +283,7 @@ struct LogState {
     dirty_visible: bool,
     max_rows: usize,
     query: String,
+    list_height: Rc<Cell<f32>>,
 }
 
 impl Default for LogState {
@@ -294,6 +298,7 @@ impl Default for LogState {
             dirty_visible: true,
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
+            list_height: Rc::new(Cell::new(0.0)),
         }
     }
 }
@@ -332,15 +337,15 @@ impl LogState {
             return;
         }
         self.visible.clear();
-        let needle = self.query.to_lowercase();
+        let needle = normalized_needle(&self.query);
         for (index, row) in self.rows.iter().enumerate() {
             if !self.filter.accepts(row.level) {
                 continue;
             }
             if !needle.is_empty()
-                && !row.message.to_lowercase().contains(&needle)
-                && !row.source.to_lowercase().contains(&needle)
-                && !row.timestamp.to_lowercase().contains(&needle)
+                && !contains_query(&row.message, &needle)
+                && !contains_query(&row.source, &needle)
+                && !contains_query(&row.timestamp, &needle)
             {
                 continue;
             }
@@ -446,6 +451,12 @@ impl UpdateRuntime {
     }
 }
 
+struct PendingSerialLine {
+    bytes: Vec<u8>,
+    timestamp: String,
+    last_instant: Instant,
+}
+
 struct SerialUi {
     baud_rate: String,
     data_bits: String,
@@ -478,6 +489,7 @@ struct Showcase {
     view: TransportView,
     selected_port: Option<String>,
     serial: SerialUi,
+    serial_lines: HashMap<(String, bool), PendingSerialLine>,
     settings: AppSettings,
     sender: SenderState,
     terminal: TerminalState,
@@ -491,6 +503,7 @@ struct Showcase {
     net_port_input: Entity<TextInput>,
     net_key_input: Entity<TextInput>,
     plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
+    plugin_setting_input_cache: HashMap<String, String>,
     plugin_confirm_uninstall: Option<String>,
     started: Instant,
     last_refresh: Instant,
