@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::dock::DockTree;
+#[cfg(test)]
+use crate::dock::PanelKind;
+
 /// 顶栏高度（px）。
 pub const TOP_BAR_HEIGHT: f32 = 56.0;
 /// 状态栏高度（px）。
@@ -36,15 +40,15 @@ pub struct LayoutState {
     /// 主区域占可用高度的比例，范围为 `MIN_MAIN_RATIO..=MAX_MAIN_RATIO`。
     #[serde(default = "default_ratio")]
     pub main_ratio: f32,
-    /// 当前激活的 Dock 标签：0 = 接收，1 = 日志。
-    #[serde(default)]
-    pub active_tab: usize,
     /// 设备与连接抽屉是否展开。
     #[serde(default)]
     pub devices_open: bool,
     /// 发送器区域是否可见。
     #[serde(default = "default_true")]
     pub sender_visible: bool,
+    /// 多窗格 Dock 树（标签、拆分、比例）。
+    #[serde(default)]
+    pub dock: DockTree,
 }
 
 fn default_ratio() -> f32 {
@@ -59,9 +63,9 @@ impl Default for LayoutState {
     fn default() -> Self {
         Self {
             main_ratio: DEFAULT_MAIN_RATIO,
-            active_tab: 0,
             devices_open: true,
             sender_visible: true,
+            dock: DockTree::default(),
         }
     }
 }
@@ -75,9 +79,7 @@ impl LayoutState {
             DEFAULT_MAIN_RATIO
         };
         self.main_ratio = ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO);
-        if self.active_tab > 1 {
-            self.active_tab = 0;
-        }
+        self.dock = self.dock.sanitized();
         self
     }
 }
@@ -93,8 +95,8 @@ pub struct DockGeometry {
 }
 
 pub fn dock_geometry(viewport_height: f32, main_ratio: f32, sender_visible: bool) -> DockGeometry {
-    let dock_height = (viewport_height - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT - DOCK_V_PADDING * 2.0)
-        .max(0.0);
+    let dock_height =
+        (viewport_height - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT - DOCK_V_PADDING * 2.0).max(0.0);
     let available = if sender_visible {
         (dock_height - DIVIDER_HEIGHT).max(0.0)
     } else {
@@ -203,20 +205,28 @@ mod tests {
     fn default_matches_original_layout_share() {
         let state = LayoutState::default();
         assert_eq!(state.main_ratio, DEFAULT_MAIN_RATIO);
-        assert_eq!(state.active_tab, 0);
         assert!(state.devices_open);
         assert!(state.sender_visible);
+        assert!(state.dock.active_contains(PanelKind::Terminal));
     }
 
     #[test]
     fn save_and_load_round_trip() {
         let path = temp_path("roundtrip");
-        let state = LayoutState {
+        let mut state = LayoutState {
             main_ratio: 0.58,
-            active_tab: 1,
             devices_open: false,
             sender_visible: true,
+            dock: DockTree::default(),
         };
+        state.dock.drop_tab(
+            crate::dock::TabDrag {
+                pane_id: 1,
+                panel: PanelKind::Perf,
+            },
+            1,
+            crate::dock::DropZone::Right,
+        );
         save_layout(&path, &state).expect("save should succeed");
         assert_eq!(load_layout(&path), state);
         let _ = fs::remove_file(path);
@@ -237,23 +247,23 @@ mod tests {
     fn out_of_range_values_are_sanitized() {
         let state = LayoutState {
             main_ratio: 99.0,
-            active_tab: 7,
             devices_open: true,
             sender_visible: false,
+            dock: DockTree::default(),
         }
         .sanitized();
         assert_eq!(state.main_ratio, MAX_MAIN_RATIO);
-        assert_eq!(state.active_tab, 0);
+        assert!(state.dock.active_contains(PanelKind::Terminal));
 
         let nan = LayoutState {
             main_ratio: f32::NAN,
-            active_tab: 1,
             devices_open: false,
             sender_visible: true,
+            dock: DockTree::default(),
         }
         .sanitized();
         assert_eq!(nan.main_ratio, DEFAULT_MAIN_RATIO);
-        assert_eq!(nan.active_tab, 1);
+        assert!(nan.dock.contains(PanelKind::Logs));
     }
 
     #[test]

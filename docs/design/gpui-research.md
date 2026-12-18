@@ -19,8 +19,10 @@
 - 位置：`spikes/gpui-showcase/`（独立 workspace，不修改主工程依赖与 lockfile），精确锁定 `gpui = "=0.3.0"`、`gpui_platform = "=0.3.0"`。
 - 布局对齐原工作台（`docs/design/ui-review-v2.html`）：顶栏（品牌 / 连接胶囊 / 断开 / 重连 / 更多）→ Dock（接收、日志 + 底部发送器）→ 右侧「设备与连接」抽屉 → 状态栏。
 - 自研设计系统：`src/theme.rs` 语义令牌、`src/icons.rs` 内联 SVG 图标、`src/components.rs` 自绘控件（chip、tab、checkbox、输入框、按钮），无 gpui-kit 皮肤依赖。
-- Dock 骨架（`src/layout.rs`）：主区域/发送器竖向拖拽分割（比例 0.35..0.82，对齐原默认 0.72）、发送器折叠/展开、激活标签与设备抽屉持久化到 JSON（`%APPDATA%/HardwareWorkbench/gpui-showcase-layout.json`；可用 `GPUI_SHOWCASE_LAYOUT` 覆盖），重启恢复；缺失/损坏/越界值回落默认。6 个纯逻辑单测覆盖几何、拖拽反推与原子读写。
-- 已实测交互：接收/日志切换、RX/TX/全部过滤、HEX/原始切换、暂停跟随、周期发送/DTR/RTS、抽屉开关、连接/断开、设备参数与端口列表、分割条拖拽、发送器折叠与重启恢复布局。
+- Dock 多窗格骨架（`src/layout.rs`、`src/dock.rs`）：主区域/发送器竖向拖拽分割（比例 0.35..0.82，对齐原默认 0.72）、发送器折叠/展开、激活标签与设备抽屉持久化到 JSON（`%APPDATA%/HardwareWorkbench/gpui-showcase-layout.json`；可用 `GPUI_SHOWCASE_LAYOUT` 覆盖）；多窗格树支持标签拖拽（拖到另一窗格中心合并、拖到左/右/上/下边缘二分拆分）、空窗格自动折叠、拆分条拖拽（比例 0.15..0.85）、面板全局唯一与越界清洗；「重置布局」恢复默认；重启后恢复水平/垂直拆分及比例。
+- 性能切片（`src/perf.rs`）：10 万行环形日志种子 + 后台生产线程（2k/10k/40k 行/s 三档，10ms 批次，有界通道满则整批丢弃并计入 `dropped`）；`uniform_list` 只渲染可见行；140 采样 `canvas` 波形 60Hz 自绘（实测 paused 后速率回落 0）；支持跟随尾部/暂停继续/清空。实测 40k 档显示约 40.4k 行/s、丢弃 0、环形缓冲约 10.2 MB。
+- 已实测交互：接收/日志/性能标签、RX/TX/全部过滤、HEX/原始切换、暂停跟随、周期发送/DTR/RTS、抽屉开关、连接/断开、设备参数与端口列表、发送器分割条拖拽、发送器折叠、标签拖拽合并与水平/垂直拆分、拆分条拖拽、重启恢复布局、性能面板速率切换/暂停/清空/滚动。
+- 单元测试：17 个纯逻辑用例（Dock 树操作与清洗、布局几何/持久化、环形缓冲/速率计量/生产线程行为）。
 - 视觉基线截图：`spikes/gpui-showcase/showcase.png`（1320×850）。
 - 运行：`cd spikes/gpui-showcase && cargo run`（Windows；需要 MSVC + Windows SDK）；测试：`cargo test`。
 

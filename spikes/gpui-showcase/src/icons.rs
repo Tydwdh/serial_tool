@@ -37,5 +37,8 @@ pub const CLOSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" he
 pub const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>"#;
 
 pub fn icon(source: &'static str, size: f32, color: impl Into<Hsla>) -> Svg {
-    svg().data(source.as_bytes()).size(gpui::px(size)).text_color(color)
+    svg()
+        .data(source.as_bytes())
+        .size(gpui::px(size))
+        .text_color(color)
 }
