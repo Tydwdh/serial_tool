@@ -259,26 +259,6 @@ impl DockTree {
         active_contains_node(&self.root, panel)
     }
 
-    /// 聚焦已有面板；若布局里已找不到该内置面板，则加到第一个窗格。
-    pub fn focus_or_open_panel(&mut self, panel: PanelKind) -> bool {
-        if let Some(pane) = self
-            .root
-            .panes_mut()
-            .into_iter()
-            .find(|pane| pane.tabs.contains(&panel))
-        {
-            pane.active = pane.tabs.iter().position(|tab| *tab == panel).unwrap_or(0);
-            return true;
-        }
-        let Some(pane) = self.root.panes_mut().into_iter().next() else {
-            self.reset();
-            return self.focus_or_open_panel(panel);
-        };
-        pane.tabs.push(panel);
-        pane.active = pane.tabs.len().saturating_sub(1);
-        true
-    }
-
     #[cfg(test)]
     pub fn contains(&self, panel: PanelKind) -> bool {
         contains_node(&self.root, panel)

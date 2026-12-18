@@ -1,22 +1,49 @@
 use super::*;
 
 impl Showcase {
-    pub(crate) fn port_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn port_menu(&self, cx: &mut Context<Self>, width: Pixels) -> impl IntoElement {
+        let rows: Vec<AnyElement> = if self.view.ports.is_empty() {
+            vec![
+                div()
+                    .px(px(9.))
+                    .py(px(8.))
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
+                    .child("未发现可用端口")
+                    .into_any_element(),
+            ]
+        } else {
+            let connected = self.connected_port();
+            self.view
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(index, port)| self.port_menu_row(index, port, connected.as_deref(), cx))
+                .collect()
+        };
         div()
             .occlude()
             .flex()
             .flex_col()
-            .w(px(390.))
-            .rounded(px(10.))
+            .w(width)
+            .p(px(4.))
+            .rounded(px(8.))
             .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
             .border_1()
             .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.close_port_menu(cx);
             }))
-            .child(self.port_menu_header(cx))
-            .child(self.port_menu_list(cx))
-            .child(self.port_menu_footer(cx))
+            .child(
+                div()
+                    .id("port-menu-list")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
     }
 
     pub(crate) fn close_port_menu(&mut self, cx: &mut Context<Self>) {
@@ -25,83 +52,52 @@ impl Showcase {
         cx.notify();
     }
 
-    fn port_menu_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self.serial_settings();
-        let summary = format!(
-            "{} {}{}{} · 当前 {}",
-            settings.baud_rate,
-            settings.data_bits,
-            parity_label(settings.parity),
-            settings.stop_bits,
-            self.connected_port().unwrap_or_else(|| "未连接".to_owned())
-        );
-        div()
+    fn port_menu_row(
+        &self,
+        index: usize,
+        port: &tool_application::PortView,
+        connected: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = port.label.clone();
+        let selected = self.selected_port.as_deref() == Some(name.as_str());
+        let (dot, state, color, active) = self.port_menu_visuals(&name, port, connected, selected);
+        let action_name = name.clone();
+        let mut row = div()
+            .id(format!("port-menu-row-{index}"))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(9.))
-            .border_b_1()
-            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE))
+            .gap(px(8.))
+            .h(px(32.))
+            .px(px(8.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0A)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_port_from_menu(action_name.clone(), cx);
+            }))
+            .child(div().size(px(7.)).rounded_full().bg(dot))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-                            .child("选择端口"),
-                    )
-                    .child(
-                        div()
-                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                            .text_size(px(10.))
-                            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-                            .child(summary),
-                    ),
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .font(tool_ui::theme::mono_font(FontWeight::MEDIUM))
+                    .text_size(px(12.))
+                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
+                    .child(name),
             )
-            .child(mini_button(
-                "port-menu-refresh",
-                "刷新",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    let _ = this.workbench.dispatch(AppCommand::RefreshPorts);
-                    this.status_message = "正在刷新端口…".to_owned();
-                    cx.notify();
-                }),
-            ))
-    }
-
-    fn port_menu_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let connected = self.connected_port();
-        if self.view.ports.is_empty() {
-            return div()
-                .px(px(14.))
-                .py(px(18.))
-                .text_size(px(11.))
-                .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-                .child("未发现可用端口，点击“刷新”重新扫描，或打开“设备”面板添加网络模拟串口。")
-                .into_any_element();
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(10.))
+                    .text_color(tool_ui::theme::c(color))
+                    .child(state),
+            );
+        if selected || active {
+            row = row.bg(tool_ui::theme::a(0x7C8CFF14));
         }
-        div()
-            .id("port-menu-list")
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .max_h(px(300.))
-            .overflow_y_scroll()
-            .p(px(8.))
-            .children(
-                self.view
-                    .ports
-                    .iter()
-                    .enumerate()
-                    .map(|(index, port)| self.port_menu_row(index, port, connected.as_deref(), cx)),
-            )
-            .into_any_element()
+        row.into_any_element()
     }
 
     fn port_menu_visuals(
@@ -109,7 +105,8 @@ impl Showcase {
         name: &str,
         port: &tool_application::PortView,
         connected: Option<&str>,
-    ) -> (gpui::Rgba, String, Option<(&'static str, u32)>) {
+        selected: bool,
+    ) -> (gpui::Rgba, &'static str, u32, bool) {
         let open = self.port_status(name).is_some_and(|status| status.open)
             || self
                 .view
@@ -122,7 +119,6 @@ impl Showcase {
                 .port_status(name)
                 .is_some_and(|status| status.connecting)
                 || self.selected_port.as_deref() == Some(name));
-        let selected = self.selected_port.as_deref() == Some(name);
         let is_connected = connected == Some(name);
         let dot = if is_connected || open {
             tool_ui::theme::c(tool_ui::theme::GREEN)
@@ -136,119 +132,23 @@ impl Showcase {
             tool_platform::PortKind::Network => "网络",
             tool_platform::PortKind::Unknown => "未知",
         };
-        let detail = port.detail.to_string();
-        let detail = if detail.is_empty() {
-            kind.to_owned()
-        } else {
-            format!("{kind} · {detail}")
-        };
-        let state = if is_connected {
-            Some(("已连接", tool_ui::theme::GREEN))
+        let (state, color) = if is_connected {
+            ("已连接", tool_ui::theme::GREEN)
         } else if open {
-            Some(("已打开", tool_ui::theme::GREEN))
+            ("已打开", tool_ui::theme::GREEN)
         } else if connecting {
-            Some(("连接中…", tool_ui::theme::AMBER))
+            ("连接中…", tool_ui::theme::AMBER)
         } else if selected {
-            Some(("已选", tool_ui::theme::ACCENT))
+            ("已选", tool_ui::theme::ACCENT)
         } else {
-            None
+            (kind, tool_ui::theme::TEXT_FAINT)
         };
-        (dot, detail, state)
-    }
-
-    fn port_menu_row(
-        &self,
-        index: usize,
-        port: &tool_application::PortView,
-        connected: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let name = port.label.clone();
-        let (dot, detail, state) = self.port_menu_visuals(&name, port, connected);
-        let selected = self.selected_port.as_deref() == Some(name.as_str());
-        let is_connected = connected == Some(name.as_str());
-        let action_name = name.clone();
-        let mut row = div()
-            .id(format!("port-menu-row-{index}"))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0A)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_port_from_menu(action_name.clone(), cx);
-            }))
-            .child(div().size(px(7.)).rounded_full().bg(dot))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .flex_1()
-                    .min_w(px(0.))
-                    .child(
-                        div()
-                            .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
-                            .text_size(px(12.))
-                            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-                            .child(detail),
-                    ),
-            );
-        if selected || is_connected {
-            row = row.bg(tool_ui::theme::a(0x7C8CFF14));
-        }
-        if let Some((label, color)) = state {
-            row = row.child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(tool_ui::theme::c(color))
-                    .child(label),
-            );
-        }
-        row.into_any_element()
-    }
-
-    fn port_menu_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(8.))
-            .border_t_1()
-            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE))
-            .child(
-                div()
-                    .text_size(px(10.))
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-                    .child("选择端口后点击“连接”；参数与网络端口在设备面板管理。"),
-            )
-            .child(mini_button(
-                "port-menu-manage",
-                "端口与参数",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.port_menu_open = false;
-                    this.dock.focus_or_open_panel(PanelKind::Devices);
-                    this.persist();
-                    this.status_message = "已打开“设备”面板".to_owned();
-                    cx.notify();
-                }),
-            ))
+        (dot, state, color, is_connected || open)
     }
 
     fn select_port_from_menu(&mut self, name: String, cx: &mut Context<Self>) {
         self.port_menu_open = false;
+        self.port_menu_closed_at = None;
         let already_open = self.view.ports.iter().any(|port| {
             port.label == name
                 && (self.port_status(&name).is_some_and(|status| status.open)

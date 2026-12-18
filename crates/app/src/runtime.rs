@@ -237,6 +237,7 @@ impl Showcase {
             log_export_menu: false,
             port_menu_open: false,
             port_menu_closed_at: None,
+            port_pill_bounds: Rc::new(RefCell::new(None)),
             contribution_states: HashMap::new(),
             reconnect: None,
             export_tx,

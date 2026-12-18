@@ -525,6 +525,7 @@ struct Showcase {
     log_export_menu: bool,
     port_menu_open: bool,
     port_menu_closed_at: Option<Instant>,
+    port_pill_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,

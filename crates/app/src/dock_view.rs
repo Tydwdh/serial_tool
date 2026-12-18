@@ -31,6 +31,14 @@ impl Showcase {
             .child(self.top_overlay_button("top-plugins", "插件", OverlayPage::Plugins, cx))
             .child(self.top_overlay_button("top-settings", "设置", OverlayPage::Settings, cx))
             .child(self.contributions_row("top_bar.right", cx))
+            .on_children_prepainted({
+                let store = self.port_pill_bounds.clone();
+                move |bounds, _, _| {
+                    if let Some(bounds) = bounds.first() {
+                        *store.borrow_mut() = Some(*bounds);
+                    }
+                }
+            })
     }
 
     fn top_connection_pill(
@@ -111,11 +119,22 @@ impl Showcase {
     }
 
     fn port_menu_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bounds = *self.port_pill_bounds.borrow();
+        let (position, width) = match bounds {
+            Some(bounds) => (
+                point(
+                    bounds.origin.x,
+                    bounds.origin.y + bounds.size.height + px(4.),
+                ),
+                bounds.size.width.as_f32().max(220.0),
+            ),
+            None => (point(px(14.), px(44.)), 230.0),
+        };
         deferred(
             anchored()
-                .position(point(px(14.), px(54.)))
+                .position(position)
                 .snap_to_window_with_margin(px(8.))
-                .child(self.port_menu(cx)),
+                .child(self.port_menu(cx, px(width))),
         )
     }
 
