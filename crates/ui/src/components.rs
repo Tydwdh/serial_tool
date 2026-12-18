@@ -114,9 +114,10 @@ pub fn ghost_button(
 /// 无边框文字按钮（工具栏里的「暂停跟随 / 导出 / 清空」）。
 pub fn link_button(
     id: impl Into<gpui::ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .px(px(7.))

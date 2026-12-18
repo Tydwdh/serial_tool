@@ -4,6 +4,70 @@ impl Showcase {
     pub(crate) fn terminal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.terminal.visible.len();
         let list_height = self.terminal.list_height.clone();
+        let focus = self.terminal.focus.clone();
+        let focus_right = focus.clone();
+        let mut list_area = div()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = focus_right.as_ref() {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                    this.terminal_right_click_blank(event.position, cx);
+                }),
+            )
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let height = bounds.size.height.as_f32();
+                        if (list_height.get() - height).abs() > 0.5 {
+                            list_height.set(height);
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                uniform_list(
+                    "hardware-terminal-list",
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let mut rows = Vec::with_capacity(range.len().min(96));
+                        for index in range {
+                            let Some(row_index) = this.terminal.visible.get(index).copied() else {
+                                break;
+                            };
+                            let Some(row) = this.terminal.rows.get(row_index) else {
+                                break;
+                            };
+                            rows.push(this.terminal_row(index, row, cx));
+                        }
+                        rows
+                    }),
+                )
+                .track_scroll(&self.terminal.scroll)
+                .w_full()
+                .h(px(self.terminal.list_height.get())),
+            );
+        if let Some(focus) = focus {
+            list_area = list_area
+                .track_focus(&focus)
+                .on_key_down(cx.listener(Self::terminal_key_down))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| this.terminal_end_drag()),
+                );
+        }
         div()
             .flex()
             .flex_col()
@@ -11,52 +75,10 @@ impl Showcase {
             .min_h(px(0.))
             .child(self.terminal_toolbar(cx))
             .child(self.terminal_header())
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .min_h(px(0.))
-                    .child(
-                        canvas(
-                            move |bounds, window, _| {
-                                let height = bounds.size.height.as_f32();
-                                if (list_height.get() - height).abs() > 0.5 {
-                                    list_height.set(height);
-                                    window.refresh();
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(
-                        uniform_list(
-                            "hardware-terminal-list",
-                            count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                                let mut rows = Vec::with_capacity(range.len().min(96));
-                                for index in range {
-                                    let Some(row_index) = this.terminal.visible.get(index).copied()
-                                    else {
-                                        break;
-                                    };
-                                    let Some(row) = this.terminal.rows.get(row_index) else {
-                                        break;
-                                    };
-                                    rows.push(this.terminal_row(row));
-                                }
-                                rows
-                            }),
-                        )
-                        .track_scroll(&self.terminal.scroll)
-                        .w_full()
-                        .h(px(self.terminal.list_height.get())),
-                    ),
-            )
+            .child(list_area)
+            .when_some(self.terminal.ctx_menu, |el, menu| {
+                el.child(self.terminal_context_menu_popover(menu, cx))
+            })
     }
 
     fn terminal_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -91,6 +113,17 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
                     .child(format!("{} 行 / 上限 {}", total, self.terminal.max_rows)),
             )
+            .when(self.terminal.selection.selected_count() > 0, |el| {
+                el.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(tool_ui::theme::c(CYAN))
+                        .child(format!(
+                            "已选 {} 行",
+                            self.terminal.selection.selected_count()
+                        )),
+                )
+            })
             .child(div().flex_1())
             .child(chip(
                 "term-follow",
@@ -116,15 +149,19 @@ impl Showcase {
             .when(self.term_export_menu, |el| {
                 el.child(Self::terminal_export_menu_chips(cx))
             })
-            .child(link_button(
-                "term-clear",
-                "清空",
-                cx.listener(|this, _, _, cx| {
-                    this.serial_lines.clear();
-                    this.terminal.clear();
-                    cx.notify();
-                }),
-            ))
+            .child(self.terminal_clear_button(cx))
+    }
+
+    fn terminal_clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let armed = self
+            .terminal
+            .clear_armed_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(3));
+        link_button(
+            "term-clear",
+            if armed { "确认清空" } else { "清空" },
+            cx.listener(|this, _, _, cx| this.terminal_request_clear(cx)),
+        )
     }
 
     fn terminal_filter_tabs(&self, filter: TermFilter, cx: &mut Context<Self>) -> impl IntoElement {
@@ -228,7 +265,7 @@ impl Showcase {
             .child(div().flex_1().min_w(px(0.)).child("内容"))
     }
 
-    fn terminal_row(&self, row: &TermRow) -> Div {
+    fn terminal_row(&self, index: usize, row: &TermRow, cx: &mut Context<Self>) -> Div {
         let (fg, bg, body_color) = match row.direction {
             Direction::Tx => (ACCENT_SOFT, 0x7C8CFF1F, ACCENT_SOFT),
             Direction::Rx => (CYAN, 0x5EEAD41A, TEXT_PRIMARY),
@@ -244,6 +281,11 @@ impl Showcase {
         } else {
             row.text.clone()
         };
+        let selected = self.terminal.selection.is_selected(row.id);
+        let focus = self.terminal.focus.clone();
+        let focus_left = focus.clone();
+        let focus_right = focus;
+        let row_id = row.id;
         div()
             .flex()
             .w_full()
@@ -253,6 +295,33 @@ impl Showcase {
             .flex_shrink_0()
             .px(px(14.))
             .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
+            .when(selected, |el| el.bg(tool_ui::theme::a(0x58A6FF26)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = focus_left.as_ref() {
+                        window.focus(focus, cx);
+                    }
+                    let ctrl = event.modifiers.control || event.modifiers.platform;
+                    let shift = event.modifiers.shift;
+                    this.terminal_left_press(index, ctrl, shift, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.terminal_drag_to(index) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = focus_right.as_ref() {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                    this.terminal_right_click(row_id, event.position, cx);
+                }),
+            )
             .child(
                 div()
                     .w(px(86.))
@@ -272,22 +341,23 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
                     .child(short_port(&row.port)),
             )
-            .child(
-                div()
-                    .w(px(38.))
-                    .flex_shrink_0()
-                    .child(badge(dir_label, fg, bg)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .overflow_hidden()
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(self.settings.monospace_font_size))
-                    .text_color(tool_ui::theme::c(body_color))
-                    .child(body),
-            )
+            .child(self.terminal_direction_cell(dir_label, fg, bg))
+            .child(self.terminal_body_cell(body, body_color))
+    }
+
+    fn terminal_direction_cell(&self, label: &'static str, fg: u32, bg: u32) -> Div {
+        div().w(px(38.)).flex_shrink_0().child(badge(label, fg, bg))
+    }
+
+    fn terminal_body_cell(&self, body: String, body_color: u32) -> Div {
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+            .text_size(px(self.settings.monospace_font_size))
+            .text_color(tool_ui::theme::c(body_color))
+            .child(body)
     }
 
     pub(crate) fn spawn_export(

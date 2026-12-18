@@ -29,9 +29,11 @@ mod sender;
 mod serial_controls;
 mod settings;
 mod terminal;
+mod terminal_selection;
 
 use helpers::*;
 use serial_controls::SerialParam;
+use terminal_selection::{TerminalContextMenu, TerminalSelection};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -47,10 +49,11 @@ use config::AppSettings;
 use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
 use export::ExportFormat;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyBinding, MouseButton,
-    MouseMoveEvent, Pixels, Point, Render, SharedString, Stateful, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, px, relative, size, uniform_list,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
+    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, Render, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBounds, WindowOptions, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
+    relative, size, uniform_list,
 };
 use gpui_platform::application;
 use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
@@ -197,6 +200,10 @@ struct TerminalState {
     max_rows: usize,
     query: String,
     list_height: Rc<Cell<f32>>,
+    selection: TerminalSelection,
+    ctx_menu: Option<TerminalContextMenu>,
+    focus: Option<FocusHandle>,
+    clear_armed_at: Option<Instant>,
 }
 
 impl Default for TerminalState {
@@ -213,6 +220,10 @@ impl Default for TerminalState {
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
             list_height: Rc::new(Cell::new(0.0)),
+            selection: TerminalSelection::default(),
+            ctx_menu: None,
+            focus: None,
+            clear_armed_at: None,
         }
     }
 }
@@ -266,12 +277,20 @@ impl TerminalState {
             }
             self.visible.push(index);
         }
+        let keys: Vec<u64> = self
+            .visible
+            .iter()
+            .filter_map(|index| self.rows.get(*index).map(|row| row.id))
+            .collect();
+        self.selection.sync_rows(keys);
         self.dirty_visible = false;
     }
 
     fn clear(&mut self) {
         self.rows.clear();
         self.visible.clear();
+        self.selection.clear();
+        self.ctx_menu = None;
         self.dirty_visible = false;
     }
 }

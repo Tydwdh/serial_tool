@@ -46,7 +46,9 @@ impl Showcase {
             rts: false,
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
-        let state = Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
+        let mut state =
+            Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
+        state.terminal.focus = Some(cx.focus_handle());
         Self::start_poll_loop(cx);
         state
     }
@@ -300,6 +302,7 @@ impl Showcase {
         let (stream_changed, mut received_rows) = self.drain_stream_events();
         changed |= stream_changed;
         changed |= self.drain_ui_events();
+        changed |= self.tick_terminal_clear_confirm();
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;
         received_rows |= idle_rows;
