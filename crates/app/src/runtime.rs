@@ -236,6 +236,7 @@ impl Showcase {
             term_export_menu: false,
             log_export_menu: false,
             port_menu_open: false,
+            port_menu_closed_at: None,
             contribution_states: HashMap::new(),
             reconnect: None,
             export_tx,

@@ -1,38 +1,28 @@
 use super::*;
 
 impl Showcase {
-    pub(crate) fn port_menu_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn port_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .id("port-menu-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.port_menu_open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(54.))
-                    .left(px(14.))
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .w(px(390.))
-                    .rounded(px(10.))
-                    .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
-                    .border_1()
-                    .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
-                    .child(self.port_menu_header(cx))
-                    .child(self.port_menu_list(cx))
-                    .child(self.port_menu_footer(cx)),
-            )
-            .into_any_element()
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(px(390.))
+            .rounded(px(10.))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
+            .border_1()
+            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.close_port_menu(cx);
+            }))
+            .child(self.port_menu_header(cx))
+            .child(self.port_menu_list(cx))
+            .child(self.port_menu_footer(cx))
+    }
+
+    pub(crate) fn close_port_menu(&mut self, cx: &mut Context<Self>) {
+        self.port_menu_open = false;
+        self.port_menu_closed_at = Some(Instant::now());
+        cx.notify();
     }
 
     fn port_menu_header(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1,5 +1,7 @@
 use super::*;
 
+use gpui::{anchored, deferred, point};
+
 impl Showcase {
     pub(crate) fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = !self.view.open_ports.is_empty();
@@ -56,7 +58,14 @@ impl Showcase {
             .border_color(tool_ui::theme::c(BORDER))
             .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.port_menu_open = !this.port_menu_open;
+                let just_closed = this
+                    .port_menu_closed_at
+                    .take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                this.port_menu_open = !just_closed && !this.port_menu_open;
+                if this.port_menu_open {
+                    this.port_menu_closed_at = None;
+                }
                 cx.notify();
             }))
             .child(
@@ -96,6 +105,18 @@ impl Showcase {
                 11.0,
                 tool_ui::theme::c(TEXT_MUTED),
             ))
+            .when(self.port_menu_open, |el| {
+                el.child(self.port_menu_popover(cx))
+            })
+    }
+
+    fn port_menu_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        deferred(
+            anchored()
+                .position(point(px(14.), px(54.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(self.port_menu(cx)),
+        )
     }
 
     fn top_connect_button(

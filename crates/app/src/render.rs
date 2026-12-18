@@ -68,9 +68,6 @@ impl Render for Showcase {
                 ),
             )
             .child(self.status_bar(cx))
-            .when(self.port_menu_open, |el| {
-                el.child(self.port_menu_overlay(cx))
-            })
             .when_some(self.resize, |el, target| {
                 el.child(Self::resize_overlay(target, cx))
             })

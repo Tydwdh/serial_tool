@@ -524,6 +524,7 @@ struct Showcase {
     term_export_menu: bool,
     log_export_menu: bool,
     port_menu_open: bool,
+    port_menu_closed_at: Option<Instant>,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
