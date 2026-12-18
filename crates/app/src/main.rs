@@ -30,10 +30,12 @@ mod serial_controls;
 mod settings;
 mod terminal;
 mod terminal_selection;
+mod terminal_text;
 
 use helpers::*;
 use serial_controls::SerialParam;
 use terminal_selection::{TerminalContextMenu, TerminalSelection};
+use terminal_text::TerminalTextSelection;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,10 +52,10 @@ use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
 use export::ExportFormat;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
-    Point, Render, SharedString, Stateful, TitlebarOptions, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
-    relative, size, uniform_list,
+    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Stateful, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, prelude::*, px, relative, size, uniform_list,
 };
 use gpui_platform::application;
 use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
@@ -200,8 +202,12 @@ struct TerminalState {
     max_rows: usize,
     query: String,
     list_height: Rc<Cell<f32>>,
+    list_left: Rc<Cell<f32>>,
+    char_width: Rc<Cell<f32>>,
     selection: TerminalSelection,
+    text_selection: TerminalTextSelection,
     ctx_menu: Option<TerminalContextMenu>,
+    nav_highlight: Option<(u64, Instant)>,
     focus: Option<FocusHandle>,
     clear_armed_at: Option<Instant>,
 }
@@ -220,8 +226,12 @@ impl Default for TerminalState {
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
             list_height: Rc::new(Cell::new(0.0)),
+            list_left: Rc::new(Cell::new(0.0)),
+            char_width: Rc::new(Cell::new(0.0)),
             selection: TerminalSelection::default(),
+            text_selection: TerminalTextSelection::default(),
             ctx_menu: None,
+            nav_highlight: None,
             focus: None,
             clear_armed_at: None,
         }
@@ -282,7 +292,8 @@ impl TerminalState {
             .iter()
             .filter_map(|index| self.rows.get(*index).map(|row| row.id))
             .collect();
-        self.selection.sync_rows(keys);
+        self.selection.sync_rows(keys.clone());
+        self.text_selection.sync_rows(&keys);
         self.dirty_visible = false;
     }
 
@@ -290,7 +301,9 @@ impl TerminalState {
         self.rows.clear();
         self.visible.clear();
         self.selection.clear();
+        self.text_selection.clear();
         self.ctx_menu = None;
+        self.nav_highlight = None;
         self.dirty_visible = false;
     }
 }

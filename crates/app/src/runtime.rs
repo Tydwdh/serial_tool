@@ -302,6 +302,7 @@ impl Showcase {
         let (stream_changed, mut received_rows) = self.drain_stream_events();
         changed |= stream_changed;
         changed |= self.drain_ui_events();
+        changed |= self.tick_terminal_nav_highlight();
         changed |= self.tick_terminal_clear_confirm();
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;

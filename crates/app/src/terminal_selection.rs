@@ -25,10 +25,10 @@ pub(crate) struct TerminalContextMenu {
 #[derive(Debug, Default)]
 pub(crate) struct TerminalSelection {
     selected: BTreeSet<u64>,
-    row_keys: Vec<u64>,
+    pub(crate) row_keys: Vec<u64>,
     anchor: Option<u64>,
     pointer_origin: Option<u64>,
-    pointer_active: bool,
+    pub(crate) pointer_active: bool,
     dragging: bool,
     ctrl_shift_drag: bool,
 }
@@ -182,7 +182,7 @@ fn direction_export_label(direction: Direction) -> &'static str {
     }
 }
 
-fn terminal_content(row: &TermRow, show_hex: bool) -> &str {
+pub(crate) fn terminal_content(row: &TermRow, show_hex: bool) -> &str {
     if show_hex { &row.hex } else { &row.text }
 }
 
@@ -196,7 +196,7 @@ fn terminal_full_line(row: &TermRow, show_hex: bool) -> String {
     )
 }
 
-fn terminal_full_text(rows: &[&TermRow], show_hex: bool) -> String {
+pub(crate) fn terminal_full_text(rows: &[&TermRow], show_hex: bool) -> String {
     rows.iter()
         .map(|row| terminal_full_line(row, show_hex))
         .collect::<Vec<_>>()
@@ -266,6 +266,7 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) {
         self.terminal.ctx_menu = None;
+        self.terminal.text_selection.clear();
         self.terminal.selection.begin_pointer(index, ctrl, shift);
         cx.notify();
     }
@@ -284,6 +285,7 @@ impl Showcase {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.terminal.text_selection.clear();
         if !self.terminal.selection.is_selected(row_id) {
             self.terminal.selection.select_only(row_id);
         }
@@ -300,6 +302,7 @@ impl Showcase {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.terminal.text_selection.clear();
         self.terminal.ctx_menu = Some(TerminalContextMenu {
             origin: position,
             row_id: None,
@@ -317,6 +320,7 @@ impl Showcase {
         let control = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         match (event.keystroke.key.as_str(), control) {
             ("a", true) => {
+                self.terminal.text_selection.clear();
                 self.terminal.selection.select_all();
                 self.status_message =
                     format!("已选择 {} 行", self.terminal.selection.selected_count());
@@ -324,20 +328,11 @@ impl Showcase {
                 cx.notify();
             }
             ("c", true) => {
-                let rows = self.terminal_selected_rows();
-                if rows.is_empty() {
-                    return;
-                }
-                let text = terminal_full_text(&rows, self.terminal.show_hex);
-                let count = rows.len();
-                self.copy_terminal_clipboard(
-                    text,
-                    format!("已复制 {count} 行（含时间、端口和方向）"),
-                    cx,
-                );
+                self.terminal_copy_shortcut(cx);
             }
             ("escape", _) => {
                 self.terminal.selection.clear();
+                self.terminal.text_selection.clear();
                 self.terminal.ctx_menu = None;
                 cx.notify();
             }
@@ -373,7 +368,7 @@ impl Showcase {
         expired
     }
 
-    fn terminal_selected_rows(&self) -> Vec<&TermRow> {
+    pub(crate) fn terminal_selected_rows(&self) -> Vec<&TermRow> {
         let mut rows = Vec::new();
         for (position, key) in self.terminal.selection.row_keys.iter().enumerate() {
             if !self.terminal.selection.is_selected(*key) {
@@ -396,7 +391,7 @@ impl Showcase {
             .collect()
     }
 
-    fn terminal_target_rows(&self, menu: Option<TerminalContextMenu>) -> Vec<&TermRow> {
+    pub(crate) fn terminal_target_rows(&self, menu: Option<TerminalContextMenu>) -> Vec<&TermRow> {
         let selected = self.terminal_selected_rows();
         if !selected.is_empty() {
             return selected;
@@ -412,7 +407,12 @@ impl Showcase {
             .collect()
     }
 
-    fn copy_terminal_clipboard(&mut self, text: String, feedback: String, cx: &mut Context<Self>) {
+    pub(crate) fn copy_terminal_clipboard(
+        &mut self,
+        text: String,
+        feedback: String,
+        cx: &mut Context<Self>,
+    ) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.status_message = feedback;
         self.terminal.ctx_menu = None;

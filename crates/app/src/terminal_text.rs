@@ -1,0 +1,411 @@
+use super::*;
+use crate::terminal_selection::{terminal_content, terminal_full_text};
+
+/// 正文列的起始 x 偏移：行左右内边距 14、元数据列宽 86/54/38 与三个 9px 间距。
+const BODY_X_OFFSET: f32 = 14.0 + 86.0 + 9.0 + 54.0 + 9.0 + 38.0 + 9.0;
+const NAV_HIGHLIGHT_DURATION: f32 = 1.5;
+const NAV_HIGHLIGHT_FADE: f32 = 0.3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TextPoint {
+    row_id: u64,
+    offset: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TerminalTextSelection {
+    anchor: Option<TextPoint>,
+    focus: Option<TextPoint>,
+    dragging: bool,
+    moved: bool,
+}
+
+impl TerminalTextSelection {
+    pub(crate) fn sync_rows(&mut self, keys: &[u64]) {
+        let visible = |point: TextPoint| keys.contains(&point.row_id);
+        if self.anchor.is_some_and(|point| !visible(point))
+            || self.focus.is_some_and(|point| !visible(point))
+        {
+            self.clear();
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.anchor = None;
+        self.focus = None;
+        self.dragging = false;
+        self.moved = false;
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub(crate) fn begin(&mut self, point: TextPoint) {
+        self.anchor = Some(point);
+        self.focus = Some(point);
+        self.dragging = true;
+        self.moved = false;
+    }
+
+    pub(crate) fn update(&mut self, point: TextPoint) -> bool {
+        if !self.dragging || self.focus == Some(point) {
+            return false;
+        }
+        self.focus = Some(point);
+        if self.anchor != Some(point) {
+            self.moved = true;
+        }
+        true
+    }
+
+    /// 结束字符拖选；若只是原地点击文本（未拖动），返回待整行选中的行 id。
+    pub(crate) fn release(&mut self) -> Option<u64> {
+        if !self.dragging {
+            return None;
+        }
+        self.dragging = false;
+        if self.moved {
+            return None;
+        }
+        let row_id = self.anchor.map(|point| point.row_id);
+        self.clear();
+        row_id
+    }
+
+    fn points(&self) -> Option<(TextPoint, TextPoint)> {
+        Some((self.anchor?, self.focus?))
+    }
+}
+
+fn char_is_wide(ch: char) -> bool {
+    let code = ch as u32;
+    matches!(code,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1FAFF
+        | 0x20000..=0x3FFFD
+    )
+}
+
+fn text_total_width(text: &str, char_width: f32) -> f32 {
+    text.chars()
+        .map(|ch| if char_is_wide(ch) { 2.0 } else { 1.0 })
+        .sum::<f32>()
+        * char_width
+}
+
+fn offset_for_x(text: &str, x: f32, char_width: f32, clamp: bool) -> Option<usize> {
+    let total = text_total_width(text, char_width);
+    if !clamp && (total <= 0.0 || x < 0.0 || x > total) {
+        return None;
+    }
+    let x = x.clamp(0.0, total);
+    let mut cursor = 0.0;
+    let mut byte = 0;
+    for ch in text.chars() {
+        let width = if char_is_wide(ch) { 2.0 } else { 1.0 } * char_width;
+        if x < cursor + width {
+            return Some(if x < cursor + width * 0.5 {
+                byte
+            } else {
+                byte + ch.len_utf8()
+            });
+        }
+        cursor += width;
+        byte += ch.len_utf8();
+    }
+    Some(text.len())
+}
+
+fn clamp_char_boundary(text: &str, offset: usize, round_up: bool) -> usize {
+    let mut offset = offset.min(text.len());
+    if round_up {
+        while offset < text.len() && !text.is_char_boundary(offset) {
+            offset += 1;
+        }
+    } else {
+        while offset > 0 && !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+    }
+    offset
+}
+
+impl Showcase {
+    fn terminal_row_by_id(&self, row_id: u64) -> Option<&TermRow> {
+        self.terminal
+            .rows
+            .binary_search_by_key(&row_id, |row| row.id)
+            .ok()
+            .and_then(|index| self.terminal.rows.get(index))
+    }
+
+    fn terminal_text_point_at(
+        &self,
+        row_id: u64,
+        position: Point<Pixels>,
+        clamp: bool,
+    ) -> Option<TextPoint> {
+        let row = self.terminal_row_by_id(row_id)?;
+        let text = terminal_content(row, self.terminal.show_hex);
+        let char_width = self.terminal.char_width.get();
+        let char_width = if char_width > 0.0 {
+            char_width
+        } else {
+            self.settings.monospace_font_size * 0.6
+        };
+        let x = position.x.as_f32() - (self.terminal.list_left.get() + BODY_X_OFFSET);
+        let offset = offset_for_x(text, x, char_width, clamp)?;
+        Some(TextPoint { row_id, offset })
+    }
+
+    fn terminal_text_bounds(&self) -> Option<(usize, TextPoint, usize, TextPoint)> {
+        let (anchor, focus) = self.terminal.text_selection.points()?;
+        let keys = &self.terminal.selection.row_keys;
+        let anchor_pos = keys.iter().position(|key| *key == anchor.row_id)?;
+        let focus_pos = keys.iter().position(|key| *key == focus.row_id)?;
+        if anchor_pos < focus_pos || (anchor_pos == focus_pos && anchor.offset <= focus.offset) {
+            Some((anchor_pos, anchor, focus_pos, focus))
+        } else {
+            Some((focus_pos, focus, anchor_pos, anchor))
+        }
+    }
+
+    pub(crate) fn terminal_text_range_for_row(
+        &self,
+        row_id: u64,
+    ) -> Option<std::ops::Range<usize>> {
+        let (start_pos, start, end_pos, end) = self.terminal_text_bounds()?;
+        let row_pos = self
+            .terminal
+            .selection
+            .row_keys
+            .iter()
+            .position(|key| *key == row_id)?;
+        if row_pos < start_pos || row_pos > end_pos {
+            return None;
+        }
+        let row = self.terminal_row_by_id(row_id)?;
+        let len = terminal_content(row, self.terminal.show_hex).len();
+        let (first, last) = if start_pos == end_pos {
+            (start.offset.min(len), end.offset.min(len))
+        } else if row_pos == start_pos {
+            (start.offset.min(len), len)
+        } else if row_pos == end_pos {
+            (0, end.offset.min(len))
+        } else {
+            (0, len)
+        };
+        let first = clamp_char_boundary(terminal_content(row, self.terminal.show_hex), first, true);
+        let last = clamp_char_boundary(terminal_content(row, self.terminal.show_hex), last, false);
+        if first < last {
+            Some(first..last)
+        } else {
+            None
+        }
+    }
+
+    fn terminal_selected_text(&self) -> Option<String> {
+        let (start_pos, start, end_pos, end) = self.terminal_text_bounds()?;
+        let mut parts = Vec::new();
+        for position in start_pos..=end_pos {
+            let Some(row_id) = self.terminal.selection.row_keys.get(position).copied() else {
+                continue;
+            };
+            let Some(row) = self.terminal_row_by_id(row_id) else {
+                continue;
+            };
+            let text = terminal_content(row, self.terminal.show_hex);
+            let len = text.len();
+            let (first, last) = if start_pos == end_pos {
+                (start.offset.min(len), end.offset.min(len))
+            } else if position == start_pos {
+                (start.offset.min(len), len)
+            } else if position == end_pos {
+                (0, end.offset.min(len))
+            } else {
+                (0, len)
+            };
+            let first = clamp_char_boundary(text, first, true);
+            let last = clamp_char_boundary(text, last, false);
+            if first < last {
+                parts.push(text[first..last].to_owned());
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n"))
+        }
+    }
+
+    pub(crate) fn terminal_row_mouse_down(
+        &mut self,
+        index: usize,
+        row_id: u64,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.click_count >= 2 {
+            self.terminal_navigate_to_row(row_id, cx);
+            return;
+        }
+        if let Some(point) = self.terminal_text_point_at(row_id, event.position, false) {
+            self.terminal.selection.clear();
+            self.terminal.ctx_menu = None;
+            self.terminal.text_selection.begin(point);
+            cx.notify();
+        } else {
+            let ctrl = event.modifiers.control || event.modifiers.platform;
+            self.terminal.text_selection.clear();
+            self.terminal_left_press(index, ctrl, event.modifiers.shift, cx);
+        }
+    }
+
+    pub(crate) fn terminal_row_pointer_move(
+        &mut self,
+        index: usize,
+        row_id: u64,
+        position: Point<Pixels>,
+    ) -> bool {
+        if self.terminal.text_selection.is_dragging() {
+            let Some(point) = self.terminal_text_point_at(row_id, position, true) else {
+                return false;
+            };
+            return self.terminal.text_selection.update(point);
+        }
+        self.terminal_drag_to(index)
+    }
+
+    pub(crate) fn terminal_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(row_id) = self.terminal.text_selection.release() {
+            self.terminal.selection.select_only(row_id);
+            self.terminal.text_selection.clear();
+            cx.notify();
+            return;
+        }
+        let was_dragging = self.terminal.selection.pointer_active;
+        self.terminal_end_drag();
+        if was_dragging {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn terminal_navigate_to_row(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        self.terminal.query.clear();
+        self.terminal.filter = TermFilter::All;
+        self.terminal.dirty_visible = true;
+        self.terminal.auto_follow = false;
+        self.terminal.ctx_menu = None;
+        self.terminal.text_selection.clear();
+        self.term_search.update(cx, |input, cx| {
+            input.set_text_silent(String::new(), cx);
+        });
+        self.terminal.rebuild_visible();
+        let position = self.terminal.visible.iter().position(|index| {
+            self.terminal
+                .rows
+                .get(*index)
+                .is_some_and(|row| row.id == row_id)
+        });
+        if let Some(position) = position {
+            self.terminal
+                .scroll
+                .scroll_to_item_strict(position, gpui::ScrollStrategy::Center);
+            self.terminal.nav_highlight = Some((row_id, Instant::now()));
+        } else {
+            self.terminal.nav_highlight = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn terminal_navigation_bg(&self, row_id: u64) -> Option<gpui::Rgba> {
+        let (target, start) = self.terminal.nav_highlight?;
+        if target != row_id {
+            return None;
+        }
+        let elapsed = start.elapsed().as_secs_f32();
+        if elapsed >= NAV_HIGHLIGHT_DURATION {
+            return None;
+        }
+        let alpha = if elapsed > NAV_HIGHLIGHT_DURATION - NAV_HIGHLIGHT_FADE {
+            ((NAV_HIGHLIGHT_DURATION - elapsed) / NAV_HIGHLIGHT_FADE).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha = (70.0 * alpha).round() as u32;
+        Some(tool_ui::theme::a(0x4FC1FF00 | alpha))
+    }
+
+    pub(crate) fn tick_terminal_nav_highlight(&mut self) -> bool {
+        let Some((_, start)) = self.terminal.nav_highlight else {
+            return false;
+        };
+        if start.elapsed() >= Duration::from_secs_f32(NAV_HIGHLIGHT_DURATION) {
+            self.terminal.nav_highlight = None;
+        }
+        true
+    }
+
+    pub(crate) fn terminal_copy_shortcut(&mut self, cx: &mut Context<Self>) {
+        if self.terminal.selection.selected_count() > 0 {
+            let rows = self.terminal_selected_rows();
+            let text = terminal_full_text(&rows, self.terminal.show_hex);
+            let count = rows.len();
+            self.copy_terminal_clipboard(
+                text,
+                format!("已复制 {count} 行（含时间、端口和方向）"),
+                cx,
+            );
+            return;
+        }
+        if let Some(text) = self.terminal_selected_text() {
+            self.terminal.text_selection.clear();
+            self.copy_terminal_clipboard(text, "已复制所选文本".to_owned(), cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offset_for_x_maps_ascii_wide_and_clamped_offsets() {
+        assert_eq!(offset_for_x("ABC", 0.0, 10.0, false), Some(0));
+        assert_eq!(offset_for_x("ABC", 4.0, 10.0, false), Some(0));
+        assert_eq!(offset_for_x("ABC", 6.0, 10.0, false), Some(1));
+        assert_eq!(offset_for_x("ABC", 30.0, 10.0, false), Some(3));
+        assert_eq!(offset_for_x("ABC", 99.0, 10.0, false), None);
+        assert_eq!(offset_for_x("中A", 15.0, 10.0, false), Some(3));
+        assert_eq!(offset_for_x("A", 99.0, 10.0, true), Some(1));
+    }
+
+    #[test]
+    fn text_selection_release_selects_row_only_without_drag() {
+        let p1 = TextPoint {
+            row_id: 7,
+            offset: 1,
+        };
+        let p2 = TextPoint {
+            row_id: 7,
+            offset: 3,
+        };
+        let mut sel = TerminalTextSelection::default();
+        sel.begin(p1);
+        assert_eq!(sel.release(), Some(7));
+        assert!(sel.points().is_none());
+        sel.begin(p1);
+        assert!(sel.update(p2));
+        assert_eq!(sel.release(), None);
+        assert_eq!(sel.points(), Some((p1, p2)));
+        sel.sync_rows(&[8]);
+        assert!(sel.points().is_none());
+    }
+}

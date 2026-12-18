@@ -28,6 +28,7 @@ impl Showcase {
         let term_query = self.term_search.read(cx).value().to_owned();
         if term_query != self.terminal.query {
             self.terminal.set_query(term_query);
+            self.terminal.text_selection.clear();
             changed = true;
         }
         let log_query = self.log_search.read(cx).value().to_owned();
