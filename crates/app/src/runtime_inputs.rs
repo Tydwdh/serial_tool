@@ -29,11 +29,11 @@ impl Showcase {
     }
 
     fn sync_sender_enter(&mut self, cx: &Context<Self>) -> bool {
-        let enter_count = self.sender.input.read(cx).enter_count();
-        if enter_count == self.sender.last_enter_count {
+        let submit_count = self.sender.input.read(cx).submit_count();
+        if submit_count == self.sender.last_submit_count {
             return false;
         }
-        self.sender.last_enter_count = enter_count;
+        self.sender.last_submit_count = submit_count;
         if let Err(error) = self.send_from_input(cx) {
             self.status_message = error;
         }

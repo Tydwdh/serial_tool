@@ -106,9 +106,10 @@ impl Showcase {
 
     fn create_initial_inputs(cx: &mut Context<Self>, settings: &AppSettings) -> InitialInputs {
         let sender = cx.new(|cx| {
-            TextInput::new("输入指令后回车发送", "", cx)
+            TextInput::new("输入指令（Enter 换行，Ctrl+Enter 发送）", "", cx)
                 .mono()
                 .font_size(px(12.5))
+                .multiline()
         });
         let baud = cx.new({
             let value = settings.baud_rate.clone();
@@ -164,7 +165,7 @@ impl Showcase {
             periodic_count: 0,
             periodic_next: None,
             show_history: false,
-            last_enter_count: 0,
+            last_submit_count: 0,
         }
     }
 

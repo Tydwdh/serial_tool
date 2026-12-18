@@ -7,11 +7,13 @@
 ### GPUI 迁移
 
 - 新增 `tool-ui` 设计系统 crate（语义令牌与主题 JSON/内置继承、内联 SVG 图标、无状态组件、
-  支持 IME/UTF-16 选区/剪贴板的单行文本输入）与 `hardware-workbench-gpui` 组合根；
+  支持 IME/UTF-16 选区/剪贴板的单行与多行文本输入）与 GPUI 组合根；
   **唯一默认入口切换到 GPUI**；旧的 eframe/egui 组合根、`tool-panels`、`vendor/egui_tiles`
   及对应依赖已移除，`crates/app` 现为 GPUI 组合根（二进制 `hardware-workbench-app`）。
 - GPUI 壳复用 `tool-application::Workbench` 与 `DataBus`：真实串口/网络端口、连接/断开/RX/TX、
-  系统日志、DTR/RTS、自动重连、文本/HEX 发送、行尾符、周期发送、发送历史、波特率与串口参数。
+  系统日志、DTR/RTS、自动重连、文本/HEX 发送、行尾符、周期发送、发送历史、波特率与串口参数；
+  发送器输入框支持多行编辑：Enter 插入换行并自动扩展行高（最多 5 行后内部滚动），
+  Ctrl+Enter 才提交发送，粘贴保留多行内容。
 - 顶栏、启动品牌块移除、状态栏与插件 UI contribution（`top_bar.*` / `status_bar.*` / `send.toolbar`）。
 - 自研多窗格 Dock 与接收/日志/设备/发送器面板；搜索、级别/方向过滤、跟随、清空、TXT/CSV/JSON
   导出（后台线程选择保存路径）、虚拟列表、Dock 拖拽合并/水平垂直拆分/拆分条/折叠/重置布局。

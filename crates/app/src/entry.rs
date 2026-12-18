@@ -78,6 +78,8 @@ fn run_gpui() {
             KeyBinding::new("delete", Delete, Some("TextInput")),
             KeyBinding::new("left", Left, Some("TextInput")),
             KeyBinding::new("right", Right, Some("TextInput")),
+            KeyBinding::new("up", Up, Some("TextInput")),
+            KeyBinding::new("down", Down, Some("TextInput")),
             KeyBinding::new("shift-left", SelectLeft, Some("TextInput")),
             KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
             KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
@@ -87,6 +89,7 @@ fn run_gpui() {
             KeyBinding::new("home", Home, Some("TextInput")),
             KeyBinding::new("end", End, Some("TextInput")),
             KeyBinding::new("enter", Enter, Some("TextInput")),
+            KeyBinding::new("ctrl-enter", Submit, Some("TextInput")),
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
         ]);
         let bounds = Bounds::centered(

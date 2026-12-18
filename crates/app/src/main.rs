@@ -66,8 +66,8 @@ use tool_ui::components::{
 use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::text_input::{
-    Backspace, Copy, Cut, Delete, End, Enter, Home, Left, Paste, Right, SelectAll, SelectLeft,
-    SelectRight, ShowCharacterPalette,
+    Backspace, Copy, Cut, Delete, Down, End, Enter, Home, Left, Paste, Right, SelectAll,
+    SelectLeft, SelectRight, ShowCharacterPalette, Submit, Up,
 };
 use tool_ui::theme::{
     ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BORDER, BORDER_STRONG, BORDER_SUBTLE, CYAN,
@@ -363,7 +363,7 @@ struct SenderState {
     periodic_count: u64,
     periodic_next: Option<Instant>,
     show_history: bool,
-    last_enter_count: u64,
+    last_submit_count: u64,
 }
 
 struct MarketplaceInstallJob {
