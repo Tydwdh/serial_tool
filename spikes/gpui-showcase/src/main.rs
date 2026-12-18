@@ -6,11 +6,13 @@
 
 mod components;
 mod icons;
+mod layout;
 mod theme;
 
 use gpui::{
-    App, Bounds, Context, Div, FontWeight, Render, SharedString, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient, prelude::*, px, size,
+    App, Bounds, Context, Div, FontWeight, MouseButton, MouseMoveEvent, Render, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient,
+    prelude::*, px, size,
 };
 use gpui_platform::application;
 
@@ -20,8 +22,8 @@ use components::{
 };
 use icons::icon;
 use theme::{
-    ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BG_SIDEBAR, BORDER, BORDER_SUBTLE, CYAN,
-    GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BG_SIDEBAR, BORDER, BORDER_STRONG,
+    BORDER_SUBTLE, CYAN, GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 struct TermLine {
@@ -87,14 +89,18 @@ struct Showcase {
     rts: bool,
     auto_reconnect: bool,
     selected_row: Option<usize>,
+    main_ratio: f32,
+    sender_visible: bool,
+    resizing: bool,
 }
 
 impl Showcase {
     fn new() -> Self {
+        let saved = layout::load_layout(&layout::layout_path());
         Self {
             connected: true,
-            devices_open: true,
-            active_panel: 0,
+            devices_open: saved.devices_open,
+            active_panel: saved.active_tab,
             filter: 0,
             show_hex: false,
             show_raw: false,
@@ -106,6 +112,24 @@ impl Showcase {
             rts: false,
             auto_reconnect: true,
             selected_row: Some(0),
+            main_ratio: saved.main_ratio,
+            sender_visible: saved.sender_visible,
+            resizing: false,
+        }
+    }
+
+    fn snapshot(&self) -> layout::LayoutState {
+        layout::LayoutState {
+            main_ratio: self.main_ratio,
+            active_tab: self.active_panel,
+            devices_open: self.devices_open,
+            sender_visible: self.sender_visible,
+        }
+    }
+
+    fn persist(&self) {
+        if let Err(error) = layout::save_layout(&layout::layout_path(), &self.snapshot()) {
+            eprintln!("保存 GPUI showcase 布局失败：{error}");
         }
     }
 
@@ -189,6 +213,7 @@ impl Showcase {
                     .hover(|style| style.border_color(theme::c(theme::BORDER_STRONG)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.devices_open = !this.devices_open;
+                        this.persist();
                         cx.notify();
                     }))
                     .child(
@@ -253,6 +278,7 @@ impl Showcase {
                                 active_panel == 0,
                                 cx.listener(|this, _, _, cx| {
                                     this.active_panel = 0;
+                                    this.persist();
                                     cx.notify();
                                 }),
                             ))
@@ -262,6 +288,7 @@ impl Showcase {
                                 active_panel == 1,
                                 cx.listener(|this, _, _, cx| {
                                     this.active_panel = 1;
+                                    this.persist();
                                     cx.notify();
                                 }),
                             )),
@@ -578,6 +605,87 @@ impl Showcase {
             )
     }
 
+    fn divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let resizing = self.resizing;
+        div()
+            .id("dock-divider")
+            .group("dock-divider")
+            .w_full()
+            .h(px(layout::DIVIDER_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.resizing = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(if resizing {
+                        theme::c(ACCENT)
+                    } else {
+                        theme::c(BORDER_SUBTLE)
+                    })
+                    .group_hover("dock-divider", |style| style.bg(theme::c(ACCENT))),
+            )
+    }
+
+    fn collapsed_sender_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sender-expand")
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(layout::COLLAPSED_SENDER_HEIGHT))
+            .flex_shrink_0()
+            .px(px(12.))
+            .rounded(px(theme::RADIUS_MD))
+            .bg(theme::c(theme::BG_PANEL))
+            .border_1()
+            .border_color(theme::c(BORDER_SUBTLE))
+            .cursor_pointer()
+            .hover(|style| {
+                style
+                    .bg(theme::c(theme::BG_ELEVATED))
+                    .border_color(theme::c(BORDER_STRONG))
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.sender_visible = true;
+                this.persist();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .text_size(px(11.5))
+                    .font(theme::ui_font(FontWeight::SEMIBOLD))
+                    .text_color(theme::c(TEXT_SECONDARY))
+                    .child(icon(icons::SEND, 12.5, theme::c(TEXT_MUTED)))
+                    .child("发送器已折叠"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::c(TEXT_MUTED))
+                    .child("展开")
+                    .child(icon(icons::CHEVRON_UP, 11.0, theme::c(TEXT_MUTED))),
+            )
+    }
+
     fn sender_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sender_hex = self.sender_hex;
         let crlf = self.crlf;
@@ -585,8 +693,7 @@ impl Showcase {
         let dtr = self.dtr;
         let rts = self.rts;
         card()
-            .h(px(272.))
-            .flex_shrink_0()
+            .size_full()
             .child(
                 div()
                     .flex()
@@ -666,7 +773,16 @@ impl Showcase {
                         }),
                     ))
                     .child(div().flex_1())
-                    .child(icon_button("send-collapse", icons::CHEVRON_DOWN, false, |_, _, _| {})),
+                    .child(icon_button(
+                        "send-collapse",
+                        icons::CHEVRON_DOWN,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.sender_visible = false;
+                            this.persist();
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(
                 // 编辑区
@@ -831,6 +947,7 @@ impl Showcase {
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.devices_open = false;
+                            this.persist();
                             cx.notify();
                         }),
                     )),
@@ -1021,8 +1138,11 @@ impl Showcase {
 }
 
 impl Render for Showcase {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport_height = window.viewport_size().height.as_f32();
+        let geometry = layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible);
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1044,15 +1164,50 @@ impl Render for Showcase {
                             .min_w(px(0.))
                             .min_h(px(0.))
                             .px(px(14.))
-                            .py(px(9.))
-                            .gap(px(9.))
+                            .py(px(layout::DOCK_V_PADDING))
                             .overflow_hidden()
                             .child(self.dock_panel(cx))
-                            .child(self.sender_panel(cx)),
+                            .when(self.sender_visible, |el| {
+                                el.child(self.divider(cx)).child(
+                                    div()
+                                        .h(px(geometry.sender_height))
+                                        .flex_shrink_0()
+                                        .child(self.sender_panel(cx)),
+                                )
+                            })
+                            .when(!self.sender_visible, |el| {
+                                el.child(self.collapsed_sender_bar(cx))
+                            }),
                     )
                     .when(self.devices_open, |el| el.child(self.devices_drawer(cx))),
             )
             .child(self.status_bar())
+            .when(self.resizing, |el| {
+                // 拖拽期间用透明遮罩接管指针，指针移出分割条也不会丢失拖拽。
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .cursor_row_resize()
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                            let viewport_height = window.viewport_size().height.as_f32();
+                            this.main_ratio = layout::ratio_from_pointer(
+                                event.position.y.as_f32(),
+                                viewport_height,
+                            );
+                            cx.notify();
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.resizing = false;
+                                this.persist();
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
     }
 }
 
