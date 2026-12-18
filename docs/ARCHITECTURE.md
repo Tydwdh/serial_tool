@@ -13,22 +13,19 @@
 | `tool-platform` | 平台抽象：存储、native 端点 | `crates/platform/src/lib.rs` |
 | `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口 | `crates/transport/src/lib.rs` |
 | `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench/` |
-| `tool-panels` | egui 面板（View 返回 Action）+ dock 布局模型 | `crates/panels/src/lib.rs` |
 | `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
 | `tool-plugin-api` | 插件契约：`PluginValue` / 权限 / `ctx` 规则 | `crates/plugin_api/src/lib.rs` |
 | `tool-marketplace` | 市场索引、SHA256 校验安装 | `crates/marketplace/src/lib.rs` |
 | `tool-updater` | 自动更新（检查/下载/校验/提权 helper/回滚） | `crates/updater/src/lib.rs` |
 | `tool-testing` | 测试报告模型 + 场景 DSL | `crates/testing/src/lib.rs` |
-| `hardware-workbench-app` | eframe 壳：组合根、dock、主题、配置 | `crates/app/src/app/mod.rs` |
-| `tool-ui` | GPUI 设计系统：语义令牌、内联 SVG 图标、无状态组件 | `crates/ui/src/lib.rs` |
-| `hardware-workbench-gpui` | GPUI 组合根（并行迁移）：复用 `Workbench`/`DataBus`，原生串口收发、多窗格 Dock、布局持久化 | `crates/gpui_app/src/main.rs` |
-| `vendor/egui_tiles` | 打补丁的 dock 布局库（§12） | `vendor/egui_tiles/src/lib.rs` |
+| `hardware-workbench-app` | GPUI 组合根：工作台 UI、动态插件面板、多窗格 Dock、主题/配置/日志与更新 helper | `crates/app/src/main.rs` |
+| `tool-ui` | GPUI 设计系统：语义令牌、内联 SVG 图标、无状态组件、IME 文本输入 | `crates/ui/src/lib.rs` |
 
 依赖方向（粗）：
 
 ```text
-crates/app ──────────> crates/panels ─────────> crates/application
+crates/app ──────────> crates/ui ──────────────> crates/application
      │                                              │
      └──────────────────────────────────────────────┤
                                                     ├─> transport（本地/网络/虚拟串口）
@@ -40,15 +37,13 @@ crates/app ──────────> crates/panels ───────�
 
 边界规则由测试守卫（改 `Cargo.toml` 之前先看它们）：
 
-- 非 presentation crate 不得依赖 UI/窗口库（egui/eframe/egui_tiles/rfd 等），也不得反向依赖
-  presentation 层；presentation = `tool-panels` + `hardware-workbench-app` +
-  `tool-ui` + `hardware-workbench-gpui`（`crates/application/tests/architecture.rs`）。
+- 非 presentation crate 不得依赖 UI/窗口库（egui/eframe/gpui/rfd 等），也不得反向依赖
+  presentation 层；presentation = `tool-ui` + `hardware-workbench-app`
+  （`crates/application/tests/architecture.rs`）。
   判定基于**解析后的真实依赖名**，覆盖
   `{ package = ... }` 重命名、`[target.*]` 段与根清单 `alias.workspace = true` 继承的写法。
-- `tool-panels` 不得直连领域 crate（transport/extension/lua_host/marketplace/updater 等），
-  必须经 `tool-application` 的 DTO；`hardware-workbench-app` 不得直连 `tool-extension`/`tool-testing`
-  （`crates/app/tests/architecture.rs`）。两份守卫 `#[path]` 引同一份判定实现（`crates/app/tests/manifest_deps.rs`），
-  修一处漏洞另一处不会仍可绕过。
+- 历史 eframe / egui / `tool-panels` / `vendor/egui_tiles` 已移除；架构守卫保留 `egui` 等禁令
+  以防回流。
 - 还有一类**源码形状守卫**钉住 native 侧无法在运行期驱动的形状（端口条目投影），
   以及一条禁止 wasm 目标回流的守卫——见同一测试文件。
 
@@ -77,16 +72,15 @@ crates/app ──────────> crates/panels ───────�
 | lossy_bounded（丢新） | 满则丢新并计数 | UI 面板（chart/gauge/attitude 等）、插件、`UiEventSubscriptions` |
 | ring_bounded（丢旧） | 环形覆盖最旧 | Terminal / Log |
 
-- 高频路径两个常数（`crates/panels/src/lib.rs`）：每帧最多消化 `MAX_INGEST_PER_FRAME = 500`；
-  Terminal/Log 事件缓冲 `MESSAGE_EVENT_BUFFER_CAPACITY = 65536`。
-- `RepaintWaker`（`crates/transport/src/lib.rs`）：worker 发布后唤醒 egui 重绘。
+- 高频路径每 tick 有界消费：GPUI 动态面板每类事件每 tick 最多 64/128 条；Terminal/Log 缓冲与显示上限
+  由应用设置控制（`crates/app/src/config.rs`）。
 - 全仓只有这一个总线；任务/串口命令的一次性完成通道不算第二总线。
 
 ## 4. 线程与并发模型
 
 - 每个打开的串口 = 一个 worker 线程 + 有界写队列 + `SerialCommand` FIFO（Write/SetDtr/SetRts 同队列，
   完成回执携带 `io::Error` kind）；`AliveGuard` 保证 panic 时清存活标志，`reap_closing` / `reap_dead_ports`
-  回收僵尸。`TransportManager` 刻意无 `Drop`——唯一安全关闭点是 `WorkbenchApp::drop → close_serial`。
+  回收僵尸。`TransportManager` 刻意无 `Drop`——唯一安全关闭点是 `Showcase::drop → shutdown_serial`。
 - 后台任务跑在 `TaskManager` 的 worker 线程；重活按端口键在 `spawn_ordered` 队列里串行。
 - 插件：每个插件一个线程 + mlua（§7）。
 - 主线程是 egui：UI 状态只在帧内读写，后台只能通过总线/任务回执交接。
@@ -135,38 +129,30 @@ crates/app ──────────> crates/panels ───────�
   runtime（`lua`）/权限/contributions、enable/disable 生命周期、事件泵
   （`ui.*`/`log.*`/`plugin.command.*` 恒转发）、诊断中文化。
 - UI 集成：`contributes`（commands / ui slots / panels / settings）声明式 + `ui.*` 总线事件
-  （动态面板由 `crates/panels/src/dynamic` 消费）；市场安装见 `crates/marketplace`。
+  （动态面板由 `crates/app/src/dynamic` 消费）；市场安装见 `crates/marketplace`。
 - 清单与 API 参考见 [plugins/](plugins/README.md)。
 
-## 8. native 组合根与 GPUI 并行迁移
+## 8. native 组合根（GPUI）
 
-- 组合根：`crates/application/src/workbench/` + `crates/app`（eframe 壳）。
+- 组合根：`crates/application/src/workbench/` + `crates/app`（GPUI 壳，设计系统在 `crates/ui`）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
-- 默认入口：`cargo run` 构建 `crates/gpui_app`（`hardware-workbench-gpui`，设计系统在 `crates/ui`）。
-  设置与插件管理以模态浮层打开；布局/设置写入 `HardwareWorkbench/gpui-workspace.json`，首次启动迁移旧
-  `workspace.json` 的可识别字段与 Dock 布局。
-- 兼容期保留：`crates/app`（egui 壳）+ `crates/panels` + `vendor/egui_tiles` 仍可用
-  `cargo run -p hardware-workbench-app` 显式构建；动态插件面板已由 GPUI 宿主
-  `crates/gpui_app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 事件并提供表单、图表、仪表盘、
-  姿态、表格与文件选择桥，旧壳仅作为兼容回退，待测试与发布切换后删除。
-- **并行 GPUI 组合根**：`crates/gpui_app`（`hardware-workbench-gpui`）复用同一
-  `tool-application::Workbench` 与 `DataBus`，使用 `tool-ui` 设计系统与自研多窗格 Dock；
-  当前接入真实串口枚举/连接/断开/收发/DTR/RTS、接收/日志/设备/发送器、布局持久化
-  （独立 `gpui-workspace.json`，不覆盖 egui `workspace.json`）。默认 `cargo run` 启动 GPUI 壳，
-  旧 egui 壳仅在兼容期显式构建。
+- 入口：`cargo run` 启动 `hardware-workbench-app`（`crates/app`）；设置与插件管理以模态浮层打开；
+  布局/设置写入 `HardwareWorkbench/gpui-workspace.json`，首次启动迁移旧 `workspace.json` 的可识别
+  字段与 Dock 布局。
+- 动态插件面板由 `crates/app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 与 `ui.table.*` 事件，
+  提供表单、图表、仪表盘、姿态、表格与文件选择桥；历史 eframe / egui / egui_tiles 实现及
+  `vendor/egui_tiles` 已移除。
 
 ## 9. 状态与持久化
 
-- `workspace.json`（Windows：`%APPDATA%\HardwareWorkbench\`）：schema_version v2、原子写
-  （临时文件 + rename）、旧文件 `.backup`、损坏隔离 `.corrupt-*.backup`（`crates/app/src/config.rs`）。
+- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络端口、发送历史与自研 Dock 布局；
+  原子写；首次启动从旧 `workspace.json` 迁移可识别字段与中心/右侧/底部 Dock 结构
+  （`crates/app/src/layout.rs`、`config.rs`）。
 - 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/logging.rs` 安装
   （4 MiB 轮转、保留一份 `.1`；级别由 `HARDWARE_WORKBENCH_LOG` 控制，默认 `info`）。
-- eframe persistence 的 app_id 是 `hardware-workbench`，与 `HardwareWorkbench` 是**两个不同目录**；
-  安装器卸载范围两者都覆盖（`crates/app/tests/installer_uninstall_scope.rs` 钉住）。
-- 归属：`Workbench` 拥有 transport/plugins；`WorkbenchApp` 持 UI 状态与配置；
-  `PanelManager`/`TilesLayout` 持久化 dock 布局与区域记忆（`crates/panels/src/manager/`）；
-  panels 持各自的订阅与渲染游标。
+- 归属：`Workbench` 拥有 transport/plugins；`Showcase` 持 UI 状态与配置；`DockTree` 持久化
+  多窗格布局（`crates/app/src/dock.rs`）；动态插件面板状态由 `DynamicPanels` 持有。
 - 运行时资源从 exe 旁 `assets/` 读；用户插件在 `<数据目录>/plugins`
   （Linux：`~/.local/share/HardwareWorkbench/`）。
 
@@ -175,10 +161,9 @@ crates/app ──────────> crates/panels ───────�
 - **新增能力（命令）**：`AppCommand` 加变体 → 在 `command::execute` 里写唯一决策 →
   在 `CommandEffects` 的 `Workbench` 实现里落副作用 → 需要异步结果就加 `AppEvent` 分支并在
   `poll_tasks` 落账 → 读侧加 `Workbench::query_*` DTO → app 层 handler（`src/ui` / `src/runtime`）接线。
-- **新增内置面板**：在 `crates/panels` 实现 View（返回 Action，不依赖 Workbench）→
-  定义 `PanelId` / `PANEL_*` 常量（`crates/panels/src/manager/`）→ 在
-  `crates/app/src/panel_registry.rs` 注册 `PanelDef` → 共享面板加进 `shared_shell::SharedPanels`
-  （由 `render_panel` 统一分发）。动态面板走插件路径，不进注册表。
+- **新增内置面板**：在 `crates/app/src/dock.rs` 给 `PanelKind` 加变体，在对应视图模块实现渲染，
+  在 `Showcase::panel_title` / `render_panel` 接线；布局持久化由 `DockTree` 完成。动态插件面板由
+  `crates/app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 事件并注册到同一 Dock，不进内置枚举。
 
 ## 11. 测试与验证策略
 
@@ -197,12 +182,7 @@ crates/app ──────────> crates/panels ───────�
   - **不要把「等待 N 毫秒后断言」当同步手段**——跨线程派发的实测最坏延迟可达数秒，
     这类用例会随机红且不携带信息（实例与关闭代价见 known-gaps 的 `ExpectNoTx` 条目）。
 
-## 12. vendored 依赖：egui_tiles
+## 12. 历史 vendored 依赖（已移除）
 
-- 基线：crates.io `egui_tiles 0.16.0`，以 fork 拷贝进 `vendor/egui_tiles`（2026-07-31，`cd3196c`），
-  workspace 用 `[patch.crates-io]` 指过来。
-- 完整补丁登记见 [`vendor/egui_tiles/PATCHES.md`](../vendor/egui_tiles/PATCHES.md)。当前保留 P0、P2、P3、P4、P5、P6；
-  P1 `is_container_kind_allowed` 因应用侧无覆盖、默认恒真已删除。
-- 与上游的完整 diff 需要拿 crates.io 0.16.0 源码对照 `vendor/`；仓库内以补丁登记与提交史
-  （`git log -- vendor/egui_tiles`）为准。升级上游后逐条重打，并跑全工作区测试
-  （dock 布局用例分布在 `crates/panels` 与 `crates/app`）。
+- `vendor/egui_tiles`（0.16.0 fork）与 eframe/egui 表现层已随 GPUI 切换删除；Dock 布局由
+  `crates/app/src/dock.rs` 自研实现并保存于 `gpui-workspace.json`。

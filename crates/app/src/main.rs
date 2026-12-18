@@ -1,134 +1,570 @@
-// Release 模式下不显示控制台窗口
+//! Hardware Workbench · GPUI composition root.
+//!
+//! 双轨迁移的首版真实应用：复用 `tool-application::Workbench` 与 `DataBus`，
+//! 不依赖 egui / eframe / egui_tiles。顶栏、Dock 多窗格、接收/日志/设备/发送器、
+//! 真实串口枚举、连接/断开、DMT/发送与系统日志都走 Workbench 的唯一命令/事件通道。
+
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod app;
-mod bootstrap;
-mod commands;
 mod config;
+mod contributions;
+mod devices;
+mod dock;
+mod dock_view;
+mod dynamic;
+mod entry;
+mod export;
+mod helpers;
+mod layout;
 mod logging;
-mod panel_registry;
-mod perf;
-mod reconnect;
+mod logs;
+mod plugins_overlay;
+mod plugins_settings;
+mod render;
 mod runtime;
-mod shared_settings;
-mod shared_shell;
-mod state;
-mod ui;
-mod workbench_app;
-pub(crate) use bootstrap::*;
+mod runtime_inputs;
+mod runtime_update;
+mod sender;
+mod settings;
+mod terminal;
 
-use app::WorkbenchApp;
-use eframe::egui;
+use helpers::*;
 
-const APP_ICON_PNG: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/app-icon-256.png"
-));
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-/// 加载应用图标，用于运行时窗口标题栏。
-fn app_icon() -> Option<egui::IconData> {
-    eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
+use chrono::{DateTime, Local, Utc};
+use config::AppSettings;
+use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
+use export::ExportFormat;
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyBinding, MouseButton,
+    MouseMoveEvent, Pixels, Point, Render, SharedString, Stateful, TitlebarOptions,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, prelude::*, px, relative, size, uniform_list,
+};
+use gpui_platform::application;
+use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
+use tool_application::query::{PluginStateView, PluginSummaryView, PortStatusView};
+use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, Workbench};
+use tool_core::topics;
+use tool_core::{Direction, Event, LineEnding, LogLevel, Payload};
+use tool_databus::{DataBus, Subscription, TopicFilter};
+use tool_platform::storage::FileHandle;
+use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
+use tool_ui::TextInput;
+use tool_ui::components::{
+    badge, card, checkbox, chip, ghost_button, icon_button, link_button, mini_button,
+    primary_button, section_title,
+};
+use tool_ui::icons;
+use tool_ui::icons::icon;
+use tool_ui::text_input::{
+    Backspace, Copy, Cut, Delete, End, Enter, Home, Left, Paste, Right, SelectAll, SelectLeft,
+    SelectRight, ShowCharacterPalette,
+};
+use tool_ui::theme::{
+    ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BORDER, BORDER_STRONG, BORDER_SUBTLE, CYAN,
+    GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+
+const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
+const POLL_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_SEND_HISTORY: usize = 100;
+const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
+pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
+pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermFilter {
+    All,
+    Rx,
+    Tx,
 }
 
-fn main() -> eframe::Result<()> {
-    logging::install();
-
-    #[cfg(windows)]
-    if handle_update_helper_args() {
-        return Ok(());
-    }
-
-    if std::env::args().any(|arg| arg == "--check-update-once") {
-        return check_update_once();
-    }
-
-    #[cfg(windows)]
-    if apply_pending_update_before_startup() {
-        return Ok(());
-    }
-
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id("hardware-workbench")
-        .with_inner_size([DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT]);
-    if let Some(icon) = app_icon() {
-        viewport = viewport.with_icon(icon);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        persist_window: true,
-        // 阻止 persist_window 恢复最大化：winit 在 Windows 上最大化窗口
-        // 会导致短暂消失再出现。保留位置和大小记忆，最大化由用户手动触发。
-        window_builder: Some(Box::new(|builder| builder.with_maximized(false))),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "硬件调试工作台",
-        options,
-        Box::new(|cc| Ok(Box::new(WorkbenchApp::new(cc)))),
-    )
-}
-
-#[cfg(windows)]
-fn handle_update_helper_args() -> bool {
-    let mut args = std::env::args_os();
-    let _program = args.next();
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--apply-pending-update")) {
-        return false;
-    }
-    let Some(target_exe) = args.next() else {
-        eprintln!("missing target exe for --apply-pending-update");
-        std::process::exit(2);
-    };
-    if let Err(error) = tool_updater::run_update_helper(std::path::Path::new(&target_exe)) {
-        eprintln!("{error}");
-        std::process::exit(2);
-    }
-    true
-}
-
-fn check_update_once() -> eframe::Result<()> {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("failed to create tokio runtime: {error}");
-            std::process::exit(2);
+impl TermFilter {
+    fn accepts(self, direction: Direction) -> bool {
+        match self {
+            Self::All => true,
+            Self::Rx => direction == Direction::Rx,
+            Self::Tx => direction == Direction::Tx,
         }
-    };
-    match runtime.block_on(tool_updater::update_info::fetch_update_info(
-        tool_updater::UPDATE_JSON_URL,
-    )) {
-        Ok(info) => {
-            println!(
-                "update check ok: version={} date={} download_url={}",
-                info.version, info.date, info.download_url
-            );
-            Ok(())
-        }
-        Err(error) => {
-            eprintln!("update check failed: {error}");
-            std::process::exit(2);
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Rx => "RX",
+            Self::Tx => "TX",
         }
     }
 }
 
-#[cfg(windows)]
-fn apply_pending_update_before_startup() -> bool {
-    // 启动时检查并应用待更新（在 eframe 启动前，exe 尚未被锁定）
-    let exe_path = std::env::current_exe().unwrap_or_default();
-    match tool_updater::apply_pending_update(&exe_path) {
-        Ok(true) => {
-            // 兼容旧版遗留标记：更新已应用，启动新版本后退出
-            let _ = std::process::Command::new(&exe_path).spawn();
-            true
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogFilter {
+    All,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogFilter {
+    fn accepts(self, level: LogLevel) -> bool {
+        match self {
+            Self::All => true,
+            Self::Info => level == LogLevel::Info,
+            Self::Warn => level == LogLevel::Warn,
+            Self::Error => level == LogLevel::Error,
         }
-        Ok(false) => false,
-        Err(error) => {
-            eprintln!("apply pending update failed: {error}");
-            false
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayPage {
+    Settings,
+    Plugins,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SettingsCategory {
+    Workspace,
+    Appearance,
+    Network,
+    Data,
+    Plugins,
+    About,
+}
+
+impl SettingsCategory {
+    const ALL: [Self; 6] = [
+        Self::Workspace,
+        Self::Appearance,
+        Self::Network,
+        Self::Data,
+        Self::Plugins,
+        Self::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "工作区",
+            Self::Appearance => "外观",
+            Self::Network => "网络",
+            Self::Data => "数据",
+            Self::Plugins => "插件",
+            Self::About => "关于",
         }
+    }
+}
+
+struct TermRow {
+    id: u64,
+    timestamp: String,
+    port: String,
+    direction: Direction,
+    text: String,
+    hex: String,
+}
+
+struct LogRow {
+    id: u64,
+    timestamp: String,
+    level: LogLevel,
+    source: String,
+    message: String,
+}
+
+struct TerminalState {
+    rows: VecDeque<TermRow>,
+    visible: Vec<usize>,
+    next_id: u64,
+    filter: TermFilter,
+    show_hex: bool,
+    auto_follow: bool,
+    scroll: UniformListScrollHandle,
+    dirty_visible: bool,
+    max_rows: usize,
+    query: String,
+}
+
+impl Default for TerminalState {
+    fn default() -> Self {
+        Self {
+            rows: VecDeque::new(),
+            visible: Vec::new(),
+            next_id: 1,
+            filter: TermFilter::All,
+            show_hex: false,
+            auto_follow: true,
+            scroll: UniformListScrollHandle::default(),
+            dirty_visible: true,
+            max_rows: config::DEFAULT_MAX_ENTRIES,
+            query: String::new(),
+        }
+    }
+}
+
+impl TerminalState {
+    fn push(&mut self, mut row: TermRow) -> bool {
+        row.id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        while self.rows.len() >= self.max_rows.max(1) {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(row);
+        self.dirty_visible = true;
+        true
+    }
+
+    fn set_limits(&mut self, max_rows: usize) {
+        if self.max_rows != max_rows {
+            self.max_rows = max_rows.max(1);
+            while self.rows.len() > self.max_rows {
+                self.rows.pop_front();
+            }
+            self.dirty_visible = true;
+        }
+    }
+
+    fn set_query(&mut self, query: String) {
+        if self.query != query {
+            self.query = query;
+            self.dirty_visible = true;
+        }
+    }
+
+    fn rebuild_visible(&mut self) {
+        if !self.dirty_visible {
+            return;
+        }
+        self.visible.clear();
+        let needle = self.query.to_lowercase();
+        for (index, row) in self.rows.iter().enumerate() {
+            if !self.filter.accepts(row.direction) {
+                continue;
+            }
+            if !needle.is_empty()
+                && !row.text.to_lowercase().contains(&needle)
+                && !row.hex.to_lowercase().contains(&needle)
+                && !row.port.to_lowercase().contains(&needle)
+                && !row.timestamp.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            self.visible.push(index);
+        }
+        self.dirty_visible = false;
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.visible.clear();
+        self.dirty_visible = false;
+    }
+}
+
+struct LogState {
+    rows: VecDeque<LogRow>,
+    visible: Vec<usize>,
+    next_id: u64,
+    filter: LogFilter,
+    auto_follow: bool,
+    scroll: UniformListScrollHandle,
+    dirty_visible: bool,
+    max_rows: usize,
+    query: String,
+}
+
+impl Default for LogState {
+    fn default() -> Self {
+        Self {
+            rows: VecDeque::new(),
+            visible: Vec::new(),
+            next_id: 1,
+            filter: LogFilter::All,
+            auto_follow: true,
+            scroll: UniformListScrollHandle::default(),
+            dirty_visible: true,
+            max_rows: config::DEFAULT_MAX_ENTRIES,
+            query: String::new(),
+        }
+    }
+}
+
+impl LogState {
+    fn push(&mut self, mut row: LogRow) -> bool {
+        row.id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        while self.rows.len() >= self.max_rows.max(1) {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(row);
+        self.dirty_visible = true;
+        true
+    }
+
+    fn set_limits(&mut self, max_rows: usize) {
+        if self.max_rows != max_rows {
+            self.max_rows = max_rows.max(1);
+            while self.rows.len() > self.max_rows {
+                self.rows.pop_front();
+            }
+            self.dirty_visible = true;
+        }
+    }
+
+    fn set_query(&mut self, query: String) {
+        if self.query != query {
+            self.query = query;
+            self.dirty_visible = true;
+        }
+    }
+
+    fn rebuild_visible(&mut self) {
+        if !self.dirty_visible {
+            return;
+        }
+        self.visible.clear();
+        let needle = self.query.to_lowercase();
+        for (index, row) in self.rows.iter().enumerate() {
+            if !self.filter.accepts(row.level) {
+                continue;
+            }
+            if !needle.is_empty()
+                && !row.message.to_lowercase().contains(&needle)
+                && !row.source.to_lowercase().contains(&needle)
+                && !row.timestamp.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            self.visible.push(index);
+        }
+        self.dirty_visible = false;
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.visible.clear();
+        self.dirty_visible = false;
+    }
+}
+
+struct SenderState {
+    input: Entity<TextInput>,
+    hex_mode: bool,
+    line_ending: LineEnding,
+    periodic_enabled: bool,
+    periodic_count: u64,
+    periodic_next: Option<Instant>,
+    show_history: bool,
+    last_enter_count: u64,
+}
+
+struct MarketplaceInstallJob {
+    plugin_id: String,
+    progress: Arc<AtomicU64>,
+    handle: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Drop for MarketplaceInstallJob {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            std::mem::forget(handle);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ResolvedContribution {
+    plugin_id: String,
+    plugin_name: String,
+    id: String,
+    slot: String,
+    kind: String,
+    title: String,
+    command: Option<String>,
+    order: i32,
+    enabled: bool,
+    record_send_input: bool,
+    default: serde_json::Value,
+    permissions: Vec<String>,
+}
+
+#[derive(Default)]
+struct MarketplaceRuntime {
+    view: Option<MarketplaceView>,
+    registry: Option<tool_marketplace::Registry>,
+    refreshing: bool,
+    error: Option<String>,
+    refresh_handle: Option<JoinHandle<Result<tool_marketplace::RegistryFetch, String>>>,
+    install_job: Option<MarketplaceInstallJob>,
+    installing_ids: HashSet<String>,
+    progress: HashMap<String, f32>,
+    url: Option<String>,
+}
+
+struct UpdateCheckResult {
+    version: String,
+    download_url: String,
+    sha256: String,
+    changelog: Vec<String>,
+    cached: bool,
+}
+
+#[derive(Default)]
+struct UpdateRuntime {
+    latest_version: Option<String>,
+    changelog: Vec<String>,
+    download_progress: f32,
+    update_available: bool,
+    downloaded: bool,
+    error: Option<String>,
+    checking: bool,
+    downloading: bool,
+    check_handle: Option<JoinHandle<Result<UpdateCheckResult, String>>>,
+    download_handle: Option<JoinHandle<Result<String, String>>>,
+    download_url: Option<String>,
+    expected_sha256: Option<String>,
+    want_restart: bool,
+    force_check: bool,
+    download_progress_arc: Option<Arc<AtomicU64>>,
+    auto_checked: bool,
+}
+
+impl UpdateRuntime {
+    fn pinned_sha256(&self) -> Option<&str> {
+        self.expected_sha256
+            .as_deref()
+            .filter(|pin| tool_updater::update_info::is_pinned_sha256(pin))
+    }
+}
+
+struct SerialUi {
+    baud_rate: String,
+    data_bits: String,
+    stop_bits: String,
+    parity: String,
+    auto_reconnect: bool,
+    dtr: bool,
+    rts: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ResizeTarget {
+    Sender,
+    Split { id: u64, axis: dock::Axis },
+}
+
+struct ReconnectState {
+    port: String,
+    next: Instant,
+    attempts: u8,
+}
+
+struct Showcase {
+    workbench: Workbench,
+    _bus: DataBus,
+    rx: Subscription,
+    tx: Subscription,
+    system_logs: Subscription,
+    ui_events: tool_application::UiEventSubscriptions,
+    view: TransportView,
+    selected_port: Option<String>,
+    serial: SerialUi,
+    settings: AppSettings,
+    sender: SenderState,
+    terminal: TerminalState,
+    logs: LogState,
+    baud_input: Entity<TextInput>,
+    term_search: Entity<TextInput>,
+    log_search: Entity<TextInput>,
+    proxy_input: Entity<TextInput>,
+    periodic_input: Entity<TextInput>,
+    net_host_input: Entity<TextInput>,
+    net_port_input: Entity<TextInput>,
+    net_key_input: Entity<TextInput>,
+    plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
+    plugin_confirm_uninstall: Option<String>,
+    started: Instant,
+    last_refresh: Instant,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    status_message: String,
+    main_ratio: f32,
+    sender_visible: bool,
+    resize: Option<ResizeTarget>,
+    dock: DockTree,
+    dragging_tab: Option<TabDrag>,
+    split_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    overlay: Option<OverlayPage>,
+    settings_category: SettingsCategory,
+    plugins_tab: usize,
+    market: MarketplaceRuntime,
+    update: UpdateRuntime,
+    term_export_menu: bool,
+    log_export_menu: bool,
+    contribution_states: HashMap<String, serde_json::Value>,
+    reconnect: Option<ReconnectState>,
+    export_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
+    dynamic: dynamic::DynamicPanels,
+    file_dialog_tx: std::sync::mpsc::Sender<FileDialogResult>,
+    file_dialog_rx: std::sync::mpsc::Receiver<FileDialogResult>,
+    file_dialog_active: bool,
+}
+
+struct FileDialogResult {
+    owner: Option<String>,
+    panel_id: String,
+    field_id: String,
+    path: Option<PathBuf>,
+}
+
+fn main() {
+    entry::main();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_serial_settings_falls_back_and_parses_parity() {
+        let parsed = parse_serial_settings("921600", "7", "2", "even");
+        assert_eq!(parsed.baud_rate, 921_600);
+        assert_eq!(parsed.data_bits, 7);
+        assert_eq!(parsed.stop_bits, 2);
+        assert_eq!(parsed.parity, SerialParity::Even);
+
+        let fallback = parse_serial_settings("", "9", "0", "weird");
+        assert_eq!(fallback, SerialSettings::default());
+    }
+
+    #[test]
+    fn hex_and_byte_formatting_are_stable() {
+        assert_eq!(format_hex(&[0xAA, 0x55, 0x01]), "AA 55 01");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(2048), "2.0 KB");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
+    }
+
+    #[test]
+    fn cached_update_check_requires_pinned_sha256_and_respects_force() {
+        let pin = "a".repeat(64);
+        let cache = |sha: &str| tool_updater::CheckCache {
+            last_check_time: tool_core::now_timestamp_ms(),
+            latest_version: "9.9.9".into(),
+            had_update: true,
+            sha256: sha.to_owned(),
+        };
+        assert!(cached_check_result(|| Some(cache(&pin)), false).is_some());
+        assert!(cached_check_result(|| Some(cache("deadbeef")), false).is_none());
+        assert!(cached_check_result(|| Some(cache(&pin)), true).is_none());
     }
 }

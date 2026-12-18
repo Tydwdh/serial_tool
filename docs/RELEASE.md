@@ -41,7 +41,7 @@ CHANGELOG 的版本条目用 `- ` 列表记录变更；CI 生成 `update.json` �
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
-cargo test -p tool-panels -p tool-databus -- --ignored
+cargo test -p tool-databus -- --ignored
 cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 ```
 
@@ -74,7 +74,7 @@ git push origin v3.0.0
 
 始终执行：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
 质量指标 `./target/quality_metrics --check`、`cargo test --workspace --all-targets`、压力门禁
-`cargo test -p tool-panels -p tool-databus -- --ignored`，以及
+`cargo test -p tool-databus -- --ignored`，以及
 `scripts/generate-update-json.ps1` 的 1 MiB 合成产物正/负用例。
 
 推送 `v*` 标签时追加：

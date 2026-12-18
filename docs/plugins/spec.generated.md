@@ -3,7 +3,7 @@
 
 - runtime: lua
 - live permissions: bus, log, serial, ui, storage, timer, testing, dialog, fs.read.user_selected, task, config
-- panel kinds: chart, form, attitude, gauge, table
+- panel kinds: chart, form, attitude, gauge, table, terminal
 - UI slots: send.toolbar, top_bar.left, top_bar.right, status_bar.left, status_bar.right
 - UI kinds: button, small_button, separator, label, status, toggle, progress
 - setting kinds: text, number, boolean, checkbox, select, slider, textarea, serial

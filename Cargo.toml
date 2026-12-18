@@ -5,21 +5,17 @@ members = [
     "crates/core",
     "crates/databus",
     "crates/extension",
-    "crates/gpui_app",
     "crates/lua_host",
     "crates/marketplace",
-    "crates/panels",
     "crates/plugin_api",
     "crates/platform",
     "crates/testing",
     "crates/transport",
     "crates/ui",
     "crates/updater",
-    "vendor/egui_tiles",
 ]
-# 默认入口已切换到 GPUI 组合根；旧 eframe/egui 壳仍可用 `-p hardware-workbench-app`
-# 显式构建，作为回退与发布脚本兼容期入口保留。
-default-members = ["crates/gpui_app"]
+# 默认入口为 GPUI 组合根（`crates/app` 的 `hardware-workbench-app` 二进制）。
+default-members = ["crates/app"]
 resolver = "3"
 
 [workspace.package]
@@ -32,14 +28,8 @@ rust-version = "1.92"
 publish = false
 
 [workspace.dependencies]
-# E1（docs/quality-scorecard.md）：eframe 0.35 在 Linux 经 accesskit_unix 拉入
-# quick-xml 0.39.4（RUSTSEC-2026-0194/0195）；上游升级后删除该例外。
-eframe = { version = "0.35", features = ["persistence", "glow", "inspection"] }
-egui = "0.35"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-egui_material_icons = "0.7"
-egui_tiles = "0.16"
 crossbeam-channel = "0.5"
 dirs-next = "2"
 log = "0.4"
@@ -53,9 +43,6 @@ toml = "1.1"
 tungstenite = "0.30"
 open = "5"
 windows-sys = "0.61"
-
-[patch.crates-io]
-egui_tiles = { path = "vendor/egui_tiles" }
 
 # ── 发布优化：减小体积、提升性能 ──
 [profile.release]

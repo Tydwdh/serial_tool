@@ -34,11 +34,8 @@ actions!(
     ]
 );
 
-type EnterCallback = Box<dyn Fn(&mut Window, &mut App)>;
-
 /// Reusable single-line input entity. Parent views wrap it in their own
-/// styled border/background, poll [`TextInput::value`] on tick, and optionally
-/// install an Enter callback.
+/// styled border/background and poll [`TextInput::value`] on tick.
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -56,7 +53,6 @@ pub struct TextInput {
     placeholder_color: Hsla,
     cursor_color: Hsla,
     selection_color: Hsla,
-    on_enter: Option<EnterCallback>,
     enter_count: u64,
 }
 
@@ -83,7 +79,6 @@ impl TextInput {
             placeholder_color: theme::c(theme::TEXT_FAINT).into(),
             cursor_color: theme::c(theme::ACCENT_SOFT).into(),
             selection_color: rgba(0x7C8CFF40).into(),
-            on_enter: None,
             enter_count: 0,
         }
     }
@@ -96,11 +91,6 @@ impl TextInput {
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.text_size = size;
         self.line_height = size + px(5.);
-        self
-    }
-
-    pub fn on_enter(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_enter = Some(Box::new(callback));
         self
     }
 
@@ -136,11 +126,8 @@ impl TextInput {
         self.enter_count
     }
 
-    fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, _: &Enter, _window: &mut Window, _cx: &mut Context<Self>) {
         self.enter_count = self.enter_count.wrapping_add(1);
-        if let Some(callback) = self.on_enter.as_ref() {
-            callback(window, cx);
-        }
     }
 }
 
@@ -799,249 +786,4 @@ fn cursor_or_selection(
         )),
         None,
     )
-}
-
-#[cfg(all(test, any()))]
-mod unused_example {
-    struct InputExample {
-        text_input: Entity<TextInput>,
-        recent_keystrokes: Vec<Keystroke>,
-        focus_handle: FocusHandle,
-    }
-
-    impl Focusable for InputExample {
-        fn focus_handle(&self, _: &App) -> FocusHandle {
-            self.focus_handle.clone()
-        }
-    }
-
-    impl InputExample {
-        fn on_reset_click(
-            &mut self,
-            _: &MouseUpEvent,
-            window: &mut Window,
-            cx: &mut Context<Self>,
-        ) {
-            self.recent_keystrokes.clear();
-            self.text_input
-                .update(cx, |text_input, cx| text_input.reset(window, cx));
-            cx.notify();
-        }
-    }
-
-    impl Render for InputExample {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .bg(rgb(0xaaaaaa))
-                .track_focus(&self.focus_handle(cx))
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(
-                    div()
-                        .bg(white())
-                        .border_b_1()
-                        .border_color(black())
-                        .flex()
-                        .flex_row()
-                        .justify_between()
-                        .child(format!("Keyboard {}", cx.keyboard_layout().name()))
-                        .child(
-                            div()
-                                .border_1()
-                                .border_color(black())
-                                .px_2()
-                                .bg(yellow())
-                                .child("Reset")
-                                .hover(|style| {
-                                    style
-                                        .bg(yellow().blend(opaque_grey(0.5, 0.5)))
-                                        .cursor_pointer()
-                                })
-                                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_reset_click)),
-                        ),
-                )
-                .child(self.text_input.clone())
-                .children(self.recent_keystrokes.iter().rev().map(|ks| {
-                    format!(
-                        "{:} {}",
-                        ks.unparse(cx.platform_info().os),
-                        if let Some(key_char) = ks.key_char.as_ref() {
-                            format!("-> {:?}", key_char)
-                        } else {
-                            "".to_owned()
-                        }
-                    )
-                }))
-        }
-    }
-
-    fn run_example() {
-        application().run(|cx: &mut App| {
-            if !example_support::load_fonts(cx) {
-                return;
-            }
-            let bounds = Bounds::centered(None, size(px(300.0), px(300.0)), cx);
-            cx.bind_keys([
-                KeyBinding::new("backspace", Backspace, None),
-                KeyBinding::new("delete", Delete, None),
-                KeyBinding::new("left", Left, None),
-                KeyBinding::new("right", Right, None),
-                KeyBinding::new("shift-left", SelectLeft, None),
-                KeyBinding::new("shift-right", SelectRight, None),
-                KeyBinding::new("cmd-a", SelectAll, None),
-                KeyBinding::new("cmd-v", Paste, None),
-                KeyBinding::new("cmd-c", Copy, None),
-                KeyBinding::new("cmd-x", Cut, None),
-                KeyBinding::new("home", Home, None),
-                KeyBinding::new("end", End, None),
-                KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, None),
-            ]);
-
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    let text_input = cx.new(|cx| TextInput {
-                        focus_handle: cx.focus_handle(),
-                        content: "".into(),
-                        placeholder: "Type here...".into(),
-                        selected_range: 0..0,
-                        selection_reversed: false,
-                        marked_range: None,
-                        last_layout: None,
-                        last_bounds: None,
-                        is_selecting: false,
-                    });
-                    cx.new(|cx| InputExample {
-                        text_input,
-                        recent_keystrokes: vec![],
-                        focus_handle: cx.focus_handle(),
-                    })
-                },
-            );
-            cx.spawn(async move |cx| {
-                let window = opening.await?;
-                cx.update(|cx| {
-                    let view = window.update(cx, |_, _, cx| cx.entity())?;
-                    cx.observe_keystrokes(move |ev, _, cx| {
-                        view.update(cx, |view, cx| {
-                            view.recent_keystrokes.push(ev.keystroke.clone());
-                            cx.notify();
-                        })
-                    })
-                    .detach();
-                    cx.on_keyboard_layout_change(move |cx| {
-                        if let Err(error) = window.update(cx, |_, _, cx| cx.notify()) {
-                            log::error!(
-                                "Failed to notify window after keyboard layout change: {error:#}"
-                            );
-                        }
-                    })
-                    .detach();
-
-                    window.update(cx, |view, window, cx| {
-                        window.focus(&view.text_input.focus_handle(cx), cx);
-                        cx.activate(true);
-                    })?;
-                    anyhow::Ok(())
-                })
-            })
-            .detach_and_log_err(cx);
-            cx.on_action(|_: &Quit, cx| cx.quit());
-            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        });
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn main() {
-        run_example();
-    }
-
-    #[cfg(target_family = "wasm")]
-    #[wasm_bindgen::prelude::wasm_bindgen(start)]
-    pub fn start() {
-        gpui_platform::web_init();
-        run_example();
-    }
-
-    #[cfg(test)]
-    #[cfg(feature = "test-support")]
-    mod tests {
-        use super::*;
-        use gpui::TestAppContext;
-
-        fn input(content: &'static str, cx: &mut Context<TextInput>) -> TextInput {
-            TextInput {
-                focus_handle: cx.focus_handle(),
-                content: content.into(),
-                placeholder: "".into(),
-                selected_range: 0..0,
-                selection_reversed: false,
-                marked_range: None,
-                last_layout: None,
-                last_bounds: None,
-                is_selecting: false,
-            }
-        }
-
-        #[gpui::test]
-        fn native_selection_and_length_use_utf16(cx: &mut TestAppContext) {
-            let window = cx.add_window(|_, cx| input("e🙂漢", cx));
-            window
-                .update(cx, |input, window, cx| {
-                    assert_eq!(input.text_length_utf16(window, cx), Some(4));
-                    input.set_selected_text_range(1..3, window, cx);
-                    assert_eq!(input.selected_range, 1..5);
-                    assert_eq!(
-                        input.selected_text_range(false, window, cx).unwrap().range,
-                        1..3
-                    );
-                    input.set_selected_text_range(3..99, window, cx);
-                    assert_eq!(input.selected_range, 5..8);
-                })
-                .unwrap();
-        }
-
-        #[gpui::test]
-        fn marked_selection_is_relative_to_inserted_text(cx: &mut TestAppContext) {
-            let window = cx.add_window(|_, cx| input("A🙂Z", cx));
-            window
-                .update(cx, |input, window, cx| {
-                    input.replace_and_mark_text_in_range(Some(1..3), "é🙂", Some(1..3), window, cx);
-                    assert_eq!(input.content, "Aé🙂Z");
-                    assert_eq!(input.marked_range, Some(1..7));
-                    assert_eq!(input.selected_range, 3..7);
-
-                    input.replace_and_mark_text_in_range(None, "漢", Some(1..1), window, cx);
-                    assert_eq!(input.content, "A漢Z");
-                    assert_eq!(input.marked_range, Some(1..4));
-                    assert_eq!(input.selected_range, 4..4);
-
-                    input.replace_and_mark_text_in_range(None, "", Some(0..0), window, cx);
-                    assert_eq!(input.content, "AZ");
-                    assert_eq!(input.marked_range, None);
-                    assert_eq!(input.selected_range, 1..1);
-                })
-                .unwrap();
-        }
-
-        #[gpui::test]
-        fn long_single_line_selection_uses_one_geometry_fragment(cx: &mut TestAppContext) {
-            let (view, cx) = cx.add_window_view(|_, cx| input("", cx));
-            view.update(cx, |input, cx| {
-                input.content = "a".repeat(10_000).into();
-                cx.notify();
-            });
-            cx.run_until_parked();
-            view.update_in(cx, |input, window, cx| {
-                let bounds = input.last_bounds.expect("input was painted");
-                let rectangles = input.selection_bounds_for_range(0..10_000, bounds, window, cx);
-                assert_eq!(rectangles.len(), 1);
-                assert!(rectangles[0].size.width > px(0.));
-            });
-        }
-    }
 }

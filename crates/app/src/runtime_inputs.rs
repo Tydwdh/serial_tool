@@ -1,0 +1,505 @@
+use super::*;
+
+impl Showcase {
+    pub(crate) fn sync_inputs(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = self.sync_baud_input(cx);
+        changed |= self.sync_sender_enter(cx);
+        changed |= self.sync_search_inputs(cx);
+        changed |= self.sync_network_inputs(cx);
+        changed |= self.sync_limits_and_exports();
+        changed |= self.sync_plugin_setting_inputs(cx);
+        changed
+    }
+
+    fn sync_baud_input(&mut self, cx: &Context<Self>) -> bool {
+        let baud = self.baud_input.read(cx).value().to_owned();
+        if baud != self.serial.baud_rate
+            && !baud.is_empty()
+            && baud.chars().all(|ch| ch.is_ascii_digit())
+            && baud.parse::<u32>().is_ok()
+        {
+            self.serial.baud_rate = baud.clone();
+            self.settings.baud_rate = baud;
+            self.apply_serial_settings();
+            self.persist();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_sender_enter(&mut self, cx: &Context<Self>) -> bool {
+        let enter_count = self.sender.input.read(cx).enter_count();
+        if enter_count == self.sender.last_enter_count {
+            return false;
+        }
+        self.sender.last_enter_count = enter_count;
+        if let Err(error) = self.send_from_input(cx) {
+            self.status_message = error;
+        }
+        true
+    }
+
+    fn sync_search_inputs(&mut self, cx: &Context<Self>) -> bool {
+        let mut changed = false;
+        let term_query = self.term_search.read(cx).value().to_owned();
+        if term_query != self.terminal.query {
+            self.terminal.set_query(term_query);
+            changed = true;
+        }
+        let log_query = self.log_search.read(cx).value().to_owned();
+        if log_query != self.logs.query {
+            self.logs.set_query(log_query);
+            changed = true;
+        }
+        changed
+    }
+
+    fn sync_network_inputs(&mut self, cx: &Context<Self>) -> bool {
+        let mut changed = false;
+        let proxy = self.proxy_input.read(cx).value().to_owned();
+        if proxy != self.settings.network_proxy_url {
+            self.settings.network_proxy_url = proxy;
+            self.persist();
+            changed = true;
+        }
+        let periodic = self.periodic_input.read(cx).value().to_owned();
+        if periodic != self.settings.periodic_interval_ms {
+            self.settings.periodic_interval_ms = periodic;
+            if self.sender.periodic_enabled {
+                self.sender.periodic_next = None;
+            }
+            self.persist();
+            changed = true;
+        }
+        changed
+    }
+
+    fn sync_limits_and_exports(&mut self) -> bool {
+        let mut changed = false;
+        if self.terminal.max_rows != self.settings.terminal_max_entries {
+            self.terminal.set_limits(self.settings.terminal_max_entries);
+            changed = true;
+        }
+        if self.logs.max_rows != self.settings.log_max_entries {
+            self.logs.set_limits(self.settings.log_max_entries);
+            changed = true;
+        }
+        while let Ok(result) = self.export_rx.try_recv() {
+            match result {
+                Ok(message) => self.status_message = message,
+                Err(error) => self.status_message = error,
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn sync_plugin_setting_inputs(&mut self, cx: &Context<Self>) -> bool {
+        let mut changed = false;
+        let keys: Vec<String> = self.plugin_setting_inputs.keys().cloned().collect();
+        for key in keys {
+            let Some((plugin_id, setting_id)) = key.split_once('\0') else {
+                continue;
+            };
+            let Some(entity) = self.plugin_setting_inputs.get(&key) else {
+                continue;
+            };
+            let text = entity.read(cx).value().to_owned();
+            let current = self.workbench.plugin_setting_value(
+                plugin_id,
+                setting_id,
+                serde_json::Value::String(String::new()),
+            );
+            if current.as_str().unwrap_or_default() != text {
+                if let Err(error) = self.workbench.set_plugin_setting(
+                    plugin_id,
+                    setting_id,
+                    serde_json::Value::String(text),
+                ) {
+                    self.status_message = format!("保存插件设置失败：{error}");
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn tick_plugins(&mut self, _cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        // 恢复配置中启用的插件：初始扫描完成后只在 Discovered 状态尝试一次。
+        for plugin_id in self.workbench.query_enabled_plugin_ids() {
+            if self.workbench.plugin_state(&plugin_id) == Some(PluginStateView::Discovered)
+                && self
+                    .workbench
+                    .dispatch(AppCommand::EnablePlugin { plugin_id })
+                    .is_ok()
+            {
+                changed = true;
+            }
+        }
+        if self.workbench.process_plugin_lifecycle() > 0 {
+            changed = true;
+        }
+        for event in self.ui_events.drain_contribution_set_value(64) {
+            if let Payload::Json(payload) = event.payload
+                && payload.get("panel_id").and_then(|value| value.as_str())
+                    == Some("__contribution__")
+                && let Some(field_id) = payload.get("field_id").and_then(|value| value.as_str())
+                && let Some(value) = payload.get("value")
+            {
+                let plugin_id = event
+                    .source
+                    .strip_prefix("plugin:")
+                    .unwrap_or(&event.source);
+                self.contribution_states
+                    .insert(format!("{plugin_id}:{field_id}"), value.clone());
+                changed = true;
+            }
+        }
+        for plugin_id in self.workbench.take_plugin_cleanup_requests() {
+            self.workbench.clear_plugin_file_authorization(&plugin_id);
+            let prefix = format!("{plugin_id}:");
+            self.contribution_states
+                .retain(|key, _| !key.starts_with(&prefix));
+            changed = true;
+        }
+        changed
+    }
+
+    pub(crate) fn periodic_interval(&self) -> Option<Duration> {
+        let value = self
+            .settings
+            .periodic_interval_ms
+            .trim()
+            .parse::<f64>()
+            .ok()?;
+        if value.is_finite() && (1.0..=MAX_PERIODIC_INTERVAL_MS).contains(&value) {
+            Duration::try_from_secs_f64(value / 1000.0).ok()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn tick_periodic_send(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sender.periodic_enabled {
+            self.sender.periodic_next = None;
+            return false;
+        }
+        if self.connected_port().is_none() {
+            self.sender.periodic_enabled = false;
+            self.sender.periodic_next = None;
+            self.status_message = "周期发送已停止：目标串口未打开".to_owned();
+            return true;
+        }
+        let Some(interval) = self.periodic_interval() else {
+            self.sender.periodic_enabled = false;
+            self.sender.periodic_next = None;
+            self.status_message = "周期发送间隔必须是 1–86400000 之间的数字".to_owned();
+            return true;
+        };
+        let now = Instant::now();
+        let Some(mut next) = self.sender.periodic_next else {
+            self.sender.periodic_next = Some(now + interval);
+            return true;
+        };
+        if now < next {
+            return false;
+        }
+        match self.send_from_input(cx) {
+            Ok(()) => {
+                self.sender.periodic_count = self.sender.periodic_count.wrapping_add(1);
+                next += interval;
+                if next <= now {
+                    next = now + interval;
+                }
+                self.sender.periodic_next = Some(next);
+                true
+            }
+            Err(error) => {
+                self.sender.periodic_enabled = false;
+                self.sender.periodic_next = None;
+                self.status_message = format!(
+                    "周期发送已在第 {} 次后停止：{error}",
+                    self.sender.periodic_count
+                );
+                true
+            }
+        }
+    }
+
+    pub(crate) fn send_from_input(&mut self, cx: &Context<Self>) -> Result<(), String> {
+        let Some(port) = self.connected_port() else {
+            return Err("未连接端口，无法发送".to_owned());
+        };
+        let text = self.sender.input.read(cx).value().to_owned();
+        if text.trim().is_empty() {
+            return Err("发送内容为空".to_owned());
+        }
+        let command = if self.sender.hex_mode {
+            AppCommand::SendHex {
+                port: PortId::new(port),
+                hex: text.clone(),
+                strict: true,
+            }
+        } else {
+            AppCommand::SendText {
+                port: PortId::new(port),
+                text: format!("{text}{}", self.sender.line_ending.suffix()),
+            }
+        };
+        self.workbench
+            .dispatch(command)
+            .map_err(|error| error.to_string())?;
+        self.record_send_history(text, cx);
+        self.status_message = "已提交发送".to_owned();
+        Ok(())
+    }
+
+    pub(crate) fn record_send_history(&mut self, text: String, cx: &Context<Self>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = cx;
+        self.settings.send_history.retain(|entry| entry != &text);
+        self.settings.send_history.push(text);
+        if self.settings.send_history.len() > MAX_SEND_HISTORY {
+            let excess = self.settings.send_history.len() - MAX_SEND_HISTORY;
+            self.settings.send_history.drain(0..excess);
+        }
+        self.persist();
+    }
+
+    pub(crate) fn submit_send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.send_from_input(cx) {
+            self.status_message = error;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn network_settings(&self) -> tool_updater::NetworkSettings {
+        let proxy = (!self.settings.network_proxy_url.trim().is_empty())
+            .then(|| self.settings.network_proxy_url.clone());
+        tool_updater::NetworkSettings::with_proxy(proxy)
+    }
+
+    pub(crate) fn tick_marketplace(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(handle) = self.market.refresh_handle.take() {
+            if handle.is_finished() {
+                self.market.refreshing = false;
+                match handle.join() {
+                    Ok(Ok(fetched)) => {
+                        let diagnostics = fetched.network_diagnostics.summary();
+                        self.market.view = Some(MarketplaceView::from(fetched.registry.clone()));
+                        self.market.registry = Some(fetched.registry);
+                        self.market.error = None;
+                        self.status_message = format!("市场索引已刷新（{diagnostics}）");
+                    }
+                    Ok(Err(error)) => {
+                        self.market.error = Some(error.clone());
+                        self.status_message = error;
+                    }
+                    Err(_) => {
+                        let message = "刷新市场索引线程异常退出".to_owned();
+                        self.market.error = Some(message.clone());
+                        self.status_message = message;
+                    }
+                }
+                changed = true;
+            } else {
+                self.market.refresh_handle = Some(handle);
+            }
+        }
+        if let Some(mut job) = self.market.install_job.take() {
+            let raw = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
+            self.market.progress.insert(job.plugin_id.clone(), raw);
+            if let Some(handle) = job.handle.take() {
+                if handle.is_finished() {
+                    let id = job.plugin_id.clone();
+                    self.market.installing_ids.remove(&id);
+                    self.market.progress.remove(&id);
+                    match handle.join() {
+                        Ok(Ok(())) => {
+                            let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
+                                roots: vec![config::user_plugins_dir()],
+                            });
+                            self.status_message = format!("插件 {id} 安装成功，可在「已安装」启用");
+                        }
+                        Ok(Err(error)) => {
+                            self.status_message = format!("安装 {id} 失败：{error}");
+                        }
+                        Err(_) => {
+                            self.status_message = format!("安装 {id} 线程异常退出");
+                        }
+                    }
+                    changed = true;
+                } else {
+                    job.handle = Some(handle);
+                    self.market.install_job = Some(job);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn start_marketplace_refresh(&mut self) {
+        if self.market.refresh_handle.is_some() {
+            return;
+        }
+        self.market.refreshing = true;
+        self.market.error = None;
+        self.status_message = "正在刷新插件市场索引…".to_owned();
+        let url = self
+            .market
+            .url
+            .clone()
+            .unwrap_or_else(|| tool_marketplace::DEFAULT_REGISTRY_URL.to_owned());
+        let network = self.network_settings();
+        self.market.refresh_handle = Some(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(tool_marketplace::fetch_registry(&url, &network))
+        }));
+    }
+
+    pub(crate) fn start_marketplace_install(&mut self, plugin_id: &str) {
+        if self.market.install_job.is_some() {
+            self.status_message = "已有插件正在安装，请稍候".to_owned();
+            return;
+        }
+        let Some(entry) = self
+            .market
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.plugins.iter().find(|p| p.id == plugin_id))
+            .cloned()
+        else {
+            self.status_message = "市场条目不存在，请先刷新索引".to_owned();
+            return;
+        };
+        let was_active = matches!(
+            self.workbench.plugin_state(plugin_id),
+            Some(PluginStateView::Running | PluginStateView::Enabled | PluginStateView::Finished)
+        );
+        if was_active {
+            let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            });
+        }
+        self.market.installing_ids.insert(plugin_id.to_owned());
+        self.market.progress.insert(plugin_id.to_owned(), 0.0);
+        let install_dir = config::user_plugins_dir();
+        let network = self.network_settings();
+        let progress = Arc::new(AtomicU64::new(0));
+        let progress_clone = progress.clone();
+        let handle = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(tool_marketplace::install_plugin(
+                &entry,
+                &install_dir,
+                &network,
+                move |downloaded, total| {
+                    let pct = if total > 0 {
+                        ((downloaded as f64 / total as f64) * 1000.0) as u64
+                    } else {
+                        0
+                    };
+                    progress_clone.store(pct, Ordering::Relaxed);
+                },
+            ))
+        });
+        self.market.install_job = Some(MarketplaceInstallJob {
+            plugin_id: plugin_id.to_owned(),
+            progress,
+            handle: Some(handle),
+        });
+    }
+
+    pub(crate) fn uninstall_plugin(&mut self, plugin_id: &str) {
+        let plugin_dir = config::user_plugins_dir();
+        let was_active = matches!(
+            self.workbench.plugin_state(plugin_id),
+            Some(
+                PluginStateView::Running
+                    | PluginStateView::Enabled
+                    | PluginStateView::Finished
+                    | PluginStateView::Failed
+            )
+        );
+        if was_active
+            && let Err(error) = self.workbench.dispatch(AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            })
+        {
+            log::warn!("marketplace: 卸载前禁用 {plugin_id} 失败（继续卸载）：{error}");
+        }
+        let target = plugin_dir.join(plugin_id);
+        if target.exists()
+            && let Err(_remove_error) = std::fs::remove_dir_all(&target)
+        {
+            let old_dir = tool_marketplace::ensure_unique_dir(
+                &plugin_dir.join(format!("{plugin_id}.old.{}", std::process::id())),
+            );
+            if let Err(error) = std::fs::rename(&target, &old_dir) {
+                self.status_message = format!(
+                    "卸载 {plugin_id} 失败：无法删除或暂存目录（{error}）。请先禁用该插件后重试"
+                );
+                return;
+            }
+            let _ = std::fs::remove_dir_all(&old_dir);
+        }
+        let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
+            roots: vec![plugin_dir],
+        });
+        if let Ok(enabled) = serde_json::to_value(&self.settings.enabled_plugins) {
+            let _ = enabled;
+        }
+        self.settings.enabled_plugins.retain(|id| id != plugin_id);
+        self.persist();
+        self.status_message = format!("插件 {plugin_id} 已卸载");
+    }
+
+    pub(crate) fn set_plugin_enabled(&mut self, plugin_id: &str, enable: bool) {
+        let command = if enable {
+            AppCommand::EnablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            }
+        } else {
+            AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            }
+        };
+        match self.workbench.dispatch(command) {
+            Ok(_) => {
+                if enable {
+                    if !self
+                        .settings
+                        .enabled_plugins
+                        .iter()
+                        .any(|id| id == plugin_id)
+                    {
+                        self.settings.enabled_plugins.push(plugin_id.to_owned());
+                    }
+                    self.status_message = format!("已启用插件 {plugin_id}");
+                } else {
+                    self.settings.enabled_plugins.retain(|id| id != plugin_id);
+                    let closed = self.dynamic.remove_by_plugin(plugin_id);
+                    for id in &closed {
+                        self.dock.close_plugin_panel(*id);
+                    }
+                    self.status_message = format!("已禁用插件 {plugin_id}");
+                }
+                self.persist();
+            }
+            Err(error) => self.status_message = error.to_string(),
+        }
+    }
+}

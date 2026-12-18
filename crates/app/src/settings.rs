@@ -1,0 +1,580 @@
+use super::*;
+
+impl Showcase {
+    pub(crate) fn render_overlay(
+        &mut self,
+        page: OverlayPage,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (title, body) = match page {
+            OverlayPage::Settings => ("设置", self.settings_overlay_body(cx).into_any_element()),
+            OverlayPage::Plugins => ("插件", self.plugins_overlay_body(cx).into_any_element()),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("overlay-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(tool_ui::theme::a(0x00000099))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.overlay = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .relative()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .w(px(780.))
+                    .h(px(640.))
+                    .rounded(px(14.))
+                    .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(46.))
+                            .flex_shrink_0()
+                            .px(px(16.))
+                            .border_b_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                                    .text_size(px(13.))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                                    .child(title),
+                            )
+                            .child(icon_button(
+                                "overlay-close",
+                                icons::CLOSE,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.overlay = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn settings_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .w(px(132.))
+                    .flex_shrink_0()
+                    .p(px(10.))
+                    .border_r_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .bg(tool_ui::theme::a(0xFFFFFF03))
+                    .children(SettingsCategory::ALL.into_iter().map(|category| {
+                        let active = self.settings_category == category;
+                        let id = format!("settings-nav-{:?}", category);
+                        div()
+                            .id(id)
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font(tool_ui::theme::ui_font(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            }))
+                            .when(active, |el| {
+                                el.bg(tool_ui::theme::c(tool_ui::theme::BG_SELECTED))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            })
+                            .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
+                            .hover(|style| {
+                                style
+                                    .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_category = category;
+                                cx.notify();
+                            }))
+                            .child(category.label())
+                    })),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_y_scroll()
+                    .p(px(16.))
+                    .child(match self.settings_category {
+                        SettingsCategory::Workspace => {
+                            self.settings_workspace(cx).into_any_element()
+                        }
+                        SettingsCategory::Appearance => {
+                            self.settings_appearance(cx).into_any_element()
+                        }
+                        SettingsCategory::Network => self.settings_network(cx).into_any_element(),
+                        SettingsCategory::Data => self.settings_data(cx).into_any_element(),
+                        SettingsCategory::Plugins => self.settings_plugins(cx).into_any_element(),
+                        SettingsCategory::About => self.settings_about(cx).into_any_element(),
+                    }),
+            )
+    }
+
+    pub(crate) fn config_path_row(
+        &self,
+        label: &'static str,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let path_text = path.display().to_string();
+        let copy_text = path_text.clone();
+        let open_path = path.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(tool_ui::theme::a(0xFFFFFF04))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .overflow_hidden()
+                            .child(path_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(mini_button(
+                        format!("config-copy:{label}"),
+                        "复制",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_text.clone(),
+                            ));
+                            this.status_message = format!("已复制{label}路径");
+                            cx.notify();
+                        }),
+                    ))
+                    .child(mini_button(
+                        format!("config-open:{label}"),
+                        "打开",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(parent) = open_path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            if let Err(error) = open::that(&open_path) {
+                                this.status_message = format!("打开{label}失败：{error}");
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+    }
+
+    pub(crate) fn settings_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = config::legacy_workspace_path().unwrap_or_default();
+        let gpui_path = layout::layout_path();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("配置与工作区"))
+            .child(self.config_path_row("配置目录 workspace.json", workspace, cx))
+            .child(self.config_path_row("GPUI 布局 gpui-workspace.json", gpui_path, cx))
+            .child(self.config_path_row("插件目录", config::user_plugins_dir(), cx))
+            .child(self.config_path_row("主题目录", config::user_themes_dir(), cx))
+            .child(self.config_path_row("插件配置目录", config::plugin_config_dir(), cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ghost_button(
+                        "settings-reset-layout",
+                        None,
+                        "恢复默认布局",
+                        cx.listener(|this, _, _, cx| {
+                            this.dock.reset();
+                            this.main_ratio = layout::DEFAULT_MAIN_RATIO;
+                            this.sender_visible = true;
+                            this.dragging_tab = None;
+                            this.resize = None;
+                            this.persist();
+                            this.status_message = "已恢复默认布局".to_owned();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child("仅重置面板位置，不修改主题、串口和插件状态"),
+                    ),
+            )
+    }
+
+    pub(crate) fn settings_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme_dir = config::user_themes_dir();
+        let _ = std::fs::create_dir_all(&theme_dir);
+        let open_dir = theme_dir.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("界面主题"))
+            .child(self.settings_theme_choices(&theme_dir, cx))
+            .child(self.settings_theme_buttons(open_dir, cx))
+            .child(section_title("等宽字体大小"))
+            .child(self.settings_font_size_row(cx))
+    }
+
+    fn settings_theme_choices(&self, theme_dir: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+        let choices = tool_ui::theme::discover_themes(theme_dir);
+        let current = self.settings.theme_path.clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(choices.into_iter().enumerate().map(|(index, choice)| {
+                let value = choice
+                    .path
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| choice.id.clone());
+                let selected = current.as_deref() == Some(value.as_str());
+                div()
+                    .id(("theme-choice", index))
+                    .px(px(9.))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if selected {
+                        tool_ui::theme::c(ACCENT)
+                    } else {
+                        tool_ui::theme::c(BORDER_SUBTLE)
+                    })
+                    .bg(if selected {
+                        tool_ui::theme::a(0x7C8CFF1F)
+                    } else {
+                        tool_ui::theme::c(tool_ui::theme::BG_INPUT)
+                    })
+                    .text_size(px(11.))
+                    .text_color(if selected {
+                        tool_ui::theme::c(TEXT_PRIMARY)
+                    } else {
+                        tool_ui::theme::c(TEXT_SECONDARY)
+                    })
+                    .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_theme_and_persist(&value);
+                        cx.notify();
+                    }))
+                    .child(choice.name)
+            }))
+    }
+
+    fn settings_theme_buttons(
+        &self,
+        open_dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(ghost_button(
+                "theme-default",
+                None,
+                "恢复默认主题",
+                cx.listener(|this, _, _, cx| {
+                    tool_ui::theme::reset_theme();
+                    this.settings.theme_path = None;
+                    this.persist();
+                    this.status_message = "已恢复默认主题".to_owned();
+                    cx.notify();
+                }),
+            ))
+            .child(ghost_button(
+                "theme-open-dir",
+                None,
+                "打开主题目录",
+                cx.listener(move |this, _, _, cx| {
+                    let _ = std::fs::create_dir_all(&open_dir);
+                    if let Err(error) = open::that(&open_dir) {
+                        this.status_message = format!("打开主题目录失败：{error}");
+                    }
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn settings_font_size_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(mini_button(
+                "font-minus",
+                "−",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_font_size(this.settings.monospace_font_size - 1.0);
+                    cx.notify();
+                }),
+            ))
+            .child(
+                div()
+                    .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
+                    .text_size(px(12.))
+                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                    .child(format!("{:.0}px", self.settings.monospace_font_size)),
+            )
+            .child(mini_button(
+                "font-plus",
+                "+",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_font_size(this.settings.monospace_font_size + 1.0);
+                    cx.notify();
+                }),
+            ))
+    }
+
+    pub(crate) fn set_font_size(&mut self, size: f32) {
+        self.settings.monospace_font_size =
+            size.clamp(config::MIN_FONT_SIZE, config::MAX_FONT_SIZE);
+        self.persist();
+    }
+
+    pub(crate) fn settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("网络代理"))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                    .child("市场刷新与自动更新使用该代理；留空时使用系统/环境代理或直连。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.input_box(self.proxy_input.clone(), px(360.), cx)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child(format!("当前：{}", self.settings.network_proxy_url)),
+            )
+    }
+
+    pub(crate) fn settings_data(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let merge = self.settings.terminal_merge_window_ms;
+        let terminal_max = self.settings.terminal_max_entries;
+        let log_max = self.settings.log_max_entries;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("终端与日志数据"))
+            .child(self.settings_merge_window_row(merge, cx))
+            .child(self.settings_terminal_limit_row(terminal_max, cx))
+            .child(self.settings_log_limit_row(log_max, cx))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child("超出保留条数后丢弃最旧条目；这些设置即时生效并保存。"),
+            )
+    }
+
+    fn settings_merge_window_row(&self, merge: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .w(px(150.))
+                    .text_size(px(11.5))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .child("终端空闲结束阈值"),
+            )
+            .child(mini_button(
+                "merge-minus",
+                "-5ms",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
+                    this.set_merge_window(value);
+                    cx.notify();
+                }),
+            ))
+            .child(value_label(format!("{merge} ms")))
+            .child(mini_button(
+                "merge-plus",
+                "+5ms",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn settings_terminal_limit_row(
+        &self,
+        terminal_max: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .w(px(150.))
+                    .text_size(px(11.5))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .child("终端保留条数"),
+            )
+            .child(mini_button(
+                "term-limit-minus",
+                "-500",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.terminal_max_entries.saturating_sub(500);
+                    this.set_terminal_limit(value);
+                    cx.notify();
+                }),
+            ))
+            .child(value_label(format!("{terminal_max}")))
+            .child(mini_button(
+                "term-limit-plus",
+                "+500",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_terminal_limit(this.settings.terminal_max_entries + 500);
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn settings_log_limit_row(&self, log_max: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .w(px(150.))
+                    .text_size(px(11.5))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .child("日志保留条数"),
+            )
+            .child(mini_button(
+                "log-limit-minus",
+                "-500",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.log_max_entries.saturating_sub(500);
+                    this.set_log_limit(value);
+                    cx.notify();
+                }),
+            ))
+            .child(value_label(format!("{log_max}")))
+            .child(mini_button(
+                "log-limit-plus",
+                "+500",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_log_limit(this.settings.log_max_entries + 500);
+                    cx.notify();
+                }),
+            ))
+    }
+
+    pub(crate) fn set_merge_window(&mut self, value: u64) {
+        self.settings.terminal_merge_window_ms =
+            value.clamp(config::MIN_MERGE_WINDOW_MS, config::MAX_MERGE_WINDOW_MS);
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMergeWindow {
+            ms: self.settings.terminal_merge_window_ms,
+        });
+        self.persist();
+    }
+
+    pub(crate) fn set_terminal_limit(&mut self, value: usize) {
+        self.settings.terminal_max_entries = value.clamp(config::MIN_ENTRIES, config::MAX_ENTRIES);
+        self.terminal.set_limits(self.settings.terminal_max_entries);
+        self.terminal.dirty_visible = true;
+        self.terminal.rebuild_visible();
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMaxEntries {
+            max: self.settings.terminal_max_entries,
+        });
+        self.persist();
+    }
+
+    pub(crate) fn set_log_limit(&mut self, value: usize) {
+        self.settings.log_max_entries = value.clamp(config::MIN_ENTRIES, config::MAX_ENTRIES);
+        self.logs.set_limits(self.settings.log_max_entries);
+        self.logs.dirty_visible = true;
+        self.logs.rebuild_visible();
+        self.persist();
+    }
+}

@@ -8,7 +8,8 @@
 
 - 新增 `tool-ui` 设计系统 crate（语义令牌与主题 JSON/内置继承、内联 SVG 图标、无状态组件、
   支持 IME/UTF-16 选区/剪贴板的单行文本输入）与 `hardware-workbench-gpui` 组合根；
-  **默认 cargo 入口切换到 GPUI**，旧 eframe/egui 壳在兼容期保留可显式构建。
+  **唯一默认入口切换到 GPUI**；旧的 eframe/egui 组合根、`tool-panels`、`vendor/egui_tiles`
+  及对应依赖已移除，`crates/app` 现为 GPUI 组合根（二进制 `hardware-workbench-app`）。
 - GPUI 壳复用 `tool-application::Workbench` 与 `DataBus`：真实串口/网络端口、连接/断开/RX/TX、
   系统日志、DTR/RTS、自动重连、文本/HEX 发送、行尾符、周期发送、发送历史、波特率与串口参数。
 - 顶栏、启动品牌块移除、状态栏与插件 UI contribution（`top_bar.*` / `status_bar.*` / `send.toolbar`）。

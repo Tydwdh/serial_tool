@@ -124,7 +124,8 @@
             "form",
             "attitude",
             "gauge",
-            "table"
+            "table",
+            "terminal"
           ],
           "type": "string"
         },

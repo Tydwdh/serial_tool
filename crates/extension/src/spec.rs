@@ -17,7 +17,7 @@ pub const LIVE_PERMISSIONS: &[&str] = &[
     "task",
     "config",
 ];
-pub const PANEL_KINDS: &[&str] = &["chart", "form", "attitude", "gauge", "table"];
+pub const PANEL_KINDS: &[&str] = &["chart", "form", "attitude", "gauge", "table", "terminal"];
 pub const UI_SLOTS: &[&str] = &[
     "send.toolbar",
     "top_bar.left",

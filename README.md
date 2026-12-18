@@ -56,11 +56,10 @@ Set-Location serial_tool
 cargo run
 ```
 
-默认入口是 GPUI 组合根（`hardware-workbench-gpui`）。旧 eframe/egui 壳在兼容期保留：
-`cargo build -p hardware-workbench-app` / `cargo run -p hardware-workbench-app` 仍可显式构建。
-GPUI 版配置与布局保存到平台配置目录的 `HardwareWorkbench\gpui-workspace.json`（首次启动读取旧
-`workspace.json` 的可迁移字段与 Dock 布局），可用 `HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖，
-不覆盖既有 `workspace.json`。
+唯一桌面入口是 GPUI 组合根（`hardware-workbench-app`，源码在 `crates/app`）。旧的 eframe/egui 壳与
+`vendor/egui_tiles` 已移除。配置与布局保存到平台配置目录的 `HardwareWorkbench\gpui-workspace.json`
+（首次启动读取旧 `workspace.json` 的可迁移字段与 Dock 布局），可用 `HARDWARE_WORKBENCH_GPUI_LAYOUT`
+覆盖，不覆盖既有 `workspace.json`。
 
 生成 Windows 便携包：
 

@@ -1,582 +1,305 @@
-//! `workspace.json` 持久化：版本化配置、迁移、损坏隔离与保存快照。
+//! GPUI 桌面配置：读取旧 `workspace.json` 的可迁移字段，并随 GPUI 布局一起
+//! 保存到独立的 `gpui-workspace.json`，双轨期间不覆盖 egui 配置。
 
-use crate::app::WorkbenchApp;
-use crate::state::LineEnding;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tool_application::query::NetworkPortConfig;
-#[cfg(test)]
-use tool_core::config::atomic_write_json;
-use tool_core::config::quarantine_corrupt_file;
-use tool_platform::storage::native::NativeSettingsStore;
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use tool_panels::PanelManager;
+use tool_core::LineEnding;
+use tool_platform::NetworkSerialConfig;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub(crate) struct PortProfile {
-    pub(crate) baud_rate: String,
-    pub(crate) data_bits: String,
-    pub(crate) stop_bits: String,
-    pub(crate) parity: String,
+pub const DEFAULT_BAUD: &str = "115200";
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+pub const DEFAULT_MERGE_WINDOW_MS: u64 = 5;
+pub const DEFAULT_MAX_ENTRIES: usize = 50_000;
+pub const MIN_FONT_SIZE: f32 = 10.0;
+pub const MAX_FONT_SIZE: f32 = 24.0;
+pub const MIN_ENTRIES: usize = 500;
+pub const MAX_ENTRIES: usize = 200_000;
+pub const MIN_MERGE_WINDOW_MS: u64 = 0;
+pub const MAX_MERGE_WINDOW_MS: u64 = 100;
+
+fn default_baud() -> String {
+    DEFAULT_BAUD.to_owned()
 }
-
-/// workspace.json 自己的 schema 版本。与主题等其它 JSON 文档分开推进：
-/// 移除 `recorder_path` 后必须让旧版 v2.0.0 看到未来版本并只读，
-/// 而不是把新配置当损坏文件隔离。
-pub(crate) const CONFIG_SCHEMA_VERSION: u32 = 2;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PersistedConfig {
-    /// 配置格式版本。缺失时按 v0 读取并迁移到当前版本。
-    #[serde(default, alias = "version")]
-    pub(crate) schema_version: u32,
-    pub(crate) panels: PanelManager,
-    pub(crate) selected_port: Option<String>,
-    pub(crate) baud_rate: String,
-    pub(crate) data_bits: String,
-    pub(crate) stop_bits: String,
-    pub(crate) parity: String,
-
-    #[serde(default)]
-    pub(crate) enabled_plugins: Vec<String>,
-    #[serde(default)]
-    pub(crate) port_aliases: HashMap<String, String>,
-    #[serde(default)]
-    pub(crate) port_groups: HashMap<String, String>,
-    #[serde(default)]
-    pub(crate) send_history: Vec<String>,
-    #[serde(default = "default_line_ending")]
-    pub(crate) line_ending: LineEnding,
-    #[serde(default)]
-    pub(crate) port_profiles: HashMap<String, PortProfile>,
-    #[serde(default = "default_true")]
-    pub(crate) auto_reconnect: bool,
-    /// 等宽字体大小（终端/日志区），默认 13.0。
-    #[serde(default = "default_monospace_font_size")]
-    pub(crate) monospace_font_size: f32,
-    /// 旧版主题标识，仅用于迁移没有 `theme_path` 的配置。
-    #[serde(default, skip_serializing)]
-    pub(crate) ui_theme: tool_panels::theme::AppTheme,
-    /// 当前主题 JSON 路径。内置和用户新增主题都走同一字段。
-    #[serde(default, alias = "custom_theme_path")]
-    pub(crate) theme_path: Option<String>,
-    /// 终端展示块空闲结束阈值（ms）。仅用于展示块封存，不代表协议帧。默认 5。
-    #[serde(default = "default_terminal_merge_window_ms")]
-    pub(crate) terminal_merge_window_ms: u64,
-    /// 终端保留条数上限。默认 2000。
-    #[serde(default = "default_terminal_max_entries")]
-    pub(crate) terminal_max_entries: usize,
-    /// 日志保留条数上限。默认 2000。
-    #[serde(default = "default_log_max_entries")]
-    pub(crate) log_max_entries: usize,
-    /// 市场与更新使用的可选 HTTP/SOCKS 代理地址；为空时自动使用系统/环境代理。
-    #[serde(default)]
-    pub(crate) network_proxy_url: Option<String>,
-    /// 网络模拟串口列表（WebSocket + JSON-RPC gcode 桥，Nexus Prime 等 Klipper 服务器）。
-    #[serde(default)]
-    pub(crate) network_ports: Vec<NetworkPortConfig>,
+fn default_data_bits() -> String {
+    "8".to_owned()
 }
-
-fn default_terminal_merge_window_ms() -> u64 {
-    5
+fn default_stop_bits() -> String {
+    "1".to_owned()
 }
-
-fn default_terminal_max_entries() -> usize {
-    50_000
+fn default_parity() -> String {
+    "none".to_owned()
 }
-
-fn default_log_max_entries() -> usize {
-    50_000
-}
-
 fn default_true() -> bool {
     true
 }
-
-fn default_monospace_font_size() -> f32 {
-    13.0
+fn default_font_size() -> f32 {
+    DEFAULT_FONT_SIZE
+}
+fn default_merge_window_ms() -> u64 {
+    DEFAULT_MERGE_WINDOW_MS
+}
+fn default_max_entries() -> usize {
+    DEFAULT_MAX_ENTRIES
+}
+fn default_periodic_interval() -> String {
+    "1000".to_owned()
 }
 
-fn default_line_ending() -> LineEnding {
-    LineEnding::None
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct AppSettings {
+    pub selected_port: Option<String>,
+    pub enabled_plugins: Vec<String>,
+    pub network_ports: Vec<NetworkSerialConfig>,
+    pub baud_rate: String,
+    pub data_bits: String,
+    pub stop_bits: String,
+    pub parity: String,
+    pub send_history: Vec<String>,
+    pub line_ending: LineEnding,
+    pub sender_hex: bool,
+    pub periodic_interval_ms: String,
+    #[serde(default = "default_true")]
+    pub auto_reconnect: bool,
+    #[serde(default = "default_font_size")]
+    pub monospace_font_size: f32,
+    pub theme_path: Option<String>,
+    pub network_proxy_url: String,
+    #[serde(default = "default_merge_window_ms")]
+    pub terminal_merge_window_ms: u64,
+    #[serde(default = "default_max_entries")]
+    pub terminal_max_entries: usize,
+    #[serde(default = "default_max_entries")]
+    pub log_max_entries: usize,
+    pub port_aliases: BTreeMap<String, String>,
 }
 
-/// 配置加载结果：区分"无配置文件"和"配置损坏"两种情况。
-#[derive(Debug)]
-pub(crate) enum ConfigLoadResult {
-    /// 成功加载
-    Ok {
-        config: Box<PersistedConfig>,
-        migrated: bool,
-    },
-    /// 配置文件不存在（首次运行或配置被删除）
-    NotFound,
-    /// 配置文件存在但解析失败（配置损坏）
-    ParseError {
-        path: PathBuf,
-        error: String,
-        backup_path: Option<PathBuf>,
-    },
-    /// 配置来自更高版本的程序；为保护数据仅允许本次使用默认值，不写回原文件。
-    FutureVersion { path: PathBuf, version: u32 },
-}
-
-/// 读出配置声明的 schema 版本，不解析其余字段；解析失败或非对象都按"没有声明"处理。
-///
-/// 键名规则（`schema_version` 优先、历史键名 `version` 兜底）见
-/// `tool_core::config::declared_schema_version`：本函数与下面的
-/// `parse_persisted_config` 因此共用同一条规则，不会再各读各的。
-fn declared_schema_version(text: &str) -> Option<u32> {
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let object = value.as_object()?;
-    tool_core::config::declared_schema_version(object)
-}
-
-fn parse_persisted_config(text: &str) -> Result<(PersistedConfig, bool), String> {
-    let mut value: serde_json::Value =
-        serde_json::from_str(text).map_err(|error| format!("JSON 解析失败：{error}"))?;
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| "配置根节点必须是 JSON 对象".to_owned())?;
-    // 未声明版本按 v0 读取并迁移到当前版本。
-    let version = tool_core::config::declared_schema_version(object).unwrap_or(0);
-    if version > CONFIG_SCHEMA_VERSION {
-        return Err(format!(
-            "配置版本 {version} 高于当前程序支持的 {CONFIG_SCHEMA_VERSION}"
-        ));
-    }
-
-    let migrated = version != CONFIG_SCHEMA_VERSION;
-    if version == 0 {
-        if !object.contains_key("theme_path")
-            && let Some(legacy_theme_path) = object.get("custom_theme_path").cloned()
-        {
-            object.insert("theme_path".to_owned(), legacy_theme_path);
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            selected_port: None,
+            enabled_plugins: Vec::new(),
+            network_ports: Vec::new(),
+            baud_rate: default_baud(),
+            data_bits: default_data_bits(),
+            stop_bits: default_stop_bits(),
+            parity: default_parity(),
+            send_history: Vec::new(),
+            line_ending: LineEnding::Crlf,
+            sender_hex: false,
+            periodic_interval_ms: default_periodic_interval(),
+            auto_reconnect: true,
+            monospace_font_size: DEFAULT_FONT_SIZE,
+            theme_path: None,
+            network_proxy_url: String::new(),
+            terminal_merge_window_ms: DEFAULT_MERGE_WINDOW_MS,
+            terminal_max_entries: DEFAULT_MAX_ENTRIES,
+            log_max_entries: DEFAULT_MAX_ENTRIES,
+            port_aliases: BTreeMap::new(),
         }
-        // `theme_path` 已经由迁移写入（或新旧字段同时存在）后，移除旧字段，避免
-        // serde 的 alias 将两个键识别为同一字段。
-        object.remove("custom_theme_path");
     }
-    object.insert(
-        "schema_version".to_owned(),
-        serde_json::Value::from(CONFIG_SCHEMA_VERSION),
-    );
-    // 历史键名 `version` 与 `schema_version` 在 `PersistedConfig` 上是同一个字段
-    // （`#[serde(default, alias = "version")]`），所以归一化之后必须把旧键删掉：
-    // 两个键同时留在 map 里会让 serde 报 `duplicate field`，而 `load_config` 把解析失败
-    // 当作"配置损坏"处理 —— 结果是升级后第一次开机就把用户的 workspace.json 隔离掉、
-    // 回落到默认设置。`migrate_theme_file` 对同一件事用的是同一手 `remove("version")`。
-    object.remove("version");
-
-    let mut config = serde_json::from_value::<PersistedConfig>(value)
-        .map_err(|error| format!("配置字段无效：{error}"))?;
-    config.schema_version = CONFIG_SCHEMA_VERSION;
-    Ok((config, migrated))
 }
 
-pub(crate) fn load_config() -> ConfigLoadResult {
-    let primary = config_path();
+impl AppSettings {
+    pub fn sanitized(mut self) -> Self {
+        if self.baud_rate.trim().is_empty() || self.baud_rate.parse::<u32>().is_err() {
+            self.baud_rate = default_baud();
+        }
+        if self.data_bits.parse::<u8>().is_err() {
+            self.data_bits = default_data_bits();
+        }
+        if self.stop_bits.parse::<u8>().is_err() {
+            self.stop_bits = default_stop_bits();
+        }
+        if !matches!(
+            self.parity.to_ascii_lowercase().as_str(),
+            "none" | "odd" | "even"
+        ) {
+            self.parity = default_parity();
+        } else {
+            self.parity = self.parity.to_ascii_lowercase();
+        }
+        self.monospace_font_size = self.monospace_font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.terminal_max_entries = self.terminal_max_entries.clamp(MIN_ENTRIES, MAX_ENTRIES);
+        self.log_max_entries = self.log_max_entries.clamp(MIN_ENTRIES, MAX_ENTRIES);
+        self.terminal_merge_window_ms = self
+            .terminal_merge_window_ms
+            .clamp(MIN_MERGE_WINDOW_MS, MAX_MERGE_WINDOW_MS);
+        if self.periodic_interval_ms.trim().is_empty() {
+            self.periodic_interval_ms = default_periodic_interval();
+        }
+        if self.send_history.len() > 100 {
+            let excess = self.send_history.len() - 100;
+            self.send_history.drain(0..excess);
+        }
+        self
+    }
 
-    // 尝试读主路径
-    if let Ok(Some(bytes)) = read_native_file(&primary)
-        && let Ok(text) = String::from_utf8(bytes)
+    /// 从旧 `workspace.json` 读取可迁移字段（缺失字段保留当前默认值）。
+    pub fn from_legacy_workspace(value: &serde_json::Value) -> Self {
+        let mut settings = Self::default();
+        if let Some(v) = value.get("selected_port").and_then(|v| v.as_str()) {
+            settings.selected_port = Some(v.to_owned());
+        }
+        if let Ok(plugins) = serde_json::from_value::<Vec<String>>(
+            value.get("enabled_plugins").cloned().unwrap_or_default(),
+        ) {
+            settings.enabled_plugins = plugins;
+        }
+        if let Ok(ports) = serde_json::from_value::<Vec<NetworkSerialConfig>>(
+            value.get("network_ports").cloned().unwrap_or_default(),
+        ) {
+            settings.network_ports = ports;
+        }
+        if let Some(v) = value.get("baud_rate").and_then(|v| v.as_str()) {
+            settings.baud_rate = v.to_owned();
+        }
+        if let Some(v) = value.get("data_bits").and_then(|v| v.as_str()) {
+            settings.data_bits = v.to_owned();
+        }
+        if let Some(v) = value.get("stop_bits").and_then(|v| v.as_str()) {
+            settings.stop_bits = v.to_owned();
+        }
+        if let Some(v) = value.get("parity").and_then(|v| v.as_str()) {
+            settings.parity = v.to_owned();
+        }
+        if let Ok(history) = serde_json::from_value::<Vec<String>>(
+            value.get("send_history").cloned().unwrap_or_default(),
+        ) {
+            settings.send_history = history;
+        }
+        if let Ok(ending) = serde_json::from_value::<LineEnding>(
+            value.get("line_ending").cloned().unwrap_or_default(),
+        ) {
+            settings.line_ending = ending;
+        }
+        if let Some(v) = value.get("auto_reconnect").and_then(|v| v.as_bool()) {
+            settings.auto_reconnect = v;
+        }
+        if let Some(v) = value.get("monospace_font_size").and_then(|v| v.as_f64()) {
+            settings.monospace_font_size = v as f32;
+        }
+        if let Some(v) = value
+            .get("theme_path")
+            .or_else(|| value.get("custom_theme_path"))
+            .and_then(|v| v.as_str())
+        {
+            settings.theme_path = Some(v.to_owned());
+        }
+        if let Some(v) = value.get("network_proxy_url").and_then(|v| v.as_str()) {
+            settings.network_proxy_url = v.to_owned();
+        }
+        if let Some(v) = value
+            .get("terminal_merge_window_ms")
+            .and_then(|v| v.as_u64())
+        {
+            settings.terminal_merge_window_ms = v;
+        }
+        if let Some(v) = value.get("terminal_max_entries").and_then(|v| v.as_u64()) {
+            settings.terminal_max_entries = v as usize;
+        }
+        if let Some(v) = value.get("log_max_entries").and_then(|v| v.as_u64()) {
+            settings.log_max_entries = v as usize;
+        }
+        if let Ok(aliases) = serde_json::from_value::<BTreeMap<String, String>>(
+            value.get("port_aliases").cloned().unwrap_or_default(),
+        ) {
+            settings.port_aliases = aliases;
+        }
+        settings.sanitized()
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
     {
-        if let Some(version) = declared_schema_version(&text)
-            && version > CONFIG_SCHEMA_VERSION
-        {
-            return ConfigLoadResult::FutureVersion {
-                path: primary,
-                version,
-            };
-        }
-        return match parse_persisted_config(&text) {
-            Ok((config, migrated)) => ConfigLoadResult::Ok {
-                config: Box::new(config),
-                migrated,
-            },
-            Err(error) => {
-                // 必须先隔离损坏文件：下一行会把 `primary` 移动进返回值。
-                let backup_path = quarantine_corrupt_file(&primary).ok().flatten();
-                ConfigLoadResult::ParseError {
-                    path: primary,
-                    error,
-                    backup_path,
-                }
-            }
-        };
+        dirs_next::data_dir()
+            .map(|dir| dir.join("HardwareWorkbench"))
+            .unwrap_or_else(app_dir)
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        app_dir()
+    }
+}
 
-    // 从旧路径 (CWD/workspace.json) 迁移
-    let legacy = std::env::current_dir()
+pub fn app_dir() -> PathBuf {
+    std::env::current_exe()
         .ok()
-        .map(|dir| dir.join("workspace.json"));
-    if let Some(legacy) = legacy.as_ref()
-        && let Ok(text) = std::fs::read_to_string(legacy)
-        && let Ok((config, _)) = parse_persisted_config(&text)
-    {
-        let _ = write_native_json(&primary, &config);
-        return ConfigLoadResult::Ok {
-            config: Box::new(config),
-            migrated: true,
-        };
-    }
-    ConfigLoadResult::NotFound
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub(crate) fn config_path() -> PathBuf {
-    // 优先使用平台配置目录，避免 CWD 变化导致配置"丢失"
-    if let Some(dir) = dirs_next::config_dir() {
-        let app_dir = dir.join("HardwareWorkbench");
-        let _ = std::fs::create_dir_all(&app_dir);
-        return app_dir.join("workspace.json");
-    }
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("workspace.json")
+pub fn user_plugins_dir() -> PathBuf {
+    app_data_dir().join("plugins")
 }
 
-fn native_store_key(path: &Path) -> Option<String> {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(ToOwned::to_owned)
+pub fn user_themes_dir() -> PathBuf {
+    app_data_dir().join("themes")
 }
 
-/// 配置文件在平台存储层里以"根目录 + 文件名"寻址，两者都取自路径本身。
-fn native_store_for(path: &Path) -> Result<(NativeSettingsStore, String), String> {
-    let root = path
-        .parent()
-        .ok_or_else(|| format!("配置路径没有父目录：{}", path.display()))?;
-    let key =
-        native_store_key(path).ok_or_else(|| format!("无效配置文件名：{}", path.display()))?;
-    Ok((NativeSettingsStore::new(root), key))
+pub fn legacy_workspace_path() -> Option<PathBuf> {
+    dirs_next::config_dir().map(|dir| dir.join("HardwareWorkbench").join("workspace.json"))
 }
 
-fn read_native_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    let (store, key) = native_store_for(path)?;
-    // 本函数其余失败正文都是中文（见 `native_store_for`），这里也不能把 `StorageError`
-    // 的英文 `Display` 原样摊给用户：读取配置失败时这句会进入启动错误路径。
-    store
-        .load_blocking(key)
-        .map_err(|error| tool_platform::storage::translate_error(&error))
-}
-
-fn write_native_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let bytes =
-        serde_json::to_vec_pretty(value).map_err(|error| format!("JSON 序列化失败：{error}"))?;
-    if path.exists() {
-        let backup_path = path.with_extension("json.backup");
-        if let Err(error) = std::fs::copy(path, &backup_path) {
-            log::warn!(
-                "config: failed to backup {} to {}: {error}",
-                path.display(),
-                backup_path.display()
-            );
-        }
-    }
-    let (store, key) = native_store_for(path)?;
-    // 与 `read_native_file` 同一个正文规则。今天这条到不了用户眼前（`save_config` 的
-    // 十个调用点都只 `log::warn!`），统一它是为了同一个失败只有一种说法。
-    store
-        .save_blocking(key, bytes)
-        .map_err(|error| tool_platform::storage::translate_error(&error))
-}
-
-/// 主题目录内的文件以相对路径保存，便携包或安装目录改变后仍能恢复主题。
-pub(crate) fn resolve_theme_path(theme_dir: &Path, stored_path: &str) -> PathBuf {
-    let path = PathBuf::from(stored_path);
-    if path.is_absolute() {
-        path
-    } else {
-        theme_dir.join(path)
-    }
-}
-
-// ── WorkbenchApp 配置持久化方法 ──
-// 从 commands.rs 迁入，集中配置快照/保存/加载职责。
-
-impl WorkbenchApp {
-    /// 构建当前配置的快照
-    pub(crate) fn build_config_snapshot(&self) -> PersistedConfig {
-        let mut panels = self.panels.clone();
-        panels.discard_dynamic_tabs();
-        let enabled_plugins: Vec<String> = self
-            .workbench
-            .query_plugins()
-            .summaries
-            .into_iter()
-            .filter(|summary| {
-                matches!(
-                    summary.state,
-                    tool_application::query::PluginStateView::Enabled
-                        | tool_application::query::PluginStateView::Running
-                )
-            })
-            .map(|summary| summary.id)
-            .collect();
-        let network_proxy_url = self.network_proxy_url.trim();
-        PersistedConfig {
-            schema_version: CONFIG_SCHEMA_VERSION,
-            panels,
-            selected_port: self.serial.selected_port.clone(),
-            baud_rate: self.serial.baud_rate.clone(),
-            data_bits: self.serial.data_bits.clone(),
-            stop_bits: self.serial.stop_bits.clone(),
-            parity: self.serial.parity.clone(),
-            enabled_plugins,
-            port_aliases: self.serial.port_aliases.clone(),
-            port_groups: self.serial.port_groups.clone(),
-            send_history: self.send.send_history.iter().cloned().collect(),
-            line_ending: self.send.line_ending,
-            port_profiles: self.serial.port_profiles.clone(),
-            auto_reconnect: self.serial.auto_reconnect,
-            monospace_font_size: self.monospace_font_size,
-            ui_theme: self.ui_theme,
-            theme_path: self.theme_path.as_ref().map(|path| {
-                path.strip_prefix(&self.theme_dir)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string()
-            }),
-            terminal_merge_window_ms: self.terminal_panel.merge_window_ms,
-            terminal_max_entries: self.terminal_panel.max_entries(),
-            log_max_entries: self.bottom_log_panel.max_entries(),
-            network_proxy_url: (!network_proxy_url.is_empty())
-                .then(|| network_proxy_url.to_owned()),
-            network_ports: self.serial.network_ports.clone(),
-        }
-    }
-
-    pub(crate) fn save_config(&self) -> Result<(), String> {
-        let cfg = self.build_config_snapshot();
-        let path = config_path();
-        write_native_json(&path, &cfg)
-    }
+pub fn plugin_config_dir() -> PathBuf {
+    dirs_next::config_dir()
+        .map(|dir| dir.join("HardwareWorkbench").join("plugin-config"))
+        .unwrap_or_else(|| PathBuf::from("plugin-config"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn legacy_workspace_json() -> String {
-        serde_json::json!({
-            "panels": PanelManager::default(),
-            "selected_port": null,
-            "baud_rate": "115200",
-            "data_bits": "8",
-            "stop_bits": "1",
-            "parity": "none",
-            "custom_theme_path": "one-dark-pro.json"
-        })
-        .to_string()
-    }
-
-    /// `read_native_file` 的 Err 正文必须是中文框架，不能是 `StorageError` 的英文
-    /// `Display`；它会被启动错误路径原样展示。
-    /// 形状选「该是文件的地方放一个目录」：文件缺失走的是 `Ok(None)`，只有读失败才出错，
-    /// 而这个做法不依赖平台（Windows 给拒绝访问、类 Unix 给 Is a directory）。
     #[test]
-    fn unreadable_workspace_file_fails_with_the_chinese_storage_frame() {
-        let root = std::env::temp_dir().join(format!(
-            "hw-config-read-words-{}-{}",
-            std::process::id(),
-            tool_core::now_timestamp_ms()
-        ));
-        std::fs::create_dir_all(&root).expect("建临时根目录");
-        let path = root.join("workspace.json");
-        std::fs::create_dir(&path).expect("把 workspace.json 做成目录，读取必失败");
-
-        let error = read_native_file(&path).expect_err("读不出来的配置文件必须报错");
-
-        assert!(
-            error.starts_with("存储操作失败："),
-            "配置文件读取失败必须走 `StorageError` 的中文框架，实际 {error:?}"
-        );
-        assert!(
-            !error.contains("storage operation failed:"),
-            "`StorageError` 的英文 `Display` 又漏进正文了，它会被直接渲染进状态栏：{error:?}"
-        );
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn legacy_workspace_migrates_to_versioned_theme_path() {
-        let (config, migrated) = parse_persisted_config(&legacy_workspace_json())
-            .expect("legacy workspace should migrate");
-
-        assert!(migrated);
-        assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
-        assert_eq!(config.theme_path.as_deref(), Some("one-dark-pro.json"));
-    }
-
-    #[test]
-    fn future_workspace_schema_is_rejected() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&legacy_workspace_json()).expect("valid test JSON");
-        value["schema_version"] = serde_json::json!(CONFIG_SCHEMA_VERSION + 1);
-
+    fn legacy_workspace_fields_are_migrated_and_sanitized() {
+        let value = serde_json::json!({
+            "baud_rate": "230400",
+            "data_bits": "7",
+            "stop_bits": "2",
+            "parity": "even",
+            "line_ending": "Lf",
+            "monospace_font_size": 99.0,
+            "terminal_max_entries": 1,
+            "send_history": ["a", "b"],
+            "port_aliases": {"COM2": "主控板"},
+            "theme_path": "themes/linear.json"
+        });
+        let settings = AppSettings::from_legacy_workspace(&value);
+        assert_eq!(settings.selected_port.as_deref(), None);
+        assert_eq!(settings.baud_rate, "230400");
+        assert_eq!(settings.data_bits, "7");
+        assert_eq!(settings.stop_bits, "2");
+        assert_eq!(settings.parity, "even");
+        assert_eq!(settings.line_ending, LineEnding::Lf);
+        assert_eq!(settings.monospace_font_size, MAX_FONT_SIZE);
+        assert_eq!(settings.terminal_max_entries, MIN_ENTRIES);
+        assert_eq!(settings.send_history, vec!["a", "b"]);
         assert_eq!(
-            declared_schema_version(&value.to_string()),
-            Some(CONFIG_SCHEMA_VERSION + 1)
+            settings.port_aliases.get("COM2").map(String::as_str),
+            Some("主控板")
         );
-        assert!(parse_persisted_config(&value.to_string()).is_err());
+        assert_eq!(settings.theme_path.as_deref(), Some("themes/linear.json"));
     }
 
-    /// 只用历史键名 `version` 声明版本的文档，两条读取路径必须给出同一个版本号。
-    /// 这里断言完整错误文本而不是 `is_err()`：消息里的版本号是"parse 侧到底认出了
-    /// 哪个键"的唯一可观察量——若它漏掉 `version` 而读成 v0，就不会拒绝而是迁移放行。
     #[test]
-    fn legacy_version_key_is_a_version_for_both_config_readers() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&legacy_workspace_json()).expect("valid test JSON");
-        value["version"] = serde_json::json!(CONFIG_SCHEMA_VERSION + 1);
-        let text = value.to_string();
-
-        let version = CONFIG_SCHEMA_VERSION + 1;
-        assert_eq!(declared_schema_version(&text), Some(version));
-        assert_eq!(
-            parse_persisted_config(&text).err(),
-            Some(format!(
-                "配置版本 {version} 高于当前程序支持的 {CONFIG_SCHEMA_VERSION}"
-            ))
-        );
-    }
-
-    /// 从 `schema_version` 改名之前的版本升级上来时，磁盘上的配置只有历史键 `version`。
-    /// 这样的文件必须**照常读出来**：`load_config` 在解析失败时会直接
-    /// `quarantine_corrupt_file(primary)` 把用户的工作台配置挪走并回落到默认值，
-    /// 所以这里不是"报错文案不好"，而是升级后第一次开机就丢设置。
-    #[test]
-    fn legacy_version_only_config_still_loads() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&legacy_workspace_json()).expect("valid test JSON");
-        value["version"] = serde_json::json!(CONFIG_SCHEMA_VERSION);
-        let text = value.to_string();
-
-        let (config, migrated) = parse_persisted_config(&text)
-            .unwrap_or_else(|error| panic!("只用历史键声明版本的配置必须能读出来，实际: {error}"));
-        assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
-        assert!(!migrated, "版本已经是当前值，不该被当成需要迁移");
-        // 设置本身没被吃掉：挑一个有代表性的字段核对。
-        assert_eq!(config.baud_rate, "115200");
-    }
-
-    // ── default_true ──
-
-    #[test]
-    fn default_true_returns_true() {
-        assert!(default_true());
-    }
-
-    // ── atomic_write_json ──
-
-    #[test]
-    fn atomic_write_json_basic_write_and_read_back() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("test.json");
-
-        #[derive(Serialize, Deserialize, PartialEq, Debug)]
-        struct Data {
-            key: String,
-            value: i32,
+    fn invalid_settings_fall_back_to_defaults() {
+        let settings = AppSettings {
+            baud_rate: "abc".into(),
+            parity: "mark".into(),
+            monospace_font_size: 0.0,
+            terminal_max_entries: 0,
+            log_max_entries: usize::MAX,
+            ..Default::default()
         }
-
-        let original = Data {
-            key: "hello".into(),
-            value: 42,
-        };
-
-        atomic_write_json(&path, &original).expect("write should succeed");
-        assert!(path.exists(), "file should exist after write");
-
-        let read_back: Data =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(read_back, original);
-    }
-
-    #[test]
-    fn atomic_write_json_overwrite() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("test.json");
-
-        #[derive(Serialize, Deserialize, PartialEq, Debug)]
-        struct Data {
-            value: i32,
-        }
-
-        let first = Data { value: 1 };
-        let second = Data { value: 2 };
-
-        atomic_write_json(&path, &first).expect("first write");
-        atomic_write_json(&path, &second).expect("second write");
-
-        let read_back: Data =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(read_back, second);
-    }
-
-    #[test]
-    fn workspace_save_creates_backup_before_overwrite() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("workspace.json");
-        let backup_path = dir.path().join("workspace.json.backup");
-
-        write_native_json(&path, &serde_json::json!({ "value": 1 })).expect("first write");
-        assert!(!backup_path.exists(), "首次保存没有旧文件，不应产生备份");
-
-        write_native_json(&path, &serde_json::json!({ "value": 2 })).expect("second write");
-        assert!(backup_path.exists(), "覆盖保存应产生 workspace.json.backup");
-        let backup = std::fs::read_to_string(&backup_path).expect("read backup");
-        assert!(
-            backup.contains("\"value\": 1"),
-            "备份必须是旧内容：{backup}"
-        );
-    }
-
-    #[test]
-    fn atomic_write_json_creates_backup() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("test.json");
-        let backup_path = dir.path().join("test.json.backup");
-
-        #[derive(Serialize, Deserialize, PartialEq, Debug)]
-        struct Data {
-            value: i32,
-        }
-
-        let first = Data { value: 1 };
-        let second = Data { value: 2 };
-
-        // 第一次写入不会创建备份（因为目标文件还不存在）
-        atomic_write_json(&path, &first).expect("first write");
-        assert!(!backup_path.exists(), "no backup on first write");
-
-        // 第二次写入应该创建备份
-        atomic_write_json(&path, &second).expect("second write");
-        assert!(backup_path.exists(), "backup should exist after overwrite");
-
-        // 备份文件应该包含第一次写入的内容
-        let backup_data: Data =
-            serde_json::from_str(&std::fs::read_to_string(&backup_path).unwrap()).unwrap();
-        assert_eq!(backup_data, first);
-    }
-
-    #[test]
-    fn atomic_write_json_no_temp_file_left_behind() {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let path = dir.path().join("test.json");
-        let temp_path = dir.path().join("test.tmp");
-
-        #[derive(Serialize)]
-        struct Data {
-            value: i32,
-        }
-
-        atomic_write_json(&path, &Data { value: 1 }).expect("write should succeed");
-        assert!(
-            !temp_path.exists(),
-            "temp file should not remain after write"
-        );
+        .sanitized();
+        assert_eq!(settings.baud_rate, DEFAULT_BAUD);
+        assert_eq!(settings.parity, "none");
+        assert_eq!(settings.monospace_font_size, MIN_FONT_SIZE);
+        assert_eq!(settings.terminal_max_entries, MIN_ENTRIES);
+        assert_eq!(settings.log_max_entries, MAX_ENTRIES);
     }
 }

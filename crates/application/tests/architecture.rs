@@ -5,19 +5,14 @@
 //! 以及**根清单** `[workspace.dependencies]` 里由 `alias.workspace = true` 继承来的重命名），
 //! 不是清单文本包含 —— 后者可被三种合法写法绕过，见 `manifest_deps.rs` 的元测试。
 //!
-//! 检查对象是**推导**出来的：扫描 `crates/*/Cargo.toml`，按 `[package] name` 跳过两个
-//! presentation crate。此前这里硬编码了 `tool-application` 的 4 个可达内部 crate（实际 11 个），
-//! 且完全没有覆盖 `tool-platform` —— 它是 `application` 与 `panels` 共同的无条件基座，
-//! 一旦引入 egui，两条边的传递闭包同时失守而两份守卫都不红。
-//!
-//! 与 `crates/app/tests/architecture.rs` 共用同一份判定实现（`#[path]` 引同一文件），
-//! 避免「修了一处、另一处仍可绕过」。
+//! 检查对象是**推导**出来的：扫描 `crates/*/Cargo.toml`，按 `[package] name` 跳过
+//! presentation crate。判定实现位于同目录 `manifest_deps.rs`，供本守卫与独立元测试共用。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[path = "../../app/tests/manifest_deps.rs"]
+#[path = "manifest_deps.rs"]
 mod manifest_deps;
 
 use manifest_deps::{
@@ -27,12 +22,10 @@ use manifest_deps::{
 };
 
 /// 四道防空转下限：任何一道掉下来都说明扫描面在缩水，而不是边界变干净了。
-/// 数值按当前工作区（14 个 crate 目录 / 2 个 presentation / 15 个成员 / 17 条 workspace deps）
-/// 取「不大于实际」的口径，只在覆盖变少时变红。
-const WORKSPACE_MEMBER_FLOOR: usize = 14;
-const CRATE_MANIFEST_FLOOR: usize = 13;
-const CHECKED_MANIFEST_FLOOR: usize = 11;
-const WORKSPACE_DEPENDENCY_FLOOR: usize = 15;
+const WORKSPACE_MEMBER_FLOOR: usize = 12;
+const CRATE_MANIFEST_FLOOR: usize = 12;
+const CHECKED_MANIFEST_FLOOR: usize = 10;
+const WORKSPACE_DEPENDENCY_FLOOR: usize = 8;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -226,9 +219,8 @@ fn every_workspace_member_is_covered_by_the_scan() {
         .filter(|member| !member.starts_with("crates/"))
         .cloned()
         .collect();
-    assert_eq!(
-        outside,
-        BTreeSet::from(["vendor/egui_tiles".to_owned()]),
-        "crates/ 之外的工作区成员不会被清单扫描覆盖：新增必须在此登记并说明理由"
+    assert!(
+        outside.is_empty(),
+        "crates/ 之外的工作区成员不会被清单扫描覆盖：{outside:?}"
     );
 }

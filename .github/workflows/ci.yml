@@ -86,13 +86,9 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-targets
 
-      # 压力门禁：断言是结构性的（行索引保持完整、无损订阅不丢事件），
-      # 不是计时，所以 debug 下即可作为回归门禁。计时测量仍按
-      # docs/performance.md 手工用 --release --nocapture 采集。
-      # 只选这两个 crate，避免把 crates/app 里依赖安静调度、故意 ignore 的
-      # 计时测试拉进 CI。
+      # 压力门禁：断言是结构性的（无损订阅不丢事件），不是计时。
       - name: Pressure gates
-        run: cargo test -p tool-panels -p tool-databus -- --ignored
+        run: cargo test -p tool-databus -- --ignored
 
       - name: Verify release metadata
         if: startsWith(github.ref, 'refs/tags/v')
@@ -167,15 +163,20 @@ jobs:
             libwayland-dev \
             libx11-dev \
             libxkbcommon-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-x11-dev \
+            libvulkan-dev \
             pkg-config
 
       - name: Linux cargo check
         run: cargo check --workspace
 
       - name: Linux clippy
-        # 自动更新链路只在非 Linux 构建里编译（`crates/app/src/runtime/mod.rs`），
-        # 因此 `hardware-workbench-app` 在 Linux 下不再有 dead_code 豁免，与 Windows
-        # 作业使用同一条 `-D warnings` 门禁。
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Linux tests
