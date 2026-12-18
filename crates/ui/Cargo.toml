@@ -1,0 +1,13 @@
+[package]
+name = "tool-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "GPUI design system and shared UI components for Hardware Workbench"
+
+[dependencies]
+gpui.workspace = true

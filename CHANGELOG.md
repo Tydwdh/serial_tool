@@ -2,6 +2,22 @@
 
 本项目的重要变更记录于此。版本号遵循语义化版本。
 
+## [Unreleased]
+
+### GPUI 迁移预览
+
+- 新增 `tool-ui` 设计系统 crate（语义令牌、内联 SVG 图标、无状态组件）与 `hardware-workbench-gpui`
+  并行组合根；双轨期间默认仍交付 eframe/egui 应用。
+- GPUI 壳复用 `tool-application::Workbench` 与 `DataBus`：真实串口刷新/连接/断开、RX/TX 事件流、
+  系统日志、DTR/RTS、文本/HEX 发送、串口参数编辑与旧 `workspace.json` 配置读取。
+- 自研多窗格 Dock（标签拖拽合并/边缘水平/垂直拆分、拆分条拖拽、空窗格折叠、重置布局）
+  与接收/日志/设备/发送器面板；布局独立保存到 `gpui-workspace.json`，重启恢复。
+- 架构守卫将 `tool-ui`、`hardware-workbench-gpui` 纳入 presentation 层，`gpui`/`gpui_platform`
+  加入非 presentation crate 的 UI 禁令。
+- 验证：真实 COM3 对端收发（COM2 接收 `HELLO-REAL-RX`、对端收到 `ping`）、连接/断开状态、
+  波特率编辑、Dock 拆分与重启恢复；`cargo test -p hardware-workbench-gpui` 14 passed，
+  两份架构守卫各 18 passed，`cargo clippy -p hardware-workbench-gpui -p tool-ui --all-targets -- -D warnings` 通过。
+
 ## [3.0.0] - 2026-12-07
 
 ### 工程质量

@@ -21,6 +21,8 @@
 | `tool-updater` | 自动更新（检查/下载/校验/提权 helper/回滚） | `crates/updater/src/lib.rs` |
 | `tool-testing` | 测试报告模型 + 场景 DSL | `crates/testing/src/lib.rs` |
 | `hardware-workbench-app` | eframe 壳：组合根、dock、主题、配置 | `crates/app/src/app/mod.rs` |
+| `tool-ui` | GPUI 设计系统：语义令牌、内联 SVG 图标、无状态组件 | `crates/ui/src/lib.rs` |
+| `hardware-workbench-gpui` | GPUI 组合根（并行迁移）：复用 `Workbench`/`DataBus`，原生串口收发、多窗格 Dock、布局持久化 | `crates/gpui_app/src/main.rs` |
 | `vendor/egui_tiles` | 打补丁的 dock 布局库（§12） | `vendor/egui_tiles/src/lib.rs` |
 
 依赖方向（粗）：
@@ -39,8 +41,9 @@ crates/app ──────────> crates/panels ───────�
 边界规则由测试守卫（改 `Cargo.toml` 之前先看它们）：
 
 - 非 presentation crate 不得依赖 UI/窗口库（egui/eframe/egui_tiles/rfd 等），也不得反向依赖
-  presentation 层；presentation = `tool-panels` + `hardware-workbench-app`
-  （`crates/application/tests/architecture.rs`）。判定基于**解析后的真实依赖名**，覆盖
+  presentation 层；presentation = `tool-panels` + `hardware-workbench-app` +
+  `tool-ui` + `hardware-workbench-gpui`（`crates/application/tests/architecture.rs`）。
+  判定基于**解析后的真实依赖名**，覆盖
   `{ package = ... }` 重命名、`[target.*]` 段与根清单 `alias.workspace = true` 继承的写法。
 - `tool-panels` 不得直连领域 crate（transport/extension/lua_host/marketplace/updater 等），
   必须经 `tool-application` 的 DTO；`hardware-workbench-app` 不得直连 `tool-extension`/`tool-testing`
@@ -135,14 +138,19 @@ crates/app ──────────> crates/panels ───────�
   （动态面板由 `crates/panels/src/dynamic` 消费）；市场安装见 `crates/marketplace`。
 - 清单与 API 参考见 [plugins/](plugins/README.md)。
 
-## 8. 单一 native 组合根
+## 8. native 组合根与 GPUI 并行迁移
 
 - 组合根：`crates/application/src/workbench/` + `crates/app`（eframe 壳）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
-- 壳：`crates/app/src/shared_shell.rs` + `vendor/egui_tiles`；面板注册表
+- egui 壳：`crates/app/src/shared_shell.rs` + `vendor/egui_tiles`；面板注册表
   `crates/app/src/panel_registry.rs`（终端、日志、发送器、设备等内置面板）。
   设置与插件管理不注册进 Dock，从顶栏「更多」以浮动窗口打开。
+- **并行 GPUI 组合根**：`crates/gpui_app`（`hardware-workbench-gpui`）复用同一
+  `tool-application::Workbench` 与 `DataBus`，使用 `tool-ui` 设计系统与自研多窗格 Dock；
+  当前接入真实串口枚举/连接/断开/收发/DTR/RTS、接收/日志/设备/发送器、布局持久化
+  （独立 `gpui-workspace.json`，不覆盖 egui `workspace.json`）。双轨期间默认仍交付 egui 壳，
+  `cargo run -p hardware-workbench-gpui` 启动迁移预览。
 
 ## 9. 状态与持久化
 

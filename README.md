@@ -56,6 +56,15 @@ Set-Location serial_tool
 cargo build -p hardware-workbench-app
 ```
 
+GPUI 迁移预览（并行组合根，默认仍为 egui 壳）：
+
+```powershell
+cargo run -p hardware-workbench-gpui
+```
+
+GPUI 版布局单独保存到平台配置目录的 `HardwareWorkbench\gpui-workspace.json`，可用
+`HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖，不覆盖既有 `workspace.json`。
+
 生成 Windows 便携包：
 
 ```powershell

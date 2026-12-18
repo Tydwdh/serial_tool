@@ -5,6 +5,7 @@ members = [
     "crates/core",
     "crates/databus",
     "crates/extension",
+    "crates/gpui_app",
     "crates/lua_host",
     "crates/marketplace",
     "crates/panels",
@@ -12,6 +13,7 @@ members = [
     "crates/platform",
     "crates/testing",
     "crates/transport",
+    "crates/ui",
     "crates/updater",
     "vendor/egui_tiles",
 ]
@@ -32,6 +34,8 @@ publish = false
 # quick-xml 0.39.4（RUSTSEC-2026-0194/0195）；上游升级后删除该例外。
 eframe = { version = "0.35", features = ["persistence", "glow", "inspection"] }
 egui = "0.35"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 egui_material_icons = "0.7"
 egui_tiles = "0.16"
 crossbeam-channel = "0.5"

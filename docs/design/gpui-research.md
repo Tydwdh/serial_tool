@@ -26,6 +26,17 @@
 - 视觉基线截图：`spikes/gpui-showcase/showcase.png`（1320×850）。
 - 运行：`cd spikes/gpui-showcase && cargo run`（Windows；需要 MSVC + Windows SDK）；测试：`cargo test`。
 
+### 0.2 真实 GPUI 组合根落地（2026-12-18）
+
+- 新增主工作区 crate：`crates/ui`（`tool-ui`，设计系统/图标/组件）与 `crates/gpui_app`（`hardware-workbench-gpui`，GPUI 组合根），默认仍由 `hardware-workbench-app`（egui）交付。
+- 真实集成：`Workbench::new(DataBus)` + 旧 `workspace.json` 读取 → `RefreshPorts` / `Connect` / `Disconnect` / `SendText` / `SendHex` / `SetDtr` / `SetRts`；订阅 `transport.serial.default.rx|tx` 与 `log.system`，`tick` 轮询任务与事件；退出 `shutdown_serial`。
+- 面板：接收（RX/TX/全部、HEX、跟随、清空、虚拟列表）、日志（级别过滤/跟随/清空，读取真实系统日志）、设备（真实端口、当前连接、波特率编辑、数据位/停止位/校验循环、DTR/RTS、自动重连开关）、发送器（文本/HEX、CRLF、Enter/按钮发送）。
+- Dock 与持久化：同原型多窗格行为（拖拽合并/水平/垂直拆分、拆分条拖拽、折叠、重置布局），独立保存 `HardwareWorkbench/gpui-workspace.json`，重启恢复；不覆盖 egui `workspace.json`。
+- 实机验证：虚拟串口对 COM2↔COM3，将波特率编辑为 115200 后连接 COM2；COM3 发送 `HELLO-REAL-RX` 显示在接收区；GPUI 输入 `ping` 回车后 COM3 收到 `ping\r\n`；连接/断开状态提示与计数正确；日志页显示 `已打开 COM2 @ 115200` / `已关闭 COM2 @ 115200`；拖拽日志到右侧生成水平双窗格并重启恢复。
+- 验证命令：`cargo test -p hardware-workbench-gpui`（14 passed）、两份架构守卫（各 18 passed）、`cargo clippy -p hardware-workbench-gpui -p tool-ui --all-targets -- -D warnings`。
+- 截图基线：`docs/design/gpui-app-preview.png`。
+- 尚未迁移（后续）：插件管理与市场/更新/主题设置浮窗、搜索/导出/周期发送/发送历史、完整 IME 文本编辑（当前为 ASCII 键盘缓冲）、egui `workspace.json` 布局迁移与入口切换。
+
 ---
 
 ## 1. GPUI 当前状态（2026-12）

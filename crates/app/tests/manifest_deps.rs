@@ -287,7 +287,7 @@ pub const DOMAIN_CRATES: [&str; 5] = [
 ];
 
 /// 任何非 presentation crate 都不得出现的 UI/窗口依赖。
-pub const UI_BANS: [&str; 9] = [
+pub const UI_BANS: [&str; 11] = [
     "egui",
     "eframe",
     "egui_tiles",
@@ -297,11 +297,18 @@ pub const UI_BANS: [&str; 9] = [
     "rfd",
     "winit",
     "softbuffer",
+    "gpui",
+    "gpui_platform",
 ];
 
-/// presentation 层（composition root + panels）：允许依赖 UI；
+/// presentation 层（composition roots + panels + shared design system）：允许依赖 UI；
 /// 同时是「非 presentation crate 不得反向依赖 UI 层」的禁用语。
-pub const PRESENTATION_CRATES: [&str; 2] = ["tool-panels", "hardware-workbench-app"];
+pub const PRESENTATION_CRATES: [&str; 4] = [
+    "tool-panels",
+    "hardware-workbench-app",
+    "tool-ui",
+    "hardware-workbench-gpui",
+];
 
 /// 两个历史绕过向量都必须被抓到。
 #[test]
