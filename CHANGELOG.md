@@ -36,6 +36,8 @@
   - 周期发送历史去重，相同文本不再每个周期写入配置；更新下载/强制检查并发防护与缓存新版本提示；
     DTR/RTS 失败和未连接时给出状态反馈；端口短名按字符截断避免 UTF-8 边界 panic。
   - 恢复默认设置时保留当前选中端口，并取消待执行的自动重连。
+  - 动态插件表单中 `enabled=false` 的布尔、数值、文本、按钮、文件与下拉字段不再接受输入或触发动作；
+    `visible=false` 的字段保持隐藏。
 - 架构守卫将 `tool-ui`、`hardware-workbench-app` 纳入 presentation 层，`gpui`/`gpui_platform`
   加入非 presentation crate 的 UI 禁令。
 - 修复：顶栏连接胶囊改为可点击的端口下拉菜单，列出全部串口/网络端口、连接与选中状态，

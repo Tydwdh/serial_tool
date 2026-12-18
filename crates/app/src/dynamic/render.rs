@@ -162,13 +162,9 @@ fn form_field_row(
         DynamicFieldKind::Boolean => {
             let checked = field.value.as_bool().unwrap_or(false);
             let field_id = field.id.clone();
-            gpui::div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(label)
-                .when(!field.enabled, |el| el.opacity(0.5))
-                .child(checkbox(
+            let row = gpui::div().flex().items_center().gap(px(8.)).child(label);
+            if field.enabled {
+                row.child(checkbox(
                     format!("dyn-bool-{id}-{field_id}"),
                     value_text(&field.value),
                     checked,
@@ -178,6 +174,12 @@ fn form_field_row(
                     }),
                 ))
                 .into_any_element()
+            } else {
+                row.opacity(0.5)
+                    .child(if checked { "☑" } else { "☐" })
+                    .child(value_text(&field.value))
+                    .into_any_element()
+            }
         }
         DynamicFieldKind::Select | DynamicFieldKind::Serial => {
             select_row(id, field, ports, cx, label)
@@ -281,6 +283,17 @@ fn button_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyE
     } else {
         field.text.clone().unwrap_or_default()
     };
+    if !field.enabled {
+        return gpui::div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .opacity(0.45)
+            .text_size(px(11.))
+            .text_color(theme::c(theme::TEXT_MUTED))
+            .child(text)
+            .into_any_element();
+    }
     let element = match variant {
         Some("primary") => primary_button(
             SharedString::from(format!("dyn-btn-{id}-{}", field.id)),
@@ -307,7 +320,6 @@ fn button_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyE
         .flex()
         .items_center()
         .justify_end()
-        .when(!field.enabled, |el| el.opacity(0.45))
         .child(element)
         .into_any_element()
 }
@@ -349,15 +361,17 @@ fn file_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyEle
                 .overflow_hidden()
                 .child(display),
         )
-        .child(mini_button(
-            SharedString::from(format!("dyn-browse-{id}-{}", field.id)),
-            "浏览",
-            false,
-            cx.listener(move |this, _, _, cx| {
-                this.dynamic.browse_file(id, &field_id);
-                cx.notify();
-            }),
-        ))
+        .when(field.enabled, |el| {
+            el.child(mini_button(
+                SharedString::from(format!("dyn-browse-{id}-{}", field.id)),
+                "浏览",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.dynamic.browse_file(id, &field_id);
+                    cx.notify();
+                }),
+            ))
+        })
         .into_any_element()
 }
 
@@ -435,15 +449,19 @@ fn number_row(
     let field_id = field.id.clone();
     let step = field.step.unwrap_or(1.0);
     let children = text_input_or_readonly(id, field, inputs);
-    gpui::div()
+    let row = gpui::div()
         .flex()
         .items_center()
         .gap(px(8.))
         .child(label)
-        .child(gpui::div().flex_1().min_w(px(0.)).child(children))
-        .child(number_step_button(id, field, cx, &field_id, -step, "−"))
-        .child(number_step_button(id, field, cx, &field_id, step, "＋"))
-        .into_any_element()
+        .child(gpui::div().flex_1().min_w(px(0.)).child(children));
+    if field.enabled {
+        row.child(number_step_button(id, field, cx, &field_id, -step, "−"))
+            .child(number_step_button(id, field, cx, &field_id, step, "＋"))
+            .into_any_element()
+    } else {
+        row.opacity(0.55).into_any_element()
+    }
 }
 
 fn number_step_button(
@@ -516,7 +534,10 @@ fn text_input_or_readonly(
                 .child(entity.clone())
                 .into_any_element();
         }
-        return style.opacity(0.55).child(entity.clone()).into_any_element();
+        return style
+            .opacity(0.55)
+            .child(value_text(&field.value))
+            .into_any_element();
     }
     let _ = id;
     gpui::div()
