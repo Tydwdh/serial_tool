@@ -26,10 +26,12 @@ mod runtime;
 mod runtime_inputs;
 mod runtime_update;
 mod sender;
+mod serial_controls;
 mod settings;
 mod terminal;
 
 use helpers::*;
+use serial_controls::SerialParam;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -77,6 +79,7 @@ use tool_ui::theme::{
 
 const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
+pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const MAX_SEND_HISTORY: usize = 100;
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
 pub(crate) const MAX_PENDING_SERIAL_BYTES: usize = 4096;
@@ -476,7 +479,7 @@ enum ResizeTarget {
 struct ReconnectState {
     port: String,
     next: Instant,
-    attempts: u8,
+    attempts: u32,
 }
 
 struct Showcase {
@@ -494,7 +497,6 @@ struct Showcase {
     sender: SenderState,
     terminal: TerminalState,
     logs: LogState,
-    baud_input: Entity<TextInput>,
     term_search: Entity<TextInput>,
     log_search: Entity<TextInput>,
     proxy_input: Entity<TextInput>,
@@ -526,6 +528,9 @@ struct Showcase {
     port_menu_open: bool,
     port_menu_closed_at: Option<Instant>,
     port_pill_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    top_param_menu: Option<SerialParam>,
+    top_param_closed_at: Option<(SerialParam, Instant)>,
+    top_param_bounds: Rc<RefCell<HashMap<SerialParam, Bounds<Pixels>>>>,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,

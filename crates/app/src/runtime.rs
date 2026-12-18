@@ -2,7 +2,6 @@ use super::*;
 
 struct InitialInputs {
     sender: Entity<TextInput>,
-    baud: Entity<TextInput>,
     term_search: Entity<TextInput>,
     log_search: Entity<TextInput>,
     proxy: Entity<TextInput>,
@@ -21,6 +20,15 @@ struct WorkbenchHandles {
     ui_events: tool_application::UiEventSubscriptions,
     view: TransportView,
 }
+
+type ExportChannel = (
+    std::sync::mpsc::Sender<Result<String, String>>,
+    std::sync::mpsc::Receiver<Result<String, String>>,
+);
+type FileDialogChannel = (
+    std::sync::mpsc::Sender<FileDialogResult>,
+    std::sync::mpsc::Receiver<FileDialogResult>,
+);
 
 impl Showcase {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
@@ -60,7 +68,11 @@ impl Showcase {
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
-            port_groups: std::collections::HashMap::new(),
+            port_groups: settings
+                .port_groups
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
             enabled_plugins: settings.enabled_plugins.clone(),
             network_proxy_url: (!settings.network_proxy_url.trim().is_empty())
                 .then(|| settings.network_proxy_url.clone()),
@@ -111,14 +123,6 @@ impl Showcase {
                 .font_size(px(12.5))
                 .multiline()
         });
-        let baud = cx.new({
-            let value = settings.baud_rate.clone();
-            |cx| {
-                TextInput::new("115200", value, cx)
-                    .mono()
-                    .font_size(px(12.))
-            }
-        });
         let term_search =
             cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
         let log_search =
@@ -145,7 +149,6 @@ impl Showcase {
         let net_key = cx.new(|cx| TextInput::new("API Key（可选）", "", cx).font_size(px(11.5)));
         InitialInputs {
             sender,
-            baud,
             term_search,
             log_search,
             proxy,
@@ -187,10 +190,8 @@ impl Showcase {
             view,
         } = handles;
         let dynamic = dynamic::DynamicPanels::new(&bus);
-        let (export_tx, export_rx) = std::sync::mpsc::channel();
-        let (file_dialog_tx, file_dialog_rx) = std::sync::mpsc::channel();
+        let ((export_tx, export_rx), (file_dialog_tx, file_dialog_rx)) = Self::dialog_channels();
         let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
-
         Self {
             workbench,
             _bus: bus,
@@ -206,7 +207,6 @@ impl Showcase {
             sender,
             terminal,
             logs,
-            baud_input: inputs.baud,
             term_search: inputs.term_search,
             log_search: inputs.log_search,
             proxy_input: inputs.proxy,
@@ -238,6 +238,9 @@ impl Showcase {
             port_menu_open: false,
             port_menu_closed_at: None,
             port_pill_bounds: Rc::new(RefCell::new(None)),
+            top_param_menu: None,
+            top_param_closed_at: None,
+            top_param_bounds: Rc::new(RefCell::new(HashMap::new())),
             contribution_states: HashMap::new(),
             reconnect: None,
             export_tx,
@@ -247,6 +250,10 @@ impl Showcase {
             file_dialog_rx,
             file_dialog_active: false,
         }
+    }
+
+    fn dialog_channels() -> (ExportChannel, FileDialogChannel) {
+        (std::sync::mpsc::channel(), std::sync::mpsc::channel())
     }
 
     fn initial_panels(
@@ -410,31 +417,6 @@ impl Showcase {
         }
         self.view = view;
         true
-    }
-
-    fn tick_reconnect(&mut self) -> bool {
-        if let Some(state) = &self.reconnect {
-            if self.connected_port().is_some() {
-                self.reconnect = None;
-            } else if Instant::now() >= state.next {
-                let port = state.port.clone();
-                let attempts = state.attempts;
-                if attempts >= 5 {
-                    self.reconnect = None;
-                    self.status_message = format!("自动重连 {port} 失败");
-                } else {
-                    self.status_message = format!("正在重连 {port}（第 {} 次）…", attempts + 1);
-                    self.connect_port(port.clone());
-                    self.reconnect = Some(ReconnectState {
-                        port,
-                        next: Instant::now() + Duration::from_secs(2),
-                        attempts: attempts + 1,
-                    });
-                }
-                return true;
-            }
-        }
-        false
     }
 
     pub(crate) fn ingest_serial_event(&mut self, event: Event) -> bool {

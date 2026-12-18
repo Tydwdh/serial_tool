@@ -59,10 +59,11 @@ impl Showcase {
         connected: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name = port.label.clone();
-        let selected = self.selected_port.as_deref() == Some(name.as_str());
-        let (dot, state, color, active) = self.port_menu_visuals(&name, port, connected, selected);
-        let action_name = name.clone();
+        let id = port.id.as_str().to_owned();
+        let display = port_display_name(port, &self.settings.port_aliases);
+        let selected = self.selected_port.as_deref() == Some(id.as_str());
+        let (dot, state, color, active) = self.port_menu_visuals(&id, port, connected, selected);
+        let action_name = id.clone();
         let mut row = div()
             .id(format!("port-menu-row-{index}"))
             .flex()
@@ -85,7 +86,7 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::MEDIUM))
                     .text_size(px(12.))
                     .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-                    .child(name),
+                    .child(display),
             )
             .child(
                 div()
@@ -150,20 +151,27 @@ impl Showcase {
         self.port_menu_open = false;
         self.port_menu_closed_at = None;
         let already_open = self.view.ports.iter().any(|port| {
-            port.label == name
+            port.id.as_str() == name
                 && (self.port_status(&name).is_some_and(|status| status.open)
                     || self.view.open_ports.iter().any(|open| open == &name))
         });
         let current = self.connected_port();
+        let display = self
+            .view
+            .ports
+            .iter()
+            .find(|port| port.id.as_str() == name)
+            .map(|port| port_display_name(port, &self.settings.port_aliases))
+            .unwrap_or_else(|| name.clone());
         if let Some(current) = current.filter(|current| current != &name && !already_open) {
             let _ = self.workbench.dispatch(AppCommand::Disconnect {
                 port: PortId::new(current.clone()),
             });
-            self.status_message = format!("已断开 {current}，已选择 {name}，点击“连接”打开");
+            self.status_message = format!("已断开 {current}，已选择 {display}，点击“连接”打开");
         } else if already_open {
-            self.status_message = format!("当前端口：{name}");
+            self.status_message = format!("当前端口：{display}");
         } else {
-            self.status_message = format!("已选择端口 {name}，点击“连接”打开");
+            self.status_message = format!("已选择端口 {display}，点击“连接”打开");
         }
         self.selected_port = Some(name);
         self.persist();

@@ -14,7 +14,7 @@ impl Showcase {
             .p(px(14.))
             .gap(px(14.))
             .child(self.devices_current_section(connected, connecting, cx))
-            .child(self.devices_serial_section(cx))
+            .child(self.devices_connection_section(cx))
             .child(self.devices_ports_section(connecting, cx))
             .child(self.devices_network_section(cx))
     }
@@ -106,148 +106,54 @@ impl Showcase {
             )
     }
 
-    fn devices_serial_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(section_title("串口参数"))
-            .child(self.devices_serial_fields(cx))
-            .child(self.devices_serial_toggles(cx))
-    }
-
-    fn devices_serial_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let data_bits = self.serial.data_bits.clone();
-        let stop_bits = self.serial.stop_bits.clone();
-        let parity = self.serial.parity.clone();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .child(self.devices_baud_field(cx))
-            .child(cycle_field(
-                "数据位",
-                &data_bits,
-                "dev-data-bits",
-                cx,
-                |this| {
-                    this.serial.data_bits = if this.serial.data_bits == "8" {
-                        "7"
-                    } else {
-                        "8"
-                    }
-                    .to_owned();
-                    this.settings.data_bits = this.serial.data_bits.clone();
-                    this.apply_serial_settings();
-                    this.persist();
-                },
-            ))
-            .child(cycle_field(
-                "停止位",
-                &stop_bits,
-                "dev-stop-bits",
-                cx,
-                |this| {
-                    this.serial.stop_bits = if this.serial.stop_bits == "1" {
-                        "2"
-                    } else {
-                        "1"
-                    }
-                    .to_owned();
-                    this.settings.stop_bits = this.serial.stop_bits.clone();
-                    this.apply_serial_settings();
-                    this.persist();
-                },
-            ))
-            .child(cycle_field(
-                "校验",
-                parity_label_text(&parity),
-                "dev-parity",
-                cx,
-                |this| {
-                    this.serial.parity = match this.serial.parity.as_str() {
-                        "none" => "odd".to_owned(),
-                        "odd" => "even".to_owned(),
-                        _ => "none".to_owned(),
-                    };
-                    this.settings.parity = this.serial.parity.clone();
-                    this.apply_serial_settings();
-                    this.persist();
-                },
-            ))
-    }
-
-    fn devices_baud_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child("波特率"),
+    fn devices_connection_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let auto_reconnect = self.serial.auto_reconnect;
+        let reconnect_note = self.reconnect.as_ref().map(|state| {
+            let remaining = state
+                .next
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            format!(
+                "等待 {} {:.1}s 后重试 (第 {}/{} 次)",
+                state.port,
+                remaining,
+                (state.attempts + 1).min(RECONNECT_MAX_ATTEMPTS),
+                RECONNECT_MAX_ATTEMPTS
             )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_title("连接选项"))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .w(px(126.))
-                    .h(px(30.))
-                    .px(px(9.))
-                    .rounded(px(6.))
-                    .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
-                    .border_1()
-                    .border_color(tool_ui::theme::c(BORDER))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            let handle = this.baud_input.focus_handle(cx);
-                            window.focus(&handle, cx);
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(checkbox(
+                        "dev-auto-reconnect",
+                        "串口拔出后自动重连",
+                        auto_reconnect,
+                        cx.listener(|this, _, _, cx| {
+                            this.serial.auto_reconnect = !this.serial.auto_reconnect;
+                            this.settings.auto_reconnect = this.serial.auto_reconnect;
+                            if !this.settings.auto_reconnect {
+                                this.reconnect = None;
+                            }
+                            this.persist();
                             cx.notify();
                         }),
-                    )
-                    .child(self.baud_input.clone()),
+                    ))
+                    .when_some(reconnect_note, |el, note| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                                .child(note),
+                        )
+                    }),
             )
-    }
-
-    fn devices_serial_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let auto_reconnect = self.serial.auto_reconnect;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .child(checkbox(
-                "dev-dtr",
-                "DTR",
-                self.serial.dtr,
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_line_signal(true, cx);
-                }),
-            ))
-            .child(checkbox(
-                "dev-rts",
-                "RTS",
-                self.serial.rts,
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_line_signal(false, cx);
-                }),
-            ))
-            .child(checkbox(
-                "dev-auto-reconnect",
-                "自动重连",
-                auto_reconnect,
-                cx.listener(|this, _, _, cx| {
-                    this.serial.auto_reconnect = !this.serial.auto_reconnect;
-                    this.settings.auto_reconnect = this.serial.auto_reconnect;
-                    if !this.settings.auto_reconnect {
-                        this.reconnect = None;
-                    }
-                    this.persist();
-                    cx.notify();
-                }),
-            ))
     }
 
     fn devices_ports_section(&self, connecting: bool, cx: &mut Context<Self>) -> impl IntoElement {

@@ -464,9 +464,6 @@ impl Showcase {
         self.logs.dirty_visible = true;
         self.terminal.rebuild_visible();
         self.logs.rebuild_visible();
-        self.baud_input.update(cx, |input, cx| {
-            input.set_value(defaults.baud_rate.clone(), window, cx);
-        });
         self.proxy_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
         });

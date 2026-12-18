@@ -24,6 +24,8 @@ impl Showcase {
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .child(self.top_connection_pill(connected, connecting, cx))
             .child(self.top_connect_button(connected, connecting, cx))
+            .child(self.top_reconnect_controls(cx))
+            .child(self.top_serial_controls(cx))
             .child(self.top_refresh_button(cx))
             .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
@@ -31,6 +33,9 @@ impl Showcase {
             .child(self.top_overlay_button("top-plugins", "插件", OverlayPage::Plugins, cx))
             .child(self.top_overlay_button("top-settings", "设置", OverlayPage::Settings, cx))
             .child(self.contributions_row("top_bar.right", cx))
+            .when_some(self.top_param_menu, |el, param| {
+                el.child(self.top_serial_param_popover(param, cx))
+            })
             .on_children_prepainted({
                 let store = self.port_pill_bounds.clone();
                 move |bounds, _, _| {
@@ -47,10 +52,7 @@ impl Showcase {
         connecting: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let port_label = self
-            .connected_port()
-            .or_else(|| self.selected_port.clone())
-            .unwrap_or_else(|| "未选择端口".to_owned());
+        let port_label = self.top_port_label();
         let settings = self.serial_settings();
         div()
             .id("top-connection")
@@ -118,6 +120,21 @@ impl Showcase {
             })
     }
 
+    fn top_port_label(&self) -> String {
+        let port_id = self.connected_port().or_else(|| self.selected_port.clone());
+        port_id
+            .as_deref()
+            .map(|id| {
+                self.view
+                    .ports
+                    .iter()
+                    .find(|port| port.id.as_str() == id)
+                    .map(|port| port_display_name(port, &self.settings.port_aliases))
+                    .unwrap_or_else(|| id.to_owned())
+            })
+            .unwrap_or_else(|| "未选择端口".to_owned())
+    }
+
     fn port_menu_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = *self.port_pill_bounds.borrow();
         let (position, width) = match bounds {
@@ -155,7 +172,9 @@ impl Showcase {
                 "连接"
             },
             cx.listener(|this, _, _, cx| {
-                if this.connected_port().is_some() {
+                if this.view.connecting {
+                    this.status_message = "正在连接，请稍候…".to_owned();
+                } else if this.connected_port().is_some() {
                     this.disconnect_current();
                 } else if let Some(port) = this.selected_or_first_port() {
                     this.connect_port(port);
@@ -165,6 +184,57 @@ impl Showcase {
                 cx.notify();
             }),
         )
+    }
+
+    fn top_reconnect_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let reconnect_button = self.connected_port().map(|_| {
+            ghost_button(
+                "top-reconnect",
+                None,
+                "重连",
+                cx.listener(|this, _, _, cx| {
+                    this.reconnect_current();
+                    cx.notify();
+                }),
+            )
+        });
+        let reconnect_chip = self.reconnect.as_ref().map(|state| {
+            let remaining = state
+                .next
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            let attempt = (state.attempts + 1).min(RECONNECT_MAX_ATTEMPTS);
+            div()
+                .id("top-reconnect-chip")
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(px(26.))
+                .px(px(7.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                .text_size(px(10.))
+                .text_color(tool_ui::theme::c(tool_ui::theme::AMBER))
+                .child(format!(
+                    "重连中 {} {remaining:.1}s ({attempt}/{RECONNECT_MAX_ATTEMPTS})",
+                    state.port
+                ))
+                .child(mini_button(
+                    "top-cancel-reconnect",
+                    "取消",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.cancel_auto_reconnect(cx);
+                    }),
+                ))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when_some(reconnect_button, |el, button| el.child(button))
+            .when_some(reconnect_chip, |el, chip| el.child(chip))
     }
 
     fn top_refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {

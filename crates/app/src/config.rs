@@ -74,6 +74,7 @@ pub struct AppSettings {
     #[serde(default = "default_max_entries")]
     pub log_max_entries: usize,
     pub port_aliases: BTreeMap<String, String>,
+    pub port_groups: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -98,6 +99,7 @@ impl Default for AppSettings {
             terminal_max_entries: DEFAULT_MAX_ENTRIES,
             log_max_entries: DEFAULT_MAX_ENTRIES,
             port_aliases: BTreeMap::new(),
+            port_groups: BTreeMap::new(),
         }
     }
 }
@@ -208,6 +210,11 @@ impl AppSettings {
         ) {
             settings.port_aliases = aliases;
         }
+        if let Ok(groups) = serde_json::from_value::<BTreeMap<String, String>>(
+            value.get("port_groups").cloned().unwrap_or_default(),
+        ) {
+            settings.port_groups = groups;
+        }
         settings.sanitized()
     }
 }
@@ -266,6 +273,7 @@ mod tests {
             "terminal_max_entries": 1,
             "send_history": ["a", "b"],
             "port_aliases": {"COM2": "主控板"},
+            "port_groups": {"COM2": "主板"},
             "theme_path": "themes/linear.json"
         });
         let settings = AppSettings::from_legacy_workspace(&value);
@@ -281,6 +289,10 @@ mod tests {
         assert_eq!(
             settings.port_aliases.get("COM2").map(String::as_str),
             Some("主控板")
+        );
+        assert_eq!(
+            settings.port_groups.get("COM2").map(String::as_str),
+            Some("主板")
         );
         assert_eq!(settings.theme_path.as_deref(), Some("themes/linear.json"));
     }

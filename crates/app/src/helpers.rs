@@ -96,53 +96,6 @@ fn port_state_label(open: bool, connecting: bool) -> Div {
         })
 }
 
-pub(crate) fn cycle_field(
-    label: &'static str,
-    value: &str,
-    id: &'static str,
-    cx: &mut Context<Showcase>,
-    on_click: impl Fn(&mut Showcase) + 'static,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.))
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(tool_ui::theme::c(TEXT_MUTED))
-                .child(label),
-        )
-        .child(
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(9.))
-                .py(px(6.))
-                .rounded(px(6.))
-                .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
-                .border_1()
-                .border_color(tool_ui::theme::c(BORDER))
-                .cursor_pointer()
-                .font(tool_ui::theme::mono_font(FontWeight::MEDIUM))
-                .text_size(px(11.5))
-                .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_click(this);
-                    cx.notify();
-                }))
-                .child(value.to_owned())
-                .child(icon(
-                    icons::CHEVRON_DOWN,
-                    10.0,
-                    tool_ui::theme::c(TEXT_MUTED),
-                )),
-        )
-}
-
 pub(crate) struct TabDragGhost {
     pub(crate) label: String,
     pub(crate) position: Point<Pixels>,
@@ -250,6 +203,26 @@ pub(crate) fn parse_serial_settings(
             "even" => SerialParity::Even,
             _ => SerialParity::None,
         },
+    }
+}
+
+pub(crate) fn port_display_name(
+    port: &tool_application::PortView,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let id = port.id.as_str();
+    if let Some(alias) = aliases
+        .get(id)
+        .map(|alias| alias.trim())
+        .filter(|alias| !alias.is_empty())
+    {
+        return format!("{alias} ({id})");
+    }
+    let label = port.label.trim();
+    if label.is_empty() || label == id {
+        id.to_owned()
+    } else {
+        format!("{label} ({id})")
     }
 }
 

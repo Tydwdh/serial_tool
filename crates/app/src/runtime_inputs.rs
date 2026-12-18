@@ -2,30 +2,13 @@ use super::*;
 
 impl Showcase {
     pub(crate) fn sync_inputs(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut changed = self.sync_baud_input(cx);
+        let mut changed = false;
         changed |= self.sync_sender_enter(cx);
         changed |= self.sync_search_inputs(cx);
         changed |= self.sync_network_inputs(cx);
         changed |= self.sync_limits_and_exports();
         changed |= self.sync_plugin_setting_inputs(cx);
         changed
-    }
-
-    fn sync_baud_input(&mut self, cx: &Context<Self>) -> bool {
-        let baud = self.baud_input.read(cx).value().to_owned();
-        if baud != self.serial.baud_rate
-            && !baud.is_empty()
-            && baud.chars().all(|ch| ch.is_ascii_digit())
-            && baud.parse::<u32>().is_ok()
-        {
-            self.serial.baud_rate = baud.clone();
-            self.settings.baud_rate = baud;
-            self.apply_serial_settings();
-            self.persist();
-            true
-        } else {
-            false
-        }
     }
 
     fn sync_sender_enter(&mut self, cx: &Context<Self>) -> bool {
