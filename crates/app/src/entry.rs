@@ -4,6 +4,7 @@ pub(crate) fn main() {
     logging::install();
     if std::env::args().any(|arg| arg == "--check-update-once") {
         check_update_once();
+        return;
     }
     if handle_update_helper_args() {
         return;

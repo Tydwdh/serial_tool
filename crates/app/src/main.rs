@@ -27,6 +27,7 @@ mod runtime_inputs;
 mod runtime_update;
 mod sender;
 mod serial_controls;
+mod serial_ingest;
 mod settings;
 mod terminal;
 mod terminal_selection;
@@ -301,6 +302,7 @@ impl TerminalState {
         self.rows.clear();
         self.visible.clear();
         self.selection.clear();
+        self.selection.sync_rows(Vec::new());
         self.text_selection.clear();
         self.ctx_menu = None;
         self.nav_highlight = None;
@@ -490,6 +492,7 @@ struct PendingSerialLine {
     bytes: Vec<u8>,
     timestamp: String,
     last_instant: Instant,
+    skip_leading_lf: bool,
 }
 
 struct SerialUi {
@@ -512,6 +515,7 @@ struct ReconnectState {
     port: String,
     next: Instant,
     attempts: u32,
+    display_tenths: u32,
 }
 
 struct Showcase {
@@ -565,6 +569,9 @@ struct Showcase {
     top_param_bounds: Rc<RefCell<HashMap<SerialParam, Bounds<Pixels>>>>,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
+    pending_connect_port: Option<String>,
+    pending_plugin_reloads: HashSet<String>,
+    plugin_restore_attempted: HashSet<String>,
     force_close_confirm: Option<(String, Instant)>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,

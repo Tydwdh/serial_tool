@@ -386,26 +386,53 @@ impl DockTree {
     }
 
     pub fn reset(&mut self) {
-        *self = DockTree::default();
+        let plugin_ids = self.plugin_panel_ids();
+        let mut fresh = DockTree::default();
+        for id in plugin_ids {
+            fresh.open_plugin_panel(id);
+        }
+        *self = fresh;
     }
 
+    fn plugin_panel_ids(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for pane in self.root.panes() {
+            for tab in &pane.tabs {
+                if let PanelKind::Plugin(id) = tab {
+                    ids.push(*id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// 将已有面板切为当前激活标签；返回是否真的改变了激活标签。
     pub fn focus_panel_any(&mut self, panel: PanelKind) -> bool {
         let pane = self
             .root
             .panes_mut()
             .into_iter()
             .find(|pane| pane.tabs.contains(&panel));
-        if let Some(pane) = pane {
-            pane.active = pane.tabs.iter().position(|tab| *tab == panel).unwrap_or(0);
-            return true;
+        let Some(pane) = pane else {
+            return false;
+        };
+        let index = pane.tabs.iter().position(|tab| *tab == panel).unwrap_or(0);
+        if pane.active == index {
+            return false;
         }
-        false
+        pane.active = index;
+        true
     }
 
     pub fn open_plugin_panel(&mut self, id: u64) -> bool {
         let panel = PanelKind::Plugin(id);
-        if self.focus_panel_any(panel) {
-            return false;
+        if self
+            .root
+            .panes()
+            .iter()
+            .any(|pane| pane.tabs.contains(&panel))
+        {
+            return self.focus_panel_any(panel);
         }
         let Some(pane) = self.root.panes_mut().into_iter().next() else {
             self.reset();
@@ -897,6 +924,46 @@ mod tests {
             panic!("right pane");
         };
         assert_eq!(right.tabs, vec![PanelKind::Devices]);
+    }
+
+    #[test]
+    fn open_plugin_panel_reports_activation_change() {
+        let mut tree = DockTree::default();
+        assert!(tree.open_plugin_panel(7));
+        assert!(tree.active_contains(PanelKind::Plugin(7)));
+        assert!(!tree.open_plugin_panel(7));
+        assert!(tree.activate(1, PanelKind::Terminal));
+        assert!(tree.open_plugin_panel(7));
+        assert!(tree.active_contains(PanelKind::Plugin(7)));
+    }
+
+    #[test]
+    fn reset_reopens_open_plugin_panels_in_default_layout() {
+        let mut tree = DockTree::default();
+        assert!(tree.open_plugin_panel(3));
+        assert!(tree.open_plugin_panel(9));
+        assert!(tree.drop_tab(
+            TabDrag {
+                pane_id: 1,
+                panel: PanelKind::Devices,
+            },
+            1,
+            DropZone::Right,
+        ));
+        tree.reset();
+        let DockNode::Tabs(pane) = &tree.root else {
+            panic!("reset must return to the default single pane");
+        };
+        assert_eq!(
+            pane.tabs,
+            vec![
+                PanelKind::Terminal,
+                PanelKind::Logs,
+                PanelKind::Devices,
+                PanelKind::Plugin(3),
+                PanelKind::Plugin(9),
+            ]
+        );
     }
 
     #[test]

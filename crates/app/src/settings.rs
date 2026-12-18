@@ -149,11 +149,17 @@ impl Showcase {
         &self,
         label: &'static str,
         path: PathBuf,
+        is_file: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let path_text = path.display().to_string();
-        let copy_text = path_text.clone();
-        let open_path = path.clone();
+        let open_dir = if is_file {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| path.clone())
+        } else {
+            path.clone()
+        };
         div()
             .flex()
             .items_center()
@@ -184,41 +190,45 @@ impl Showcase {
                             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                             .text_color(tool_ui::theme::c(TEXT_MUTED))
                             .overflow_hidden()
-                            .child(path_text),
+                            .child(path_text.clone()),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(mini_button(
-                        format!("config-copy:{label}"),
-                        "复制",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                copy_text.clone(),
-                            ));
-                            this.status_message = format!("已复制{label}路径");
-                            cx.notify();
-                        }),
-                    ))
-                    .child(mini_button(
-                        format!("config-open:{label}"),
-                        "打开",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(parent) = open_path.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            if let Err(error) = open::that(&open_path) {
-                                this.status_message = format!("打开{label}失败：{error}");
-                            }
-                            cx.notify();
-                        }),
-                    )),
-            )
+            .child(self.config_path_actions(label, path_text, open_dir, cx))
+    }
+
+    fn config_path_actions(
+        &self,
+        label: &'static str,
+        path_text: String,
+        open_dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(mini_button(
+                format!("config-copy:{label}"),
+                "复制",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(path_text.clone()));
+                    this.status_message = format!("已复制{label}路径");
+                    cx.notify();
+                }),
+            ))
+            .child(mini_button(
+                format!("config-open:{label}"),
+                "打开",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    let _ = std::fs::create_dir_all(&open_dir);
+                    if let Err(error) = open::that(&open_dir) {
+                        this.status_message = format!("打开{label}失败：{error}");
+                    }
+                    cx.notify();
+                }),
+            ))
     }
 
     pub(crate) fn settings_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -229,11 +239,11 @@ impl Showcase {
             .flex_col()
             .gap(px(10.))
             .child(section_title("配置与工作区"))
-            .child(self.config_path_row("配置目录 workspace.json", workspace, cx))
-            .child(self.config_path_row("GPUI 布局 gpui-workspace.json", gpui_path, cx))
-            .child(self.config_path_row("插件目录", config::user_plugins_dir(), cx))
-            .child(self.config_path_row("主题目录", config::user_themes_dir(), cx))
-            .child(self.config_path_row("插件配置目录", config::plugin_config_dir(), cx))
+            .child(self.config_path_row("配置目录 workspace.json", workspace, true, cx))
+            .child(self.config_path_row("GPUI 布局 gpui-workspace.json", gpui_path, true, cx))
+            .child(self.config_path_row("插件目录", config::user_plugins_dir(), false, cx))
+            .child(self.config_path_row("主题目录", config::user_themes_dir(), false, cx))
+            .child(self.config_path_row("插件配置目录", config::plugin_config_dir(), false, cx))
             .child(
                 div()
                     .flex()
@@ -394,6 +404,7 @@ impl Showcase {
     pub(crate) fn set_font_size(&mut self, size: f32) {
         self.settings.monospace_font_size =
             size.clamp(config::MIN_FONT_SIZE, config::MAX_FONT_SIZE);
+        self.terminal_invalidate_text_metrics();
         self.persist();
     }
 

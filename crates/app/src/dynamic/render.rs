@@ -484,6 +484,13 @@ fn number_step_button(
     )
 }
 
+const TEXTAREA_LINE_HEIGHT: f32 = 16.5;
+const TEXT_LINE_HEIGHT: f32 = 16.0;
+
+fn textarea_rows(field: &DynamicField) -> usize {
+    field.rows.unwrap_or(3).clamp(1, 6)
+}
+
 fn text_row(
     id: u64,
     field: &DynamicField,
@@ -491,17 +498,23 @@ fn text_row(
     label: gpui::Div,
 ) -> AnyElement {
     let children = text_input_or_readonly(id, field, inputs);
-    let rows = field.rows.unwrap_or(1).clamp(1, 6);
+    let is_textarea = field.kind == DynamicFieldKind::TextArea;
+    let (rows, line_height) = if is_textarea {
+        (textarea_rows(field), TEXTAREA_LINE_HEIGHT)
+    } else {
+        (field.rows.unwrap_or(1).clamp(1, 6), TEXT_LINE_HEIGHT)
+    };
     gpui::div()
         .flex()
-        .items_center()
+        .when(is_textarea, |el| el.items_start())
+        .when(!is_textarea, |el| el.items_center())
         .gap(px(8.))
         .child(label)
         .child(
             gpui::div()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(rows as f32 * 16.0 + 10.0))
+                .h(px(rows as f32 * line_height + 10.0))
                 .child(children),
         )
         .into_any_element()
@@ -512,18 +525,25 @@ fn text_input_or_readonly(
     field: &DynamicField,
     inputs: &std::collections::HashMap<String, Entity<TextInput>>,
 ) -> AnyElement {
+    let is_textarea = field.kind == DynamicFieldKind::TextArea;
     if let Some(entity) = inputs.get(&field.id) {
-        let style = gpui::div()
-            .h(px(26.))
+        let base = gpui::div()
             .w_full()
             .px(px(8.))
-            .flex()
-            .items_center()
             .rounded(px(6.))
             .bg(theme::c(theme::BG_INPUT))
             .border_1()
             .border_color(theme::c(theme::BORDER_SUBTLE))
             .overflow_hidden();
+        let style = if is_textarea {
+            let rows = textarea_rows(field);
+            base.flex()
+                .items_start()
+                .py(px(5.))
+                .h(px(rows as f32 * TEXTAREA_LINE_HEIGHT + 10.0))
+        } else {
+            base.h(px(26.)).flex().items_center()
+        };
         if field.enabled {
             let focus_entity = entity.clone();
             return style

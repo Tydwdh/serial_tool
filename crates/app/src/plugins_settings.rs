@@ -257,20 +257,59 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = current.as_str().unwrap_or_default().to_owned();
+        let multiline = setting.kind == "textarea";
         let entity = if let Some(entity) = self.plugin_setting_inputs.get(key) {
             entity.clone()
         } else {
             let title = setting.title.clone();
             let initial = text.clone();
-            let entity =
-                cx.new(|cx| TextInput::new(title, initial.clone(), cx).font_size(px(11.5)));
+            let entity = cx.new(|cx| {
+                let input = TextInput::new(title, initial.clone(), cx).font_size(px(11.5));
+                if multiline { input.multiline() } else { input }
+            });
             self.plugin_setting_inputs
                 .insert(key.to_owned(), entity.clone());
             self.plugin_setting_input_cache
                 .insert(key.to_owned(), initial);
             entity
         };
+        if multiline {
+            let rows = setting.rows.unwrap_or(3).clamp(1, 8);
+            return self
+                .plugin_setting_textarea_box(entity, px(260.), rows, cx)
+                .into_any_element();
+        }
         self.input_box(entity, px(260.), cx).into_any_element()
+    }
+
+    fn plugin_setting_textarea_box(
+        &self,
+        entity: Entity<TextInput>,
+        width: Pixels,
+        rows: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let focus_entity = entity.clone();
+        div()
+            .flex()
+            .items_start()
+            .w(width)
+            .h(px(rows as f32 * 16.5 + 10.0))
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_this, _, window, cx| {
+                    let handle = focus_entity.focus_handle(cx);
+                    window.focus(&handle, cx);
+                }),
+            )
+            .child(entity)
     }
 
     pub(crate) fn set_plugin_setting_value(

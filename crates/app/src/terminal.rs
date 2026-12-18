@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal_text::TerminalTextBounds;
 use gpui::{HighlightStyle, StyledText};
 
 impl Showcase {
@@ -63,7 +64,12 @@ impl Showcase {
         let count = self.terminal.visible.len();
         let focus = self.terminal.focus.clone();
         let focus_right = focus.clone();
+        let text_bounds = self.terminal_text_bounds();
         let mut list_area = div()
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _, cx| this.terminal_mouse_up(cx)),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -85,7 +91,7 @@ impl Showcase {
                 uniform_list(
                     "hardware-terminal-list",
                     count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                         let mut rows = Vec::with_capacity(range.len().min(96));
                         for index in range {
                             let Some(row_index) = this.terminal.visible.get(index).copied() else {
@@ -94,7 +100,7 @@ impl Showcase {
                             let Some(row) = this.terminal.rows.get(row_index) else {
                                 break;
                             };
-                            rows.push(this.terminal_row(index, row, cx));
+                            rows.push(this.terminal_row(index, row, text_bounds, cx));
                         }
                         rows
                     }),
@@ -301,7 +307,13 @@ impl Showcase {
             .child(div().flex_1().min_w(px(0.)).child("内容"))
     }
 
-    fn terminal_row(&self, index: usize, row: &TermRow, cx: &mut Context<Self>) -> Div {
+    fn terminal_row(
+        &self,
+        index: usize,
+        row: &TermRow,
+        text_bounds: Option<TerminalTextBounds>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let (fg, bg, body_color) = match row.direction {
             Direction::Tx => (ACCENT_SOFT, 0x7C8CFF1F, ACCENT_SOFT),
             Direction::Rx => (CYAN, 0x5EEAD41A, TEXT_PRIMARY),
@@ -319,7 +331,7 @@ impl Showcase {
         };
         let selected = self.terminal.selection.is_selected(row.id);
         let nav_bg = self.terminal_navigation_bg(row.id);
-        let text_range = self.terminal_text_range_for_row(row.id);
+        let text_range = self.terminal_text_range_for_row(text_bounds, index, row.id);
         let focus = self.terminal.focus.clone();
         let focus_left = focus.clone();
         let focus_right = focus;
@@ -345,6 +357,9 @@ impl Showcase {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
+                }
                 if this.terminal_row_pointer_move(index, row_id, event.position) {
                     cx.notify();
                 }
@@ -359,27 +374,35 @@ impl Showcase {
                     this.terminal_right_click(row_id, event.position, cx);
                 }),
             )
-            .child(
-                div()
-                    .w(px(86.))
-                    .flex_shrink_0()
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child(row.timestamp.clone()),
-            )
-            .child(
-                div()
-                    .w(px(54.))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(10.))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(short_port(&row.port)),
-            )
+            .child(self.terminal_time_cell(&row.timestamp))
+            .child(self.terminal_port_cell(&row.port))
             .child(self.terminal_direction_cell(dir_label, fg, bg))
             .child(self.terminal_body_cell(body, body_color, text_range))
+    }
+
+    fn terminal_time_cell(&self, timestamp: &str) -> Div {
+        div()
+            .w(px(86.))
+            .flex_shrink_0()
+            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+            .text_size(px(10.5))
+            .text_color(tool_ui::theme::c(TEXT_FAINT))
+            .child(timestamp.to_owned())
+    }
+
+    fn terminal_port_cell(&self, port: &str) -> Div {
+        div()
+            .w(px(54.))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+            .text_size(px(10.))
+            .text_color(tool_ui::theme::c(TEXT_MUTED))
+            .child(short_port(port))
+    }
+
+    pub(crate) fn terminal_invalidate_text_metrics(&self) {
+        self.terminal.char_width.set(0.0);
     }
 
     fn terminal_direction_cell(&self, label: &'static str, fg: u32, bg: u32) -> Div {

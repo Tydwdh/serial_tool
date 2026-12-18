@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     Font, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ShapedLine, SharedString, UTF16Selection, Window, actions, div, point, prelude::*, px,
-    rgba,
+    relative, rgba,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -274,11 +274,7 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let normalized = if self.multiline {
-                text.replace("\r\n", "\n").replace('\r', "\n")
-            } else {
-                text.replace(['\n', '\r'], " ")
-            };
+            let normalized = normalize_paste(&text, self.multiline);
             self.replace_text_in_range(None, &normalized, window, cx);
         }
     }
@@ -333,15 +329,12 @@ impl TextInput {
         let Some(bounds) = self.last_bounds.as_ref() else {
             return 0;
         };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.content.len();
-        }
         let ranges = line_ranges(&self.content);
-        let row = ((position.y - bounds.top()) / self.line_height) as usize + self.last_scroll_line;
-        let index = row.min(ranges.len().saturating_sub(1));
+        let visible_rows = visible_rows_for_height(bounds.size.height, self.line_height);
+        let relative_y = (position.y - bounds.top()).as_f32().max(0.0);
+        let line_height = self.line_height.as_f32().max(1.0);
+        let row_in_view = ((relative_y / line_height).floor() as usize).min(visible_rows - 1);
+        let index = (self.last_scroll_line + row_in_view).min(ranges.len().saturating_sub(1));
         let (Some(range), Some(line)) = (ranges.get(index), self.last_lines.get(index)) else {
             return self.content.len();
         };
@@ -637,6 +630,8 @@ impl Render for TextInput {
             .flex()
             .w_full()
             .h(height)
+            .max_h(relative(1.))
+            .min_h(px(0.))
             .overflow_hidden()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
@@ -667,11 +662,40 @@ impl Render for TextInput {
             .line_height(self.line_height)
             .child(
                 div()
-                    .h(height)
+                    .h_full()
                     .w_full()
+                    .min_h(px(0.))
                     .child(TextElement { input: cx.entity() }),
             )
     }
+}
+
+fn normalize_paste(text: &str, multiline: bool) -> String {
+    if multiline {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.replace("\r\n", " ").replace(['\n', '\r'], " ")
+    }
+}
+
+fn visible_rows_for_height(height: Pixels, line_height: Pixels) -> usize {
+    let line_height = line_height.as_f32();
+    if !line_height.is_finite() || line_height <= 0.0 {
+        return 1;
+    }
+    let ratio = height.as_f32() / line_height;
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 1;
+    }
+    ((ratio + 0.001).floor() as usize).max(1)
+}
+
+fn scroll_line_for_cursor(cursor_line: usize, line_count: usize, visible_rows: usize) -> usize {
+    if visible_rows == 0 || line_count <= visible_rows {
+        return 0;
+    }
+    let max_scroll = line_count - visible_rows;
+    cursor_line.saturating_sub(visible_rows - 1).min(max_scroll)
 }
 
 fn line_ranges(content: &str) -> Vec<Range<usize>> {
@@ -721,5 +745,33 @@ mod tests {
         assert_eq!(line_index_for_offset(&ranges, 2), 0);
         assert_eq!(line_index_for_offset(&ranges, 3), 1);
         assert_eq!(line_index_for_offset(&ranges, 5), 1);
+    }
+
+    #[test]
+    fn visible_rows_follow_available_height_with_at_least_one_row() {
+        assert_eq!(visible_rows_for_height(px(17.5), px(17.5)), 1);
+        assert_eq!(visible_rows_for_height(px(35.0), px(17.5)), 2);
+        assert_eq!(visible_rows_for_height(px(50.0), px(17.5)), 2);
+        assert_eq!(visible_rows_for_height(px(0.0), px(17.5)), 1);
+        assert_eq!(visible_rows_for_height(px(30.0), px(0.0)), 1);
+    }
+
+    #[test]
+    fn scroll_line_keeps_cursor_within_visible_rows() {
+        assert_eq!(scroll_line_for_cursor(0, 10, 3), 0);
+        assert_eq!(scroll_line_for_cursor(1, 10, 3), 0);
+        assert_eq!(scroll_line_for_cursor(2, 10, 3), 0);
+        assert_eq!(scroll_line_for_cursor(4, 10, 3), 2);
+        assert_eq!(scroll_line_for_cursor(9, 10, 3), 7);
+        assert_eq!(scroll_line_for_cursor(9, 2, 3), 0);
+        assert_eq!(scroll_line_for_cursor(5, 10, 2), 4);
+    }
+
+    #[test]
+    fn paste_normalizes_crlf_without_double_spaces() {
+        assert_eq!(normalize_paste("a\r\nb", false), "a b");
+        assert_eq!(normalize_paste("a\rb\nc", false), "a b c");
+        assert_eq!(normalize_paste("a\r\nb", true), "a\nb");
+        assert_eq!(normalize_paste("a\rb", true), "a\nb");
     }
 }

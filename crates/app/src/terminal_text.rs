@@ -12,6 +12,36 @@ pub(crate) struct TextPoint {
     offset: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TerminalTextBounds {
+    start_pos: usize,
+    start: TextPoint,
+    end_pos: usize,
+    end: TextPoint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerminalRowPressAction {
+    Navigate,
+    CharSelect,
+    LineSelect,
+}
+
+fn terminal_row_press_action(
+    click_count: usize,
+    ctrl: bool,
+    shift: bool,
+    has_text_point: bool,
+) -> TerminalRowPressAction {
+    if click_count >= 2 {
+        TerminalRowPressAction::Navigate
+    } else if !ctrl && !shift && has_text_point {
+        TerminalRowPressAction::CharSelect
+    } else {
+        TerminalRowPressAction::LineSelect
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct TerminalTextSelection {
     anchor: Option<TextPoint>,
@@ -137,6 +167,42 @@ fn clamp_char_boundary(text: &str, offset: usize, round_up: bool) -> usize {
     offset
 }
 
+fn selection_range_for_row(
+    text: &str,
+    row_pos: usize,
+    bounds: TerminalTextBounds,
+) -> std::ops::Range<usize> {
+    let len = text.len();
+    let (first, last) = if bounds.start_pos == bounds.end_pos {
+        (bounds.start.offset.min(len), bounds.end.offset.min(len))
+    } else if row_pos == bounds.start_pos {
+        (bounds.start.offset.min(len), len)
+    } else if row_pos == bounds.end_pos {
+        (0, bounds.end.offset.min(len))
+    } else {
+        (0, len)
+    };
+    let first = clamp_char_boundary(text, first, true);
+    let last = clamp_char_boundary(text, last, false);
+    if first < last {
+        first..last
+    } else {
+        first..first
+    }
+}
+
+fn join_selected_parts(parts: Vec<String>, single_row: bool) -> Option<String> {
+    if parts.is_empty() {
+        return None;
+    }
+    let text = parts.join("\n");
+    if single_row && text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 impl Showcase {
     fn terminal_row_by_id(&self, row_id: u64) -> Option<&TermRow> {
         self.terminal
@@ -165,84 +231,64 @@ impl Showcase {
         Some(TextPoint { row_id, offset })
     }
 
-    fn terminal_text_bounds(&self) -> Option<(usize, TextPoint, usize, TextPoint)> {
+    pub(crate) fn terminal_text_bounds(&self) -> Option<TerminalTextBounds> {
         let (anchor, focus) = self.terminal.text_selection.points()?;
         let keys = &self.terminal.selection.row_keys;
         let anchor_pos = keys.iter().position(|key| *key == anchor.row_id)?;
         let focus_pos = keys.iter().position(|key| *key == focus.row_id)?;
         if anchor_pos < focus_pos || (anchor_pos == focus_pos && anchor.offset <= focus.offset) {
-            Some((anchor_pos, anchor, focus_pos, focus))
+            Some(TerminalTextBounds {
+                start_pos: anchor_pos,
+                start: anchor,
+                end_pos: focus_pos,
+                end: focus,
+            })
         } else {
-            Some((focus_pos, focus, anchor_pos, anchor))
+            Some(TerminalTextBounds {
+                start_pos: focus_pos,
+                start: focus,
+                end_pos: anchor_pos,
+                end: anchor,
+            })
         }
     }
 
     pub(crate) fn terminal_text_range_for_row(
         &self,
+        bounds: Option<TerminalTextBounds>,
+        row_pos: usize,
         row_id: u64,
     ) -> Option<std::ops::Range<usize>> {
-        let (start_pos, start, end_pos, end) = self.terminal_text_bounds()?;
-        let row_pos = self
-            .terminal
-            .selection
-            .row_keys
-            .iter()
-            .position(|key| *key == row_id)?;
-        if row_pos < start_pos || row_pos > end_pos {
+        let bounds = bounds?;
+        if row_pos < bounds.start_pos || row_pos > bounds.end_pos {
+            return None;
+        }
+        if self.terminal.selection.row_keys.get(row_pos) != Some(&row_id) {
             return None;
         }
         let row = self.terminal_row_by_id(row_id)?;
-        let len = terminal_content(row, self.terminal.show_hex).len();
-        let (first, last) = if start_pos == end_pos {
-            (start.offset.min(len), end.offset.min(len))
-        } else if row_pos == start_pos {
-            (start.offset.min(len), len)
-        } else if row_pos == end_pos {
-            (0, end.offset.min(len))
-        } else {
-            (0, len)
-        };
-        let first = clamp_char_boundary(terminal_content(row, self.terminal.show_hex), first, true);
-        let last = clamp_char_boundary(terminal_content(row, self.terminal.show_hex), last, false);
-        if first < last {
-            Some(first..last)
-        } else {
-            None
-        }
+        let text = terminal_content(row, self.terminal.show_hex);
+        let range = selection_range_for_row(text, row_pos, bounds);
+        if range.is_empty() { None } else { Some(range) }
     }
 
     fn terminal_selected_text(&self) -> Option<String> {
-        let (start_pos, start, end_pos, end) = self.terminal_text_bounds()?;
-        let mut parts = Vec::new();
-        for position in start_pos..=end_pos {
+        let bounds = self.terminal_text_bounds()?;
+        let mut parts = Vec::with_capacity(bounds.end_pos - bounds.start_pos + 1);
+        for position in bounds.start_pos..=bounds.end_pos {
             let Some(row_id) = self.terminal.selection.row_keys.get(position).copied() else {
+                parts.push(String::new());
                 continue;
             };
             let Some(row) = self.terminal_row_by_id(row_id) else {
+                parts.push(String::new());
                 continue;
             };
             let text = terminal_content(row, self.terminal.show_hex);
-            let len = text.len();
-            let (first, last) = if start_pos == end_pos {
-                (start.offset.min(len), end.offset.min(len))
-            } else if position == start_pos {
-                (start.offset.min(len), len)
-            } else if position == end_pos {
-                (0, end.offset.min(len))
-            } else {
-                (0, len)
-            };
-            let first = clamp_char_boundary(text, first, true);
-            let last = clamp_char_boundary(text, last, false);
-            if first < last {
-                parts.push(text[first..last].to_owned());
-            }
+            let range = selection_range_for_row(text, position, bounds);
+            parts.push(text[range].to_owned());
         }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("\n"))
-        }
+        join_selected_parts(parts, bounds.start_pos == bounds.end_pos)
     }
 
     pub(crate) fn terminal_row_mouse_down(
@@ -252,19 +298,28 @@ impl Showcase {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        if event.click_count >= 2 {
-            self.terminal_navigate_to_row(row_id, cx);
-            return;
-        }
-        if let Some(point) = self.terminal_text_point_at(row_id, event.position, false) {
-            self.terminal.selection.clear();
-            self.terminal.ctx_menu = None;
-            self.terminal.text_selection.begin(point);
-            cx.notify();
+        let ctrl = event.modifiers.control || event.modifiers.platform;
+        let shift = event.modifiers.shift;
+        let text_point = if ctrl || shift {
+            None
         } else {
-            let ctrl = event.modifiers.control || event.modifiers.platform;
-            self.terminal.text_selection.clear();
-            self.terminal_left_press(index, ctrl, event.modifiers.shift, cx);
+            self.terminal_text_point_at(row_id, event.position, false)
+        };
+        match terminal_row_press_action(event.click_count, ctrl, shift, text_point.is_some()) {
+            TerminalRowPressAction::Navigate => self.terminal_navigate_to_row(row_id, cx),
+            TerminalRowPressAction::CharSelect => {
+                let Some(point) = text_point else {
+                    return;
+                };
+                self.terminal.selection.clear();
+                self.terminal.ctx_menu = None;
+                self.terminal.text_selection.begin(point);
+                cx.notify();
+            }
+            TerminalRowPressAction::LineSelect => {
+                self.terminal.text_selection.clear();
+                self.terminal_left_press(index, ctrl, shift, cx);
+            }
         }
     }
 
@@ -385,6 +440,67 @@ mod tests {
         assert_eq!(offset_for_x("ABC", 99.0, 10.0, false), None);
         assert_eq!(offset_for_x("中A", 15.0, 10.0, false), Some(3));
         assert_eq!(offset_for_x("A", 99.0, 10.0, true), Some(1));
+    }
+
+    #[test]
+    fn row_press_action_keeps_modifiers_out_of_char_selection() {
+        assert_eq!(
+            terminal_row_press_action(1, false, false, true),
+            TerminalRowPressAction::CharSelect
+        );
+        assert_eq!(
+            terminal_row_press_action(1, true, false, true),
+            TerminalRowPressAction::LineSelect
+        );
+        assert_eq!(
+            terminal_row_press_action(1, false, true, true),
+            TerminalRowPressAction::LineSelect
+        );
+        assert_eq!(
+            terminal_row_press_action(1, true, true, true),
+            TerminalRowPressAction::LineSelect
+        );
+        assert_eq!(
+            terminal_row_press_action(1, false, false, false),
+            TerminalRowPressAction::LineSelect
+        );
+        assert_eq!(
+            terminal_row_press_action(2, false, false, true),
+            TerminalRowPressAction::Navigate
+        );
+    }
+
+    #[test]
+    fn selected_text_keeps_empty_rows_and_drops_single_empty_selection() {
+        let p1 = TextPoint {
+            row_id: 1,
+            offset: 0,
+        };
+        let p2 = TextPoint {
+            row_id: 3,
+            offset: 0,
+        };
+        let range = selection_range_for_row(
+            "abc",
+            1,
+            TerminalTextBounds {
+                start_pos: 0,
+                start: p1,
+                end_pos: 2,
+                end: p2,
+            },
+        );
+        assert_eq!(range, 0..3);
+        // 中间空行必须生成空片段，joined 结果保留两个换行。
+        assert_eq!(
+            join_selected_parts(vec!["a".to_owned(), String::new(), String::new()], false),
+            Some("a\n\n".to_owned())
+        );
+        assert_eq!(join_selected_parts(vec![String::new()], true), None);
+        assert_eq!(
+            join_selected_parts(vec!["a".to_owned()], true),
+            Some("a".to_owned())
+        );
     }
 
     #[test]

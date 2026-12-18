@@ -96,6 +96,9 @@ pub struct ThemeChoice {
 /// 解析 `#RRGGBB` / `#RRGGBBAA`。
 pub fn parse_hex_color(value: &str) -> Result<Rgba, String> {
     let hex = value.trim().trim_start_matches('#');
+    if !hex.is_ascii() || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("无效颜色值：{value}"));
+    }
     let parse = |range: std::ops::Range<usize>| -> Result<u32, String> {
         u32::from_str_radix(&hex[range], 16).map_err(|_| format!("无效颜色值：{value}"))
     };
@@ -553,5 +556,13 @@ mod tests {
         assert!(parse_hex_color("#GG0000").is_err());
         assert!(parse_hex_color("#112233").is_ok());
         assert!(parse_hex_color("#11223344").is_ok());
+    }
+
+    #[test]
+    fn non_ascii_hex_color_is_rejected_without_panicking() {
+        assert!(parse_hex_color("红色").is_err());
+        assert!(parse_hex_color("#红色ab").is_err());
+        assert!(parse_hex_color("红色ab").is_err());
+        assert!(parse_hex_color("#1122３3").is_err());
     }
 }

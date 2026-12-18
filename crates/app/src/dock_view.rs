@@ -3,15 +3,23 @@ use super::*;
 use gpui::{anchored, deferred, point};
 
 impl Showcase {
-    pub(crate) fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = !self.view.open_ports.is_empty();
-        let connecting = self.view.connecting
+    pub(crate) fn connecting_in_progress(&self) -> bool {
+        self.view.connecting
             || self
                 .workbench
                 .has_active_task_kind(TaskKind::ConnectSerial.as_str())
             || self
                 .workbench
-                .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+                .has_active_task_kind(TaskKind::ConnectNetwork.as_str())
+    }
+
+    pub(crate) fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let connected = self
+            .view
+            .open_ports
+            .iter()
+            .any(|port| self.port_is_open(port));
+        let connecting = self.connecting_in_progress();
         div()
             .flex()
             .items_center()
@@ -171,8 +179,8 @@ impl Showcase {
             } else {
                 "连接"
             },
-            cx.listener(|this, _, _, cx| {
-                if this.view.connecting {
+            cx.listener(move |this, _, _, cx| {
+                if connecting || this.connecting_in_progress() {
                     this.status_message = "正在连接，请稍候…".to_owned();
                 } else if this.connected_port().is_some() {
                     this.disconnect_current();
@@ -532,11 +540,7 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.dock.activate(pane_id, panel) {
-                    this.persist();
-                }
-                this.dragging_tab = None;
-                cx.notify();
+                this.handle_pane_tab_click(pane_id, panel, cx);
             }))
             .on_drag(drag, move |info: &TabDrag, position, _, cx| {
                 weak.update(cx, |this, cx| {
@@ -562,6 +566,27 @@ impl Showcase {
                 )
             })
             .child(tab_title)
+    }
+
+    fn handle_pane_tab_click(&mut self, pane_id: u64, panel: PanelKind, cx: &mut Context<Self>) {
+        if self.dock.activate(pane_id, panel) {
+            self.follow_activated_panel(panel);
+            self.persist();
+        }
+        self.dragging_tab = None;
+        cx.notify();
+    }
+
+    fn follow_activated_panel(&mut self, panel: PanelKind) {
+        match panel {
+            PanelKind::Terminal if self.terminal.auto_follow => {
+                self.terminal.scroll.scroll_to_bottom();
+            }
+            PanelKind::Logs if self.logs.auto_follow => {
+                self.logs.scroll.scroll_to_bottom();
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn drop_zone(

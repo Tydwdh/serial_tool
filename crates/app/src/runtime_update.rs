@@ -273,6 +273,7 @@ impl Showcase {
         match apply_theme_choice(choice) {
             Ok(()) => {
                 self.settings.theme_path = Some(choice.to_owned());
+                self.terminal_invalidate_text_metrics();
                 self.status_message = format!("已应用主题：{choice}");
                 self.persist();
             }

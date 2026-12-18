@@ -182,15 +182,7 @@ impl Showcase {
         inputs: InitialInputs,
         status_message: String,
     ) -> Self {
-        let WorkbenchHandles {
-            workbench,
-            bus,
-            rx,
-            tx,
-            system_logs,
-            ui_events,
-            view,
-        } = handles;
+        let (workbench, bus, rx, tx, system_logs, ui_events, view) = handles.into_parts();
         let dynamic = dynamic::DynamicPanels::new(&bus);
         let ((export_tx, export_rx), (file_dialog_tx, file_dialog_rx)) = Self::dialog_channels();
         let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
@@ -245,6 +237,9 @@ impl Showcase {
             top_param_bounds: Rc::new(RefCell::new(HashMap::new())),
             contribution_states: HashMap::new(),
             reconnect: None,
+            pending_connect_port: None,
+            pending_plugin_reloads: HashSet::new(),
+            plugin_restore_attempted: HashSet::new(),
             force_close_confirm: None,
             export_tx,
             export_rx,
@@ -299,22 +294,27 @@ impl Showcase {
         changed |= self.tick_update(cx);
         self.refresh_ports_if_due();
 
-        let (stream_changed, mut received_rows) = self.drain_stream_events();
+        let (stream_changed, mut terminal_rows, log_rows) = self.drain_stream_events();
         changed |= stream_changed;
         changed |= self.drain_ui_events();
         changed |= self.tick_terminal_nav_highlight();
         changed |= self.tick_terminal_clear_confirm();
+        changed |= self.tick_force_close_confirm();
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;
-        received_rows |= idle_rows;
+        terminal_rows |= idle_rows;
         changed |= self.sync_transport_view();
         changed |= self.tick_reconnect();
 
-        if received_rows
+        if terminal_rows
             && self.terminal.auto_follow
             && self.dock.active_contains(PanelKind::Terminal)
         {
             self.terminal.scroll.scroll_to_bottom();
+            changed = true;
+        }
+        if log_rows && self.logs.auto_follow && self.dock.active_contains(PanelKind::Logs) {
+            self.logs.scroll.scroll_to_bottom();
             changed = true;
         }
         if changed && self.terminal.dirty_visible {
@@ -337,26 +337,29 @@ impl Showcase {
         }
     }
 
-    fn drain_stream_events(&mut self) -> (bool, bool) {
+    fn drain_stream_events(&mut self) -> (bool, bool, bool) {
         let mut changed = false;
-        let mut received_rows = false;
+        let mut terminal_rows = false;
+        let mut log_rows = false;
         while let Some(event) = self.rx.try_recv() {
             if self.ingest_serial_event(event) {
-                received_rows = true;
+                terminal_rows = true;
                 changed = true;
             }
         }
         while let Some(event) = self.tx.try_recv() {
             if self.ingest_serial_event(event) {
+                terminal_rows = true;
                 changed = true;
             }
         }
         while let Some(event) = self.system_logs.try_recv() {
             if self.ingest_log_event(event) {
+                log_rows = true;
                 changed = true;
             }
         }
-        (changed, received_rows)
+        (changed, terminal_rows, log_rows)
     }
 
     fn drain_ui_events(&mut self) -> bool {
@@ -367,10 +370,11 @@ impl Showcase {
                 self.selected_port = Some(closed.port.clone());
                 self.reconnect = Some(ReconnectState {
                     port: closed.port.clone(),
-                    next: Instant::now() + Duration::from_secs(2),
+                    next: Instant::now(),
                     attempts: 0,
+                    display_tenths: 0,
                 });
-                self.status_message = format!("{} 设备丢失，2 秒后自动重连", closed.port);
+                self.status_message = format!("{} 设备丢失，正在准备自动重连", closed.port);
             } else {
                 let reason = if device_lost {
                     "设备已拔出或链路失效"
@@ -394,166 +398,52 @@ impl Showcase {
 
     fn sync_transport_view(&mut self) -> bool {
         let view = self.workbench.query_transport();
-        if view == self.view {
-            return false;
+        let mut changed = false;
+        if view != self.view {
+            let was_connected = self.view.connected.clone();
+            let was_connecting = self.view.connecting
+                || self
+                    .workbench
+                    .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+                || self
+                    .workbench
+                    .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+            if let Some(port) = view.connected.as_ref() {
+                let port = port.as_str().to_owned();
+                if was_connected
+                    .as_ref()
+                    .is_none_or(|previous| previous.as_str() != port)
+                {
+                    self.status_message = format!("已连接 {port}");
+                }
+                self.selected_port = Some(port);
+                self.reconnect = None;
+            } else if was_connected.is_some() {
+                self.status_message = "端口已断开".to_owned();
+            } else if was_connecting && !view.connecting {
+                self.status_message = "连接失败，请查看日志".to_owned();
+            }
+            self.view = view;
+            changed = true;
         }
-        let was_connected = self.view.connected.clone();
-        let was_connecting = self.view.connecting
-            || self
+        if let Some(port) = self.pending_connect_port.clone() {
+            if self.connected_port().is_some() {
+                self.pending_connect_port = None;
+                changed = true;
+            } else if !self
                 .workbench
                 .has_active_task_kind(TaskKind::ConnectSerial.as_str())
-            || self
-                .workbench
-                .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
-        if let Some(port) = view.connected.as_ref() {
-            let port = port.as_str().to_owned();
-            if was_connected
-                .as_ref()
-                .is_none_or(|previous| previous.as_str() != port)
+                && !self
+                    .workbench
+                    .has_active_task_kind(TaskKind::ConnectNetwork.as_str())
+                && !self.view.connecting
             {
-                self.status_message = format!("已连接 {port}");
-            }
-            self.selected_port = Some(port);
-            self.reconnect = None;
-        } else if was_connected.is_some() {
-            self.status_message = "端口已断开".to_owned();
-        } else if was_connecting && !view.connecting {
-            self.status_message = "连接失败，请查看日志".to_owned();
-        }
-        self.view = view;
-        true
-    }
-
-    pub(crate) fn ingest_serial_event(&mut self, event: Event) -> bool {
-        let direction = event.direction;
-        let bytes = match &event.payload {
-            Payload::Bytes(bytes) => bytes.clone(),
-            Payload::Text(text) => text.as_bytes().to_vec(),
-            Payload::Json(value) => value.to_string().into_bytes(),
-            Payload::Empty => Vec::new(),
-        };
-        if bytes.is_empty() {
-            return false;
-        }
-        if direction == Direction::Rx {
-            self.rx_bytes += bytes.len() as u64;
-        } else if direction == Direction::Tx {
-            self.tx_bytes += bytes.len() as u64;
-        }
-        let port = event
-            .meta_get("port")
-            .and_then(|value| value.as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                event
-                    .source
-                    .strip_prefix("serial:")
-                    .unwrap_or(&event.source)
-                    .to_owned()
-            });
-        let timestamp = format_timestamp_ms(event.timestamp_ms);
-        let is_rx = direction == Direction::Rx;
-        let key = (port.clone(), is_rx);
-        let (complete, leftover, pending_timestamp) = {
-            let window = self.settings.terminal_merge_window_ms;
-            let pending =
-                self.serial_lines
-                    .entry(key.clone())
-                    .or_insert_with(|| PendingSerialLine {
-                        bytes: Vec::new(),
-                        timestamp: timestamp.clone(),
-                        last_instant: Instant::now(),
-                    });
-            pending.bytes.extend_from_slice(&bytes);
-            pending.last_instant = Instant::now();
-            let complete = drain_complete_lines(&mut pending.bytes);
-            let flush_now = !pending.bytes.is_empty()
-                && (window == 0 || pending.bytes.len() >= MAX_PENDING_SERIAL_BYTES);
-            let leftover = if flush_now {
-                std::mem::take(&mut pending.bytes)
-            } else {
-                Vec::new()
-            };
-            (complete, leftover, pending.timestamp.clone())
-        };
-        if self
-            .serial_lines
-            .get(&key)
-            .is_some_and(|pending| pending.bytes.is_empty())
-        {
-            self.serial_lines.remove(&key);
-        }
-        let mut changed = false;
-        for line in complete {
-            changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
-        }
-        if !leftover.is_empty() {
-            for line in split_line_bytes(&leftover) {
-                changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
+                self.pending_connect_port = None;
+                self.status_message = format!("连接失败，请查看日志（{port}）");
+                changed = true;
             }
         }
         changed
-    }
-
-    fn push_terminal_bytes(
-        &mut self,
-        timestamp: &str,
-        port: &str,
-        direction: Direction,
-        bytes: &[u8],
-    ) -> bool {
-        self.terminal.push(TermRow {
-            id: 0,
-            timestamp: timestamp.to_owned(),
-            port: port.to_owned(),
-            direction,
-            text: String::from_utf8_lossy(bytes).into_owned(),
-            hex: format_hex(bytes),
-        })
-    }
-
-    pub(crate) fn flush_idle_serial_lines(&mut self) -> bool {
-        let window = Duration::from_millis(self.settings.terminal_merge_window_ms);
-        let now = Instant::now();
-        let ready: Vec<(String, bool)> = self
-            .serial_lines
-            .iter()
-            .filter(|(_, pending)| {
-                pending.bytes.is_empty() || now.duration_since(pending.last_instant) >= window
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        let mut changed = false;
-        for key in ready {
-            let Some(pending) = self.serial_lines.remove(&key) else {
-                continue;
-            };
-            if pending.bytes.is_empty() {
-                continue;
-            }
-            let direction = if key.1 { Direction::Rx } else { Direction::Tx };
-            for line in split_line_bytes(&pending.bytes) {
-                changed |= self.push_terminal_bytes(&pending.timestamp, &key.0, direction, &line);
-            }
-        }
-        changed
-    }
-
-    pub(crate) fn ingest_log_event(&mut self, event: Event) -> bool {
-        let level = event
-            .meta_get("level")
-            .and_then(|value| value.as_str())
-            .and_then(LogLevel::parse_name)
-            .unwrap_or(LogLevel::Info);
-        let message = event.payload.text_lossy();
-        let timestamp = format_timestamp_ms(event.timestamp_ms);
-        self.logs.push(LogRow {
-            id: 0,
-            timestamp,
-            level,
-            source: event.source,
-            message,
-        })
     }
 
     pub(crate) fn tick_dynamic(&mut self, cx: &mut Context<Self>) -> bool {
@@ -665,11 +555,13 @@ impl Showcase {
     }
 
     pub(crate) fn persist(&self) {
+        let mut settings = self.settings.clone();
+        settings.selected_port = self.selected_port.clone();
         let state = layout::LayoutState {
             main_ratio: self.main_ratio,
             sender_visible: self.sender_visible,
             dock: self.dock.clone(),
-            settings: self.settings.clone(),
+            settings,
         };
         if let Err(error) = layout::save_layout(&layout::layout_path(), &state) {
             eprintln!("保存 GPUI 布局失败：{error}");
@@ -685,12 +577,34 @@ impl Showcase {
         )
     }
 
+    pub(crate) fn port_is_open(&self, port_name: &str) -> bool {
+        let Some(index) = self
+            .view
+            .open_ports
+            .iter()
+            .position(|name| name == port_name)
+        else {
+            return false;
+        };
+        self.view
+            .statuses
+            .get(index)
+            .is_none_or(|status| status.open && !status.connecting)
+    }
+
     pub(crate) fn connected_port(&self) -> Option<String> {
         self.view
             .connected
             .as_ref()
             .map(|port| port.as_str().to_owned())
-            .or_else(|| self.view.open_ports.first().cloned())
+            .filter(|port| self.port_is_open(port))
+            .or_else(|| {
+                self.view
+                    .open_ports
+                    .iter()
+                    .find(|port| self.port_is_open(port))
+                    .cloned()
+            })
     }
 
     pub(crate) fn selected_or_first_port(&self) -> Option<String> {
@@ -706,6 +620,21 @@ impl Showcase {
     }
 
     pub(crate) fn connect_port(&mut self, port_name: String) {
+        if self
+            .workbench
+            .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+            || self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectNetwork.as_str())
+        {
+            self.status_message = "正在连接，请稍候…".to_owned();
+            return;
+        }
+        if let Some(previous) = self.reconnect.take() {
+            let _ = self.workbench.dispatch(AppCommand::CancelReconnect {
+                port: PortId::new(previous.port),
+            });
+        }
         self.selected_port = Some(port_name.clone());
         let settings = self.serial_settings();
         let _ = self
@@ -715,13 +644,20 @@ impl Showcase {
             port: PortId::new(port_name.clone()),
             settings,
         }) {
-            Ok(_) => self.status_message = format!("正在连接 {port_name}…"),
-            Err(error) => self.status_message = error.to_string(),
+            Ok(_) => {
+                self.pending_connect_port = Some(port_name.clone());
+                self.status_message = format!("正在连接 {port_name}…");
+            }
+            Err(error) => {
+                self.pending_connect_port = None;
+                self.status_message = error.to_string();
+            }
         }
     }
 
     pub(crate) fn disconnect_current(&mut self) {
         self.reconnect = None;
+        self.pending_connect_port = None;
         let Some(port) = self.connected_port() else {
             self.status_message = "当前没有已打开的端口".to_owned();
             return;
@@ -742,5 +678,29 @@ impl Showcase {
         {
             self.status_message = error.to_string();
         }
+    }
+}
+
+impl WorkbenchHandles {
+    fn into_parts(
+        self,
+    ) -> (
+        Workbench,
+        DataBus,
+        Subscription,
+        Subscription,
+        Subscription,
+        tool_application::UiEventSubscriptions,
+        tool_application::TransportView,
+    ) {
+        (
+            self.workbench,
+            self.bus,
+            self.rx,
+            self.tx,
+            self.system_logs,
+            self.ui_events,
+            self.view,
+        )
     }
 }

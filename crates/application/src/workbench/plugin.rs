@@ -19,6 +19,9 @@ impl Workbench {
     }
 
     pub fn process_plugin_lifecycle(&mut self) -> usize {
+        // 自然结束/失败的运行时要在 update_runtime_states 里推进到 Finished/Failed
+        // 并发出清理请求；事件队列本身不会推进这个状态。
+        self.plugin_manager.reap_finished();
         self.plugin_manager.process_pending()
     }
 

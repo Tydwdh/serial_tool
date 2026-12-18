@@ -113,7 +113,7 @@ impl Showcase {
                     .plugin_setting_value(plugin_id, setting_id, serde_json::Value::Null);
             let current_text = match current {
                 serde_json::Value::String(text) => text,
-                serde_json::Value::Null => String::new(),
+                serde_json::Value::Null => cached.clone(),
                 other => other.to_string(),
             };
             if current_text != cached {
@@ -154,15 +154,23 @@ impl Showcase {
 
     pub(crate) fn tick_plugins(&mut self, _cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        // 恢复配置中启用的插件：初始扫描完成后只在 Discovered 状态尝试一次。
-        for plugin_id in self.workbench.query_enabled_plugin_ids() {
-            if self.workbench.plugin_state(&plugin_id) == Some(PluginStateView::Discovered)
-                && self
+        // 恢复配置中启用的插件：每个插件初始只尝试一次，避免失败后每帧重试。
+        for plugin_id in self.settings.enabled_plugins.clone() {
+            if self.plugin_restore_attempted.contains(&plugin_id) {
+                continue;
+            }
+            if self.workbench.plugin_state(&plugin_id) == Some(PluginStateView::Discovered) {
+                self.plugin_restore_attempted.insert(plugin_id.clone());
+                match self
                     .workbench
                     .dispatch(AppCommand::EnablePlugin { plugin_id })
-                    .is_ok()
-            {
-                changed = true;
+                {
+                    Ok(_) => changed = true,
+                    Err(error) => {
+                        self.status_message = format!("恢复启用插件失败：{error}");
+                        changed = true;
+                    }
+                }
             }
         }
         if self.workbench.process_plugin_lifecycle() > 0 {
@@ -189,7 +197,63 @@ impl Showcase {
             let _ = self.close_plugin_panels(&closed);
             changed = true;
         }
+        let pending: Vec<String> = self.pending_plugin_reloads.iter().cloned().collect();
+        for plugin_id in pending {
+            if self.workbench.plugin_is_stopping(&plugin_id) {
+                continue;
+            }
+            let Some(state) = self.workbench.plugin_state(&plugin_id) else {
+                self.pending_plugin_reloads.remove(&plugin_id);
+                changed = true;
+                continue;
+            };
+            if matches!(state, PluginStateView::Running | PluginStateView::Enabled) {
+                continue;
+            }
+            self.pending_plugin_reloads.remove(&plugin_id);
+            match self
+                .workbench
+                .dispatch(AppCommand::EnablePlugin { plugin_id })
+            {
+                Ok(_) => {
+                    self.status_message = "插件已重载".to_owned();
+                }
+                Err(error) => {
+                    self.status_message = format!("重载插件失败：{error}");
+                }
+            }
+            changed = true;
+        }
         changed
+    }
+
+    pub(crate) fn reload_plugin(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        let state = self.workbench.plugin_state(plugin_id);
+        if matches!(
+            state,
+            Some(PluginStateView::Running | PluginStateView::Enabled)
+        ) {
+            self.pending_plugin_reloads.insert(plugin_id.to_owned());
+            match self.workbench.dispatch(AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            }) {
+                Ok(_) => self.status_message = format!("正在重载插件 {plugin_id}…"),
+                Err(error) => {
+                    self.pending_plugin_reloads.remove(plugin_id);
+                    self.status_message = error.to_string();
+                }
+            }
+        } else {
+            match self.workbench.dispatch(AppCommand::ReloadPlugins) {
+                Ok(_) => {
+                    self.status_message = "正在重新扫描插件…".to_owned();
+                }
+                Err(error) => {
+                    self.status_message = error.to_string();
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn periodic_interval(&self) -> Option<Duration> {
@@ -412,7 +476,7 @@ impl Showcase {
         };
         let was_active = matches!(
             self.workbench.plugin_state(plugin_id),
-            Some(PluginStateView::Running | PluginStateView::Enabled | PluginStateView::Finished)
+            Some(PluginStateView::Running | PluginStateView::Enabled)
         );
         if was_active {
             let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
@@ -457,14 +521,16 @@ impl Showcase {
 
     pub(crate) fn uninstall_plugin(&mut self, plugin_id: &str) {
         let plugin_dir = config::user_plugins_dir();
+        let plugin_root = self
+            .workbench
+            .query_plugins()
+            .summaries
+            .into_iter()
+            .find(|summary| summary.id == plugin_id)
+            .map(|summary| std::path::PathBuf::from(summary.path));
         let was_active = matches!(
             self.workbench.plugin_state(plugin_id),
-            Some(
-                PluginStateView::Running
-                    | PluginStateView::Enabled
-                    | PluginStateView::Finished
-                    | PluginStateView::Failed
-            )
+            Some(PluginStateView::Running | PluginStateView::Enabled)
         );
         if was_active
             && let Err(error) = self.workbench.dispatch(AppCommand::DisablePlugin {
@@ -473,7 +539,10 @@ impl Showcase {
         {
             log::warn!("marketplace: 卸载前禁用 {plugin_id} 失败（继续卸载）：{error}");
         }
-        let target = plugin_dir.join(plugin_id);
+        let target = match plugin_root {
+            Some(root) if root.parent() == Some(plugin_dir.as_path()) => root,
+            _ => plugin_dir.join(plugin_id),
+        };
         if target.exists()
             && let Err(_remove_error) = std::fs::remove_dir_all(&target)
         {
@@ -493,6 +562,8 @@ impl Showcase {
         });
         let closed = self.cleanup_plugin_runtime(plugin_id);
         self.close_plugin_panels(&closed);
+        self.pending_plugin_reloads.remove(plugin_id);
+        self.plugin_restore_attempted.remove(plugin_id);
         self.settings.enabled_plugins.retain(|id| id != plugin_id);
         self.persist();
         self.status_message = format!("插件 {plugin_id} 已卸载");
@@ -521,6 +592,7 @@ impl Showcase {
                     }
                     self.status_message = format!("已启用插件 {plugin_id}");
                 } else {
+                    self.pending_plugin_reloads.remove(plugin_id);
                     self.settings.enabled_plugins.retain(|id| id != plugin_id);
                     let closed = self.cleanup_plugin_runtime(plugin_id);
                     self.close_plugin_panels(&closed);

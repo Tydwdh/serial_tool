@@ -1,40 +1,75 @@
 use super::*;
 
 impl DynamicPanels {
-    pub(super) fn ingest_creates(&mut self, cx: &mut Context<Showcase>, tick: &mut DynamicTick) {
-        for event in self.create_sub.drain_limited(64) {
-            match self.create_from_event(event, cx) {
-                Ok(Some((_key, id))) => {
-                    tick.opened.push(id);
-                    tick.changed = true;
-                    self.last_error = None;
-                }
-                Ok(None) => {}
-                Err(error) => self.report_error(error),
-            }
+    pub(super) fn ingest_ui_events(&mut self, cx: &mut Context<Showcase>, tick: &mut DynamicTick) {
+        for event in self.ui_sub.drain_limited(UI_EVENT_DRAIN) {
+            self.apply_ui_event(event, cx, tick);
         }
     }
 
-    pub(super) fn ingest_removes(&mut self, tick: &mut DynamicTick) {
-        for event in self.remove_sub.drain_limited(64) {
-            let source = event.source.clone();
-            let key = match &event.payload {
-                Payload::Json(value) => value
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned(),
-                Payload::Text(text) => text.trim().to_owned(),
-                _ => String::new(),
-            };
-            if key.is_empty() || !self.is_allowed(&key, &source) {
-                continue;
+    fn apply_ui_event(&mut self, event: Event, cx: &mut Context<Showcase>, tick: &mut DynamicTick) {
+        let topic = event.topic.clone();
+        if let Some(op) = table_op_for_topic(&topic) {
+            tick.changed |= self.apply_table(event, op);
+            return;
+        }
+        match topic.as_str() {
+            topics::UI_PANEL_CREATE => self.handle_create_event(event, cx, tick),
+            topics::UI_PANEL_REMOVE => self.handle_remove_event(event, tick),
+            topics::UI_FORM_SET_VALUE => {
+                tick.changed |= self.apply_field_update(event, FieldOp::Set, cx);
             }
-            let id = panel_hash(&key);
-            if self.panels.remove(&id).is_some() {
-                tick.closed.push(id);
+            topics::UI_PANEL_SET_VALUES => {
+                tick.changed |= self.apply_values_update(event, cx);
+            }
+            topics::UI_FORM_SET_ENABLED => {
+                tick.changed |= self.apply_field_update(event, FieldOp::Enabled, cx);
+            }
+            topics::UI_FORM_SET_VISIBLE => {
+                tick.changed |= self.apply_field_update(event, FieldOp::Visible, cx);
+            }
+            topics::UI_FORM_FILE_SELECTED => {
+                tick.changed |= self.apply_file_selected(event);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_create_event(
+        &mut self,
+        event: Event,
+        cx: &mut Context<Showcase>,
+        tick: &mut DynamicTick,
+    ) {
+        match self.create_from_event(event, cx) {
+            Ok(Some((_key, id))) => {
+                tick.opened.push(id);
                 tick.changed = true;
+                self.last_error = None;
             }
+            Ok(None) => {}
+            Err(error) => self.report_error(error),
+        }
+    }
+
+    fn handle_remove_event(&mut self, event: Event, tick: &mut DynamicTick) {
+        let source = event.source.clone();
+        let key = match &event.payload {
+            Payload::Json(value) => value
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            Payload::Text(text) => text.trim().to_owned(),
+            _ => String::new(),
+        };
+        if key.is_empty() || !self.is_allowed(&key, &source) {
+            return;
+        }
+        let id = panel_hash(&key);
+        if self.panels.remove(&id).is_some() {
+            tick.closed.push(id);
+            tick.changed = true;
         }
     }
 
@@ -138,8 +173,11 @@ impl DynamicPanels {
             ) {
                 let initial = value_text(&field.value);
                 let label = field.label.clone();
+                let multiline = field.kind == DynamicFieldKind::TextArea;
                 let entity = cx.new(|cx| {
-                    TextInput::new(label.clone(), initial.clone(), cx).font_size(px(11.5))
+                    let input =
+                        TextInput::new(label.clone(), initial.clone(), cx).font_size(px(11.5));
+                    if multiline { input.multiline() } else { input }
                 });
                 inputs.insert(field.id.clone(), entity);
                 cache.insert(field.id.clone(), initial);
@@ -209,23 +247,6 @@ impl DynamicPanels {
                 .map(|v| (v as usize).min(MAX_TABLE_ROWS))
                 .unwrap_or(1000),
         })
-    }
-
-    pub(super) fn ingest_field_events(&mut self, cx: &mut Context<Showcase>) -> bool {
-        let mut changed = false;
-        for event in self.set_value_sub.drain_limited(128) {
-            changed |= self.apply_field_update(event, FieldOp::Set, cx);
-        }
-        for event in self.set_values_sub.drain_limited(128) {
-            changed |= self.apply_values_update(event, cx);
-        }
-        for event in self.set_enabled_sub.drain_limited(128) {
-            changed |= self.apply_field_update(event, FieldOp::Enabled, cx);
-        }
-        for event in self.set_visible_sub.drain_limited(128) {
-            changed |= self.apply_field_update(event, FieldOp::Visible, cx);
-        }
-        changed
     }
 
     pub(super) fn apply_field_update(
@@ -345,71 +366,55 @@ impl DynamicPanels {
         }
     }
 
-    pub(super) fn ingest_file_selected(&mut self, cx: &mut Context<Showcase>) {
-        for event in self.file_selected_sub.drain_limited(32) {
-            if event.source != "ui" && event.source != "app" {
-                continue;
-            }
-            let Payload::Json(value) = event.payload else {
-                continue;
-            };
-            let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
-            let field_id = value.get("field_id").and_then(Value::as_str).unwrap_or("");
-            let path = value
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let id = panel_hash(panel_id);
-            let mut publish = None;
-            if let Some(panel) = self.panels.get_mut(&id)
-                && let DynamicKind::Form(form) = &mut panel.kind
-            {
-                if let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id) {
-                    field.value = Value::String(path);
-                }
-                if form.auto_apply {
-                    publish = Some((panel.key.clone(), form.fields.clone()));
-                }
-            }
-            if let Some((key, fields)) = publish {
-                publish_form_changed(&self.bus, &key, &fields);
-            }
-            let _ = cx;
+    fn apply_file_selected(&mut self, event: Event) -> bool {
+        if event.source != "ui" && event.source != "app" {
+            return false;
         }
+        let Payload::Json(value) = event.payload else {
+            return false;
+        };
+        let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
+        let field_id = value.get("field_id").and_then(Value::as_str).unwrap_or("");
+        let path = value
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let id = panel_hash(panel_id);
+        let mut changed = false;
+        let mut publish = None;
+        if let Some(panel) = self.panels.get_mut(&id)
+            && let DynamicKind::Form(form) = &mut panel.kind
+        {
+            if let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id) {
+                field.value = Value::String(path);
+                changed = true;
+            }
+            if form.auto_apply {
+                publish = Some((panel.key.clone(), form.fields.clone()));
+            }
+        }
+        if let Some((key, fields)) = publish {
+            publish_form_changed(&self.bus, &key, &fields);
+        }
+        changed
     }
 
-    pub(super) fn ingest_table_events(&mut self) -> bool {
-        for event in self.table_set_sub.drain_limited(128) {
-            self.apply_table(event, TableOp::Set);
-        }
-        for event in self.table_append_sub.drain_limited(128) {
-            self.apply_table(event, TableOp::Append);
-        }
-        for event in self.table_remove_sub.drain_limited(128) {
-            self.apply_table(event, TableOp::Remove);
-        }
-        for event in self.table_clear_sub.drain_limited(128) {
-            self.apply_table(event, TableOp::Clear);
-        }
-        false
-    }
-
-    pub(super) fn apply_table(&mut self, event: Event, op: TableOp) {
+    pub(super) fn apply_table(&mut self, event: Event, op: TableOp) -> bool {
         let source = event.source.clone();
         let Payload::Json(value) = event.payload else {
-            return;
+            return false;
         };
         let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
         if !self.is_allowed(panel_id, &source) {
-            return;
+            return false;
         }
         let id = panel_hash(panel_id);
         let Some(panel) = self.panels.get_mut(&id) else {
-            return;
+            return false;
         };
         let DynamicKind::Table(table) = &mut panel.kind else {
-            return;
+            return false;
         };
         let rows = value
             .get("rows")
@@ -421,6 +426,7 @@ impl DynamicPanels {
             TableOp::Remove => table.remove_rows(rows),
             TableOp::Clear => table.rows.clear(),
         }
+        true
     }
 
     pub(super) fn ingest_data(&mut self) -> bool {
@@ -459,14 +465,7 @@ impl DynamicPanels {
                 }
                 form.input_cache.insert(id.clone(), text.clone());
                 if let Some(field) = form.fields.iter_mut().find(|f| f.id == id) {
-                    field.value = if field.kind == DynamicFieldKind::Number {
-                        text.parse::<f64>()
-                            .ok()
-                            .map(Value::from)
-                            .unwrap_or(Value::String(text))
-                    } else {
-                        Value::String(text)
-                    };
+                    field.value = typed_field_value(field, text);
                     field_changed = true;
                 }
             }
@@ -481,5 +480,15 @@ impl DynamicPanels {
             publish_form_changed(&self.bus, &key, &fields);
         }
         changed
+    }
+}
+
+pub(super) fn table_op_for_topic(topic: &str) -> Option<TableOp> {
+    match topic {
+        topics::UI_TABLE_SET_ROWS => Some(TableOp::Set),
+        topics::UI_TABLE_APPEND_ROWS => Some(TableOp::Append),
+        topics::UI_TABLE_REMOVE_ROWS => Some(TableOp::Remove),
+        topics::UI_TABLE_CLEAR => Some(TableOp::Clear),
+        _ => None,
     }
 }

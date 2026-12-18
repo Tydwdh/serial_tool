@@ -106,13 +106,32 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn sanitized(mut self) -> Self {
-        if self.baud_rate.trim().is_empty() || self.baud_rate.parse::<u32>().is_err() {
+        if self
+            .baud_rate
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|baud| *baud > 0)
+            .is_none()
+        {
             self.baud_rate = default_baud();
         }
-        if self.data_bits.parse::<u8>().is_err() {
+        if self
+            .data_bits
+            .parse::<u8>()
+            .ok()
+            .filter(|bits| (5..=8).contains(bits))
+            .is_none()
+        {
             self.data_bits = default_data_bits();
         }
-        if self.stop_bits.parse::<u8>().is_err() {
+        if self
+            .stop_bits
+            .parse::<u8>()
+            .ok()
+            .filter(|bits| matches!(bits, 1 | 2))
+            .is_none()
+        {
             self.stop_bits = default_stop_bits();
         }
         if !matches!(
@@ -189,6 +208,8 @@ impl AppSettings {
             .and_then(|v| v.as_str())
         {
             settings.theme_path = Some(v.to_owned());
+        } else if let Some(theme) = value.get("ui_theme").and_then(|v| v.as_str()) {
+            settings.theme_path = legacy_theme_id(theme).map(str::to_owned);
         }
         if let Some(v) = value.get("network_proxy_url").and_then(|v| v.as_str()) {
             settings.network_proxy_url = v.to_owned();
@@ -239,7 +260,23 @@ pub fn app_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub fn user_plugins_dir() -> PathBuf {
+fn legacy_theme_id(theme: &str) -> Option<&'static str> {
+    match theme {
+        "linear_dark" => Some("linear-dark"),
+        "one_dark_pro" => Some("one-dark-pro"),
+        "one_dark_pro_flat" => Some("one-dark-pro-flat"),
+        "one_dark_pro_darker" => Some("one-dark-pro-darker"),
+        "one_dark_pro_mix" => Some("one-dark-pro-mix"),
+        "one_dark_pro_night_flat" => Some("one-dark-pro-night-flat"),
+        "latte" => Some("catppuccin-latte"),
+        "frappe" => Some("catppuccin-frappe"),
+        "macchiato" => Some("catppuccin-macchiato"),
+        "mocha" => Some("catppuccin-mocha"),
+        _ => None,
+    }
+}
+
+pub(crate) fn user_plugins_dir() -> PathBuf {
     app_data_dir().join("plugins")
 }
 
@@ -313,5 +350,22 @@ mod tests {
         assert_eq!(settings.monospace_font_size, MIN_FONT_SIZE);
         assert_eq!(settings.terminal_max_entries, MIN_ENTRIES);
         assert_eq!(settings.log_max_entries, MAX_ENTRIES);
+        let invalid_serial = AppSettings {
+            baud_rate: "0".into(),
+            data_bits: "9".into(),
+            stop_bits: "3".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(invalid_serial.baud_rate, default_baud());
+        assert_eq!(invalid_serial.data_bits, default_data_bits());
+        assert_eq!(invalid_serial.stop_bits, default_stop_bits());
+    }
+
+    #[test]
+    fn legacy_ui_theme_maps_to_builtin_theme_id() {
+        let value = serde_json::json!({ "ui_theme": "latte" });
+        let settings = AppSettings::from_legacy_workspace(&value);
+        assert_eq!(settings.theme_path.as_deref(), Some("catppuccin-latte"));
     }
 }

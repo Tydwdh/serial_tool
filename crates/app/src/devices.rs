@@ -1,9 +1,11 @@
 use super::*;
 
+const FORCE_CLOSE_CONFIRM_WINDOW: Duration = Duration::from_secs(5);
+
 impl Showcase {
     pub(crate) fn devices_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.connected_port();
-        let connecting = self.view.connecting;
+        let connecting = self.connecting_in_progress();
         div()
             .id("devices-scroll")
             .flex()
@@ -53,7 +55,7 @@ impl Showcase {
                             TEXT_FAINT
                         },
                     )))
-                    .child(self.devices_connection_summary(&connected))
+                    .child(self.devices_connection_summary(&connected, connecting))
                     .child(if let Some(port) = connected.clone() {
                         mini_button(
                             "dev-disconnect",
@@ -73,8 +75,19 @@ impl Showcase {
             )
     }
 
-    fn devices_connection_summary(&self, connected: &Option<String>) -> impl IntoElement {
+    fn devices_connection_summary(
+        &self,
+        connected: &Option<String>,
+        connecting: bool,
+    ) -> impl IntoElement {
         let settings = self.serial_settings();
+        let label = connected.clone().unwrap_or_else(|| {
+            if connecting {
+                "正在连接…".to_owned()
+            } else {
+                "未连接".to_owned()
+            }
+        });
         div()
             .flex()
             .flex_col()
@@ -85,7 +98,7 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
                     .text_size(px(12.5))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    .child(connected.clone().unwrap_or_else(|| "未连接".to_owned())),
+                    .child(label),
             )
             .child(
                 div()
@@ -162,11 +175,12 @@ impl Showcase {
             .open_ports
             .iter()
             .filter(|name| {
-                !self
-                    .view
-                    .ports
-                    .iter()
-                    .any(|port| port.id.as_str() == name.as_str())
+                self.port_is_open(name)
+                    && !self
+                        .view
+                        .ports
+                        .iter()
+                        .any(|port| port.id.as_str() == name.as_str())
             })
             .cloned()
             .collect();
@@ -206,7 +220,7 @@ impl Showcase {
             .iter()
             .map(|name| {
                 let armed = self.force_close_confirm.as_ref().is_some_and(|(port, at)| {
-                    port == name && now.duration_since(*at) < Duration::from_secs(5)
+                    port == name && now.duration_since(*at) < FORCE_CLOSE_CONFIRM_WINDOW
                 });
                 let action = name.clone();
                 div()
@@ -235,7 +249,7 @@ impl Showcase {
                         cx.listener(move |this, _, _, cx| {
                             let confirmed =
                                 this.force_close_confirm.as_ref().is_some_and(|(port, at)| {
-                                    port == &action && at.elapsed() < Duration::from_secs(5)
+                                    port == &action && at.elapsed() < FORCE_CLOSE_CONFIRM_WINDOW
                                 });
                             if confirmed {
                                 this.force_close_confirm = None;
@@ -281,10 +295,10 @@ impl Showcase {
         let name = port.label.clone();
         let action_name = name.clone();
         let status = self.port_status(&name).cloned();
-        let open = status.as_ref().is_some_and(|status| status.open)
-            || self.view.open_ports.iter().any(|open| open == &name);
-        let is_connecting = status.as_ref().is_some_and(|status| status.connecting)
-            || self.selected_port.as_deref() == Some(name.as_str()) && connecting && !open;
+        let status_connecting = status.as_ref().is_some_and(|status| status.connecting);
+        let open = self.port_is_open(&name);
+        let is_connecting = status_connecting
+            || (self.selected_port.as_deref() == Some(name.as_str()) && connecting && !open);
         let detail = port.detail.to_string();
         let kind_label = match port.kind {
             tool_platform::PortKind::Serial => "串口",
@@ -305,7 +319,9 @@ impl Showcase {
             button_id,
             cx,
             move |this| {
-                if open {
+                if is_connecting {
+                    this.status_message = "正在连接，请稍候…".to_owned();
+                } else if open {
                     let _ = this.workbench.dispatch(AppCommand::Disconnect {
                         port: PortId::new(action_name.clone()),
                     });
@@ -373,6 +389,11 @@ impl Showcase {
             cx.notify();
             return;
         };
+        if port == 0 {
+            self.status_message = "端口必须是 1–65535 的数字".to_owned();
+            cx.notify();
+            return;
+        }
         let config = NetworkSerialConfig {
             host,
             port,
@@ -389,14 +410,29 @@ impl Showcase {
             cx.notify();
             return;
         }
-        self.settings.network_ports.push(config.clone());
+        if let Err(error) = self.workbench.dispatch(AppCommand::RegisterNetworkPort {
+            config: config.clone(),
+        }) {
+            self.status_message = error.to_string();
+            cx.notify();
+            return;
+        }
+        self.settings.network_ports.push(config);
         self.persist();
-        let _ = self
-            .workbench
-            .dispatch(AppCommand::RegisterNetworkPort { config });
         let _ = self.workbench.dispatch(AppCommand::RefreshPorts);
         self.connect_port(name);
         cx.notify();
+    }
+
+    pub(crate) fn tick_force_close_confirm(&mut self) -> bool {
+        let expired = self
+            .force_close_confirm
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= FORCE_CLOSE_CONFIRM_WINDOW);
+        if expired {
+            self.force_close_confirm = None;
+        }
+        expired
     }
 
     fn devices_network_port_row(

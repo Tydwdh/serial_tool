@@ -236,9 +236,11 @@ impl Showcase {
         state: Option<&serde_json::Value>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let enabled = item.enabled;
         let current = state
             .and_then(|value| value.as_bool())
             .unwrap_or_else(|| item.default.as_bool().unwrap_or(false));
+        let active = enabled && current;
         div()
             .id(format!("contrib-toggle:{}", state_key))
             .flex()
@@ -246,39 +248,50 @@ impl Showcase {
             .px(px(7.))
             .py(px(3.))
             .rounded(px(6.))
-            .cursor_pointer()
+            .when(enabled, |el| el.cursor_pointer())
             .border_1()
-            .border_color(if current {
+            .border_color(if active {
                 tool_ui::theme::c(ACCENT)
             } else {
                 tool_ui::theme::c(BORDER_SUBTLE)
             })
-            .bg(if current {
+            .bg(if active {
                 tool_ui::theme::a(0x7C8CFF1A)
             } else {
                 tool_ui::theme::c(tool_ui::theme::BG_INPUT)
             })
             .text_size(px(10.5))
-            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let next = !current;
-                this.contribution_states
-                    .insert(state_key.clone(), serde_json::json!(next));
-                let context = this.contribution_context(&item.slot, cx);
-                let payload = serde_json::json!({
-                    "plugin_id": item.plugin_id,
-                    "contribution_id": item.id,
-                    "slot": item.slot,
-                    "kind": "toggle",
-                    "command": item.command,
-                    "state": next,
-                    "context": context,
-                });
-                if let Some(command) = item.command.as_deref() {
-                    this.publish_plugin_command_execute(&item.plugin_id, command, &payload);
-                }
-                cx.notify();
-            }))
+            .text_color(if enabled {
+                tool_ui::theme::c(TEXT_SECONDARY)
+            } else {
+                tool_ui::theme::c(TEXT_FAINT)
+            })
+            .when(enabled, |el| {
+                el.hover(|style| {
+                    style
+                        .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                        .border_color(tool_ui::theme::c(BORDER_STRONG))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let next = !current;
+                    this.contribution_states
+                        .insert(state_key.clone(), serde_json::json!(next));
+                    let context = this.contribution_context(&item.slot, cx);
+                    let payload = serde_json::json!({
+                        "plugin_id": item.plugin_id,
+                        "contribution_id": item.id,
+                        "slot": item.slot,
+                        "kind": "toggle",
+                        "command": item.command,
+                        "state": next,
+                        "context": context,
+                    });
+                    if let Some(command) = item.command.as_deref() {
+                        this.publish_plugin_command_execute(&item.plugin_id, command, &payload);
+                    }
+                    cx.notify();
+                }))
+            })
             .child(item.title.clone())
             .into_any_element()
     }

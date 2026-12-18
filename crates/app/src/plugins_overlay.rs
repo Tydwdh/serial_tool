@@ -244,7 +244,7 @@ impl Showcase {
     ) -> AnyElement {
         let active = matches!(
             summary.state,
-            PluginStateView::Enabled | PluginStateView::Running | PluginStateView::Finished
+            PluginStateView::Enabled | PluginStateView::Running
         );
         let actions = self.plugin_card_actions(summary, active, cx);
         div()
@@ -297,29 +297,31 @@ impl Showcase {
             self.plugin_uninstall_button(summary, confirm_uninstall, cx),
             self.plugin_open_dir_button(summary, cx),
         ];
-        for command in &summary.contributes.commands {
-            let plugin_id = summary.id.clone();
-            let command_id = command.id.clone();
-            actions.push(
-                mini_button(
-                    format!("plugin-command:{}:{}", summary.id, command.id),
-                    command.title.clone(),
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Err(error) =
-                            this.workbench.dispatch(AppCommand::ExecutePluginCommand {
-                                plugin_id: plugin_id.clone(),
-                                command_id: command_id.clone(),
-                                context: serde_json::json!({ "origin": "plugins_panel" }),
-                            })
-                        {
-                            this.status_message = error.to_string();
-                        }
-                        cx.notify();
-                    }),
-                )
-                .into_any_element(),
-            );
+        if active {
+            for command in &summary.contributes.commands {
+                let plugin_id = summary.id.clone();
+                let command_id = command.id.clone();
+                actions.push(
+                    mini_button(
+                        format!("plugin-command:{}:{}", summary.id, command.id),
+                        command.title.clone(),
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Err(error) =
+                                this.workbench.dispatch(AppCommand::ExecutePluginCommand {
+                                    plugin_id: plugin_id.clone(),
+                                    command_id: command_id.clone(),
+                                    context: serde_json::json!({ "origin": "plugins_panel" }),
+                                })
+                            {
+                                this.status_message = error.to_string();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
         }
         actions
     }
@@ -348,17 +350,13 @@ impl Showcase {
         summary: &PluginSummaryView,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let plugin_id = summary.id.clone();
         mini_button(
             format!("plugin-reload:{}", summary.id),
             "重载",
             false,
             cx.listener(move |this, _, _, cx| {
-                if let Err(error) = this.workbench.dispatch(AppCommand::ReloadPlugins) {
-                    this.status_message = error.to_string();
-                } else {
-                    this.status_message = "正在重新加载插件…".to_owned();
-                }
-                cx.notify();
+                this.reload_plugin(&plugin_id, cx);
             }),
         )
         .into_any_element()

@@ -40,10 +40,18 @@ pub(crate) fn port_row(
         .child(port_state_label(open, connecting))
         .child(mini_button(
             action_id,
-            if open { "断开" } else { "连接" },
+            if connecting {
+                "连接中…"
+            } else if open {
+                "断开"
+            } else {
+                "连接"
+            },
             false,
             cx.listener(move |this, _, _, cx| {
-                on_action(this);
+                if !connecting {
+                    on_action(this);
+                }
                 cx.notify();
             }),
         ))
@@ -86,7 +94,13 @@ fn port_labels(name: &str, kind_detail: &str) -> Div {
 fn port_state_label(open: bool, connecting: bool) -> Div {
     div()
         .text_size(px(10.5))
-        .text_color(tool_ui::theme::c(if open { GREEN } else { TEXT_MUTED }))
+        .text_color(tool_ui::theme::c(if open {
+            GREEN
+        } else if connecting {
+            AMBER
+        } else {
+            TEXT_MUTED
+        }))
         .child(if open {
             "已连接"
         } else if connecting {
@@ -323,6 +337,13 @@ pub(crate) fn apply_theme_choice(choice: &str) -> Result<(), String> {
     if path.is_file() {
         tool_ui::theme::apply_theme_file(path)?;
         return Ok(());
+    }
+    if !path.is_absolute() {
+        let user_theme = crate::config::user_themes_dir().join(choice);
+        if user_theme.is_file() {
+            tool_ui::theme::apply_theme_file(&user_theme)?;
+            return Ok(());
+        }
     }
     if tool_ui::theme::apply_builtin_theme(choice).is_ok() {
         return Ok(());

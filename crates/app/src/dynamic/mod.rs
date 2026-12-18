@@ -9,12 +9,14 @@ use crate::Showcase;
 use gpui::{AppContext, Context, Entity, px};
 use schema::{DynamicField, DynamicFieldKind, compact_number, parse_fields};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use tool_core::{Direction, Event, LogLevel, Payload, topics};
 use tool_databus::{DataBus, Subscription, TopicFilter};
 use tool_ui::TextInput;
 
 const SUB_CAP: usize = 1024;
+const UI_EVENT_CAP: usize = 4096;
+const UI_EVENT_DRAIN: usize = 1024;
 const MAX_SERIES_SAMPLES: usize = 600;
 const MAX_TABLE_ROWS: usize = 2000;
 
@@ -110,37 +112,16 @@ pub struct TableState {
 
 pub struct DynamicPanels {
     bus: DataBus,
-    create_sub: Subscription,
-    remove_sub: Subscription,
-    set_value_sub: Subscription,
-    set_values_sub: Subscription,
-    set_enabled_sub: Subscription,
-    set_visible_sub: Subscription,
-    file_selected_sub: Subscription,
-    table_set_sub: Subscription,
-    table_append_sub: Subscription,
-    table_remove_sub: Subscription,
-    table_clear_sub: Subscription,
+    ui_sub: Subscription,
     panels: BTreeMap<u64, DynamicPanel>,
     last_error: Option<String>,
 }
 
 impl DynamicPanels {
     pub fn new(bus: &DataBus) -> Self {
-        let sub = |topic: &str| bus.subscribe_lossy_bounded(TopicFilter::exact(topic), SUB_CAP);
         Self {
             bus: bus.clone(),
-            create_sub: sub(topics::UI_PANEL_CREATE),
-            remove_sub: sub(topics::UI_PANEL_REMOVE),
-            set_value_sub: sub(topics::UI_FORM_SET_VALUE),
-            set_values_sub: sub(topics::UI_PANEL_SET_VALUES),
-            set_enabled_sub: sub(topics::UI_FORM_SET_ENABLED),
-            set_visible_sub: sub(topics::UI_FORM_SET_VISIBLE),
-            file_selected_sub: sub(topics::UI_FORM_FILE_SELECTED),
-            table_set_sub: sub(topics::UI_TABLE_SET_ROWS),
-            table_append_sub: sub(topics::UI_TABLE_APPEND_ROWS),
-            table_remove_sub: sub(topics::UI_TABLE_REMOVE_ROWS),
-            table_clear_sub: sub(topics::UI_TABLE_CLEAR),
+            ui_sub: bus.subscribe_lossy_bounded(TopicFilter::prefix("ui."), UI_EVENT_CAP),
             panels: BTreeMap::new(),
             last_error: None,
         }
@@ -176,11 +157,7 @@ impl DynamicPanels {
 
     pub fn tick(&mut self, cx: &mut Context<Showcase>) -> DynamicTick {
         let mut tick = DynamicTick::default();
-        self.ingest_creates(cx, &mut tick);
-        self.ingest_removes(&mut tick);
-        tick.changed |= self.ingest_field_events(cx);
-        self.ingest_file_selected(cx);
-        tick.changed |= self.ingest_table_events();
+        self.ingest_ui_events(cx, &mut tick);
         tick.changed |= self.ingest_data();
         tick.changed |= self.sync_form_inputs(cx);
         tick
@@ -252,8 +229,9 @@ impl DynamicPanels {
             && let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id)
         {
             let current = value_text(&field.value);
-            let index = values.iter().position(|item| *item == current).unwrap_or(0);
-            let next = values[(index + 1) % values.len()].clone();
+            let Some(next) = next_cycle_value(values, &current) else {
+                return;
+            };
             field.value = Value::String(next);
             if form.auto_apply {
                 publish_form_changed(&self.bus, &panel.key, &form.fields);
@@ -337,15 +315,32 @@ impl TableState {
         let Value::Array(rows) = value else {
             return;
         };
-        for (index, row) in rows.into_iter().enumerate() {
-            let Value::Object(cells) = row else {
-                continue;
+        let incoming: Vec<Map<String, Value>> = rows
+            .into_iter()
+            .filter_map(|row| match row {
+                Value::Object(cells) => Some(cells),
+                _ => None,
+            })
+            .collect();
+        let explicit: HashSet<String> = incoming
+            .iter()
+            .filter_map(|cells| cells.get("id").map(value_text).filter(|id| !id.is_empty()))
+            .collect();
+        let mut used: HashSet<String> = self.rows.iter().map(|row| row.id.clone()).collect();
+        let mut next = self.rows.len();
+        for cells in incoming {
+            let explicit_id = cells.get("id").map(value_text).filter(|id| !id.is_empty());
+            let id = match explicit_id {
+                Some(id) => id,
+                None => loop {
+                    let candidate = next.to_string();
+                    next += 1;
+                    if !used.contains(&candidate) && !explicit.contains(&candidate) {
+                        break candidate;
+                    }
+                },
             };
-            let id = cells
-                .get("id")
-                .map(value_text)
-                .filter(|id| !id.is_empty())
-                .unwrap_or_else(|| format!("{}", self.rows.len() + index));
+            used.insert(id.clone());
             self.rows.push(TableRow { id, cells });
         }
         if self.rows.len() > self.max_rows {
@@ -417,10 +412,42 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
+fn typed_field_value(field: &DynamicField, text: String) -> Value {
+    if matches!(
+        field.kind,
+        DynamicFieldKind::Number | DynamicFieldKind::Slider
+    ) {
+        return match text.parse::<f64>() {
+            Ok(value) => Value::from(clamp_field_value(field, value)),
+            Err(_) => Value::String(text),
+        };
+    }
+    Value::String(text)
+}
+
 fn clamp_field_value(field: &DynamicField, value: f64) -> f64 {
-    let min = field.min.unwrap_or(f64::NEG_INFINITY);
-    let max = field.max.unwrap_or(f64::INFINITY);
+    let min = field
+        .min
+        .filter(|value| !value.is_nan())
+        .unwrap_or(f64::NEG_INFINITY);
+    let max = field
+        .max
+        .filter(|value| !value.is_nan())
+        .unwrap_or(f64::INFINITY)
+        .max(min);
+    let value = if value.is_nan() { min } else { value };
     value.clamp(min, max)
+}
+
+/// 循环控件的下一个选项：当前值不在选项里时落到第一项，而不是跳过它。
+fn next_cycle_value(values: &[String], current: &str) -> Option<String> {
+    if values.is_empty() {
+        return None;
+    }
+    match values.iter().position(|item| item == current) {
+        Some(index) => values.get((index + 1) % values.len()).cloned(),
+        None => values.first().cloned(),
+    }
 }
 
 fn parse_zones(value: Option<&Value>) -> Vec<GaugeZone> {
@@ -600,4 +627,177 @@ fn parse_text_angles(text: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
         }
     }
     (roll, pitch, yaw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slider_field(min: Option<f64>, max: Option<f64>) -> DynamicField {
+        DynamicField {
+            id: "value".to_owned(),
+            label: "Value".to_owned(),
+            kind: DynamicFieldKind::Slider,
+            value: Value::Null,
+            options: Vec::new(),
+            min,
+            max,
+            step: None,
+            rows: None,
+            variant: None,
+            text: None,
+            filters: Vec::new(),
+            enabled: true,
+            visible: true,
+            action: None,
+        }
+    }
+
+    fn table_state() -> TableState {
+        TableState {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            max_rows: 100,
+        }
+    }
+
+    #[test]
+    fn typed_slider_text_becomes_clamped_number() {
+        let field = slider_field(Some(0.0), Some(10.0));
+        assert_eq!(
+            typed_field_value(&field, "7.5".to_owned()),
+            Value::from(7.5)
+        );
+        assert_eq!(
+            typed_field_value(&field, "99".to_owned()),
+            Value::from(10.0)
+        );
+        assert_eq!(
+            typed_field_value(&field, "oops".to_owned()),
+            Value::String("oops".to_owned())
+        );
+        let text = DynamicField {
+            kind: DynamicFieldKind::Text,
+            ..slider_field(None, None)
+        };
+        assert_eq!(
+            typed_field_value(&text, "42".to_owned()),
+            Value::String("42".to_owned())
+        );
+    }
+
+    #[test]
+    fn clamp_field_value_normalizes_inverted_bounds() {
+        let inverted = slider_field(Some(10.0), Some(5.0));
+        assert_eq!(clamp_field_value(&inverted, 7.0), 10.0);
+        assert_eq!(clamp_field_value(&inverted, 99.0), 10.0);
+        let lower_only = slider_field(Some(10.0), None);
+        assert_eq!(clamp_field_value(&lower_only, 2.0), 10.0);
+        let nan_min = slider_field(Some(f64::NAN), Some(5.0));
+        assert_eq!(clamp_field_value(&nan_min, 7.0), 5.0);
+    }
+
+    #[test]
+    fn table_append_ids_are_sequential_and_skip_explicit_ids() {
+        let mut table = table_state();
+        table.append_rows(json!([{"a": 1}, {"a": 2}]));
+        table.append_rows(json!([{"a": 3}]));
+        let ids: Vec<&str> = table.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["0", "1", "2"]);
+
+        let mut explicit = table_state();
+        explicit.append_rows(json!([
+            {"a": 1},
+            {"id": "0", "a": 2},
+            {"a": 3}
+        ]));
+        let ids: Vec<&str> = explicit.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "0", "2"]);
+    }
+
+    #[test]
+    fn cycle_unknown_current_selects_first_option() {
+        let values: Vec<String> = ["A", "B", "C"]
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect();
+        assert_eq!(next_cycle_value(&values, "missing").as_deref(), Some("A"));
+        assert_eq!(next_cycle_value(&values, "A").as_deref(), Some("B"));
+        assert_eq!(next_cycle_value(&values, "C").as_deref(), Some("A"));
+        assert_eq!(next_cycle_value(&[], "A"), None);
+    }
+
+    #[test]
+    fn ui_subscription_preserves_table_clear_and_append_order() {
+        let bus = DataBus::new();
+        let mut panels = DynamicPanels::new(&bus);
+        let key = "table.order";
+        let id = panel_hash(key);
+        panels.panels.insert(
+            id,
+            DynamicPanel {
+                key: key.to_owned(),
+                title: key.to_owned(),
+                owner: None,
+                card: false,
+                kind: DynamicKind::Table(table_state()),
+            },
+        );
+        bus.publish(Event::new(
+            topics::UI_TABLE_CLEAR,
+            "app",
+            Direction::Internal,
+            Payload::Json(json!({ "panel_id": key })),
+        ));
+        bus.publish(Event::new(
+            topics::UI_TABLE_APPEND_ROWS,
+            "app",
+            Direction::Internal,
+            Payload::Json(json!({
+                "panel_id": key,
+                "rows": [{"a": 1}, {"a": 2}]
+            })),
+        ));
+        let events = panels.ui_sub.drain_limited(16);
+        let ordered: Vec<&str> = events.iter().map(|event| event.topic.as_str()).collect();
+        assert_eq!(
+            ordered,
+            vec![topics::UI_TABLE_CLEAR, topics::UI_TABLE_APPEND_ROWS]
+        );
+        for event in events {
+            let Some(op) = ingest::table_op_for_topic(&event.topic) else {
+                continue;
+            };
+            assert!(panels.apply_table(event, op));
+        }
+        let DynamicKind::Table(table) = &panels.panels[&id].kind else {
+            panic!("expected table panel");
+        };
+        assert_eq!(table.rows.len(), 2);
+    }
+
+    #[test]
+    fn ui_subscription_preserves_remove_and_create_order() {
+        let bus = DataBus::new();
+        let panels = DynamicPanels::new(&bus);
+        let key = "panel.order";
+        bus.publish(Event::new(
+            topics::UI_PANEL_REMOVE,
+            "app",
+            Direction::Internal,
+            Payload::Json(json!({ "id": key })),
+        ));
+        bus.publish(Event::new(
+            topics::UI_PANEL_CREATE,
+            "app",
+            Direction::Internal,
+            Payload::Json(json!({ "id": key, "kind": "table" })),
+        ));
+        let events = panels.ui_sub.drain_limited(16);
+        let ordered: Vec<&str> = events.iter().map(|event| event.topic.as_str()).collect();
+        assert_eq!(
+            ordered,
+            vec![topics::UI_PANEL_REMOVE, topics::UI_PANEL_CREATE]
+        );
+    }
 }

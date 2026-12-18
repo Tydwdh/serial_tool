@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use super::{TextInput, line_index_for_offset, line_ranges};
+use super::{
+    TextInput, line_index_for_offset, line_ranges, scroll_line_for_cursor, visible_rows_for_height,
+};
 use gpui::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
     InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun,
@@ -39,11 +41,9 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let input = self.input.read(cx);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height =
-            px(input.line_height.as_f32() * input.visible_line_count() as f32).into();
+        style.size.height = relative(1.).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -57,8 +57,13 @@ impl Element for TextElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
+        let visible_rows = if input.multiline {
+            visible_rows_for_height(bounds.size.height, input.line_height)
+        } else {
+            1
+        };
         let lines = shape_lines(input, window);
-        let scroll_line = scroll_line_for(input, &lines);
+        let scroll_line = scroll_line_for(input, &lines, visible_rows);
         let (selections, cursor) = paint_geometry(input, &lines, bounds, scroll_line);
         PrepaintState {
             lines,
@@ -198,16 +203,13 @@ fn build_line_runs(
     .collect()
 }
 
-fn scroll_line_for(input: &TextInput, lines: &[ShapedLine]) -> usize {
-    if !input.multiline || lines.len() <= input.max_lines || input.max_lines == 0 {
+fn scroll_line_for(input: &TextInput, lines: &[ShapedLine], visible_rows: usize) -> usize {
+    if !input.multiline || visible_rows == 0 || lines.len() <= visible_rows {
         return 0;
     }
     let ranges = line_ranges(&input.content);
     let cursor_line = line_index_for_offset(&ranges, input.cursor_offset());
-    let max_scroll = lines.len() - input.max_lines;
-    cursor_line
-        .saturating_sub(input.max_lines - 1)
-        .min(max_scroll)
+    scroll_line_for_cursor(cursor_line, lines.len(), visible_rows)
 }
 
 fn paint_geometry(

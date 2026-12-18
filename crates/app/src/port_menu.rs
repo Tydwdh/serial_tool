@@ -108,18 +108,19 @@ impl Showcase {
         connected: Option<&str>,
         selected: bool,
     ) -> (gpui::Rgba, &'static str, u32, bool) {
-        let open = self.port_status(name).is_some_and(|status| status.open)
+        let open = self.port_is_open(name);
+        let connect_task = self.view.connecting
             || self
-                .view
-                .open_ports
-                .iter()
-                .any(|candidate| candidate == name);
-        let connecting = self.view.connecting
-            && !open
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+            || self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+        let connecting = !open
             && (self
                 .port_status(name)
                 .is_some_and(|status| status.connecting)
-                || self.selected_port.as_deref() == Some(name));
+                || (connect_task && self.selected_port.as_deref() == Some(name)));
         let is_connected = connected == Some(name);
         let dot = if is_connected || open {
             tool_ui::theme::c(tool_ui::theme::GREEN)
@@ -150,11 +151,26 @@ impl Showcase {
     fn select_port_from_menu(&mut self, name: String, cx: &mut Context<Self>) {
         self.port_menu_open = false;
         self.port_menu_closed_at = None;
-        let already_open = self.view.ports.iter().any(|port| {
-            port.id.as_str() == name
-                && (self.port_status(&name).is_some_and(|status| status.open)
-                    || self.view.open_ports.iter().any(|open| open == &name))
-        });
+        let connect_task = self.view.connecting
+            || self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+            || self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+        if connect_task {
+            self.status_message = "正在连接，请稍候…".to_owned();
+            cx.notify();
+            return;
+        }
+        if let Some(state) = self.reconnect.take()
+            && state.port != name
+        {
+            let _ = self.workbench.dispatch(AppCommand::CancelReconnect {
+                port: PortId::new(state.port),
+            });
+        }
+        let already_open = self.port_is_open(&name);
         let current = self.connected_port();
         let display = self
             .view

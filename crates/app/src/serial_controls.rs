@@ -351,32 +351,60 @@ impl Showcase {
         cx.notify();
     }
     pub(crate) fn tick_reconnect(&mut self) -> bool {
-        let Some(state) = &self.reconnect else {
+        let Some(state) = self.reconnect.as_ref() else {
             return false;
         };
         if self.connected_port().is_some() {
             self.reconnect = None;
             return true;
         }
-        if Instant::now() >= state.next {
-            let port = state.port.clone();
-            let attempts = state.attempts;
-            if attempts >= RECONNECT_MAX_ATTEMPTS {
-                self.reconnect = None;
-                self.status_message =
-                    format!("自动重连 {port} 失败（已尝试 {RECONNECT_MAX_ATTEMPTS} 次）");
-            } else {
-                let next_attempt = attempts + 1;
-                self.connect_port(port.clone());
-                self.status_message =
-                    format!("正在重连 {port}（第 {next_attempt}/{RECONNECT_MAX_ATTEMPTS} 次）…");
-                self.reconnect = Some(ReconnectState {
-                    port,
-                    next: Instant::now() + reconnect_delay(next_attempt),
-                    attempts: next_attempt,
-                });
+        let now = Instant::now();
+        let port = state.port.clone();
+        let attempts = state.attempts;
+        if now < state.next {
+            let remaining_tenths =
+                (state.next.saturating_duration_since(now).as_secs_f32() * 10.0).ceil() as u32;
+            let mut changed = false;
+            if let Some(current) = self.reconnect.as_mut()
+                && current.display_tenths != remaining_tenths
+            {
+                current.display_tenths = remaining_tenths;
+                changed = true;
             }
+            return changed;
         }
+        let connect_active = self
+            .workbench
+            .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+            || self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+        if connect_active {
+            return false;
+        }
+        if attempts >= RECONNECT_MAX_ATTEMPTS {
+            self.reconnect = None;
+            self.status_message =
+                format!("自动重连 {port} 失败（已尝试 {RECONNECT_MAX_ATTEMPTS} 次）");
+            return true;
+        }
+        let next_attempt = attempts + 1;
+        self.reconnect = None;
+        self.connect_port(port.clone());
+        self.status_message =
+            format!("正在重连 {port}（第 {next_attempt}/{RECONNECT_MAX_ATTEMPTS} 次）…");
+        let delay = if next_attempt >= RECONNECT_MAX_ATTEMPTS {
+            Duration::ZERO
+        } else {
+            reconnect_delay(next_attempt)
+        };
+        let next = Instant::now() + delay;
+        self.reconnect = Some(ReconnectState {
+            port,
+            next,
+            attempts: next_attempt,
+            display_tenths: (delay.as_secs_f32() * 10.0).ceil() as u32,
+        });
         true
     }
 
