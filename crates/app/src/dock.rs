@@ -259,12 +259,24 @@ impl DockTree {
         active_contains_node(&self.root, panel)
     }
 
-    /// 激活包含 `panel` 的窗格里的该标签；用于顶栏连接胶囊打开设备面板。
-    pub fn focus_panel(&mut self, panel: PanelKind) -> bool {
-        let Some(pane_id) = find_pane_with_panel(&self.root, panel) else {
-            return false;
+    /// 聚焦已有面板；若布局里已找不到该内置面板，则加到第一个窗格。
+    pub fn focus_or_open_panel(&mut self, panel: PanelKind) -> bool {
+        if let Some(pane) = self
+            .root
+            .panes_mut()
+            .into_iter()
+            .find(|pane| pane.tabs.contains(&panel))
+        {
+            pane.active = pane.tabs.iter().position(|tab| *tab == panel).unwrap_or(0);
+            return true;
+        }
+        let Some(pane) = self.root.panes_mut().into_iter().next() else {
+            self.reset();
+            return self.focus_or_open_panel(panel);
         };
-        self.activate(pane_id, panel)
+        pane.tabs.push(panel);
+        pane.active = pane.tabs.len().saturating_sub(1);
+        true
     }
 
     #[cfg(test)]
@@ -560,14 +572,6 @@ fn find_split_node_mut(node: &mut DockNode, split_id: u64) -> Option<&mut SplitN
                 find_split_node_mut(&mut split.second, split_id)
             }
         }
-    }
-}
-
-fn find_pane_with_panel(node: &DockNode, panel: PanelKind) -> Option<u64> {
-    match node {
-        DockNode::Tabs(pane) => pane.tabs.contains(&panel).then_some(pane.id),
-        DockNode::Split(split) => find_pane_with_panel(&split.first, panel)
-            .or_else(|| find_pane_with_panel(&split.second, panel)),
     }
 }
 

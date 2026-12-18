@@ -237,6 +237,7 @@ impl Showcase {
             update: UpdateRuntime::default(),
             term_export_menu: false,
             log_export_menu: false,
+            port_menu_open: false,
             contribution_states: HashMap::new(),
             reconnect: None,
             export_tx,

@@ -56,9 +56,7 @@ impl Showcase {
             .border_color(tool_ui::theme::c(BORDER))
             .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.dock.focus_panel(PanelKind::Devices) {
-                    this.persist();
-                }
+                this.port_menu_open = !this.port_menu_open;
                 cx.notify();
             }))
             .child(

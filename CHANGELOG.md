@@ -25,8 +25,10 @@
     事件摄入与 owner 鉴权；支持表单全字段类型、图表、仪表盘、姿态、表格，插件文件选择对话框
     与授权桥；实测 Widget 展示插件的 5 个面板随插件启用自动打开并实时更新。
 - 旧 `workspace.json` 配置、Dock 中心/右侧/底部可见性与发送器/最大值/字体/主题字段首次启动迁移。
-- 架构守卫将 `tool-ui`、`hardware-workbench-gpui` 纳入 presentation 层，`gpui`/`gpui_platform`
+- 架构守卫将 `tool-ui`、`hardware-workbench-app` 纳入 presentation 层，`gpui`/`gpui_platform`
   加入非 presentation crate 的 UI 禁令。
+- 修复：顶栏连接胶囊改为可点击的端口下拉菜单，列出全部串口/网络端口、连接与选中状态，
+  支持选择端口、刷新端口及跳转设备面板；布局缺少设备面板时会自动恢复该标签。
 - 验证：COM2↔COM3 实机收发、周期发送（200ms 多次 tick）、历史、按钮/搜索/粘贴/Enter、
   `HELLO-REAL-RX` 类串口插入数据、插件启用与 5 个真实插件扫描、市场真实刷新、导出保存对话框打开、
   主题切换（Catppuccin Latte 浅色及恢复默认）、Dock 拆分与重启恢复；单元测试与架构守卫见提交记录。

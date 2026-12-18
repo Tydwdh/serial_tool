@@ -20,6 +20,7 @@ mod logging;
 mod logs;
 mod plugins_overlay;
 mod plugins_settings;
+mod port_menu;
 mod render;
 mod runtime;
 mod runtime_inputs;
@@ -509,6 +510,7 @@ struct Showcase {
     update: UpdateRuntime,
     term_export_menu: bool,
     log_export_menu: bool,
+    port_menu_open: bool,
     contribution_states: HashMap<String, serde_json::Value>,
     reconnect: Option<ReconnectState>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
