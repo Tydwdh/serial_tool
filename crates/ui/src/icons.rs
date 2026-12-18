@@ -2,8 +2,6 @@
 //!
 //! 使用 `svg().data(...)` 内嵌，不依赖外部资源文件；颜色由 `text_color` 控制。
 
-#![allow(dead_code)]
-
 use gpui::{Hsla, Styled, Svg, svg};
 
 // 直接以静态字符串保存，避免每次 render 构造 SVG。

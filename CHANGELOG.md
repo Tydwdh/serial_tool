@@ -4,19 +4,26 @@
 
 ## [Unreleased]
 
-### GPUI 迁移预览
+### GPUI 迁移
 
-- 新增 `tool-ui` 设计系统 crate（语义令牌、内联 SVG 图标、无状态组件）与 `hardware-workbench-gpui`
-  并行组合根；双轨期间默认仍交付 eframe/egui 应用。
-- GPUI 壳复用 `tool-application::Workbench` 与 `DataBus`：真实串口刷新/连接/断开、RX/TX 事件流、
-  系统日志、DTR/RTS、文本/HEX 发送、串口参数编辑与旧 `workspace.json` 配置读取。
-- 自研多窗格 Dock（标签拖拽合并/边缘水平/垂直拆分、拆分条拖拽、空窗格折叠、重置布局）
-  与接收/日志/设备/发送器面板；布局独立保存到 `gpui-workspace.json`，重启恢复。
+- 新增 `tool-ui` 设计系统 crate（语义令牌与主题 JSON/内置继承、内联 SVG 图标、无状态组件、
+  支持 IME/UTF-16 选区/剪贴板的单行文本输入）与 `hardware-workbench-gpui` 组合根；
+  **默认 cargo 入口切换到 GPUI**，旧 eframe/egui 壳在兼容期保留可显式构建。
+- GPUI 壳复用 `tool-application::Workbench` 与 `DataBus`：真实串口/网络端口、连接/断开/RX/TX、
+  系统日志、DTR/RTS、自动重连、文本/HEX 发送、行尾符、周期发送、发送历史、波特率与串口参数。
+- 顶栏、启动品牌块移除、状态栏与插件 UI contribution（`top_bar.*` / `status_bar.*` / `send.toolbar`）。
+- 自研多窗格 Dock 与接收/日志/设备/发送器面板；搜索、级别/方向过滤、跟随、清空、TXT/CSV/JSON
+  导出（后台线程选择保存路径）、虚拟列表、Dock 拖拽合并/水平垂直拆分/拆分条/折叠/重置布局。
+- 设置浮层（工作区路径、主题切换与默认恢复、等宽字体大小、代理、数据上限、插件设置、关于/恢复默认）、
+  插件管理浮层（已安装列表、启用/禁用、重载、卸载确认、命令、诊断、动态设置表单）、
+  插件市场（真实索引刷新、安装进度、已安装标记）与自动更新（24h 缓存 + pinned SHA 校验、
+  下载、更新并重启）。
+- 旧 `workspace.json` 配置、Dock 中心/右侧/底部可见性与发送器/最大值/字体/主题字段首次启动迁移。
 - 架构守卫将 `tool-ui`、`hardware-workbench-gpui` 纳入 presentation 层，`gpui`/`gpui_platform`
   加入非 presentation crate 的 UI 禁令。
-- 验证：真实 COM3 对端收发（COM2 接收 `HELLO-REAL-RX`、对端收到 `ping`）、连接/断开状态、
-  波特率编辑、Dock 拆分与重启恢复；`cargo test -p hardware-workbench-gpui` 14 passed，
-  两份架构守卫各 18 passed，`cargo clippy -p hardware-workbench-gpui -p tool-ui --all-targets -- -D warnings` 通过。
+- 验证：COM2↔COM3 实机收发、周期发送（200ms 多次 tick）、历史、按钮/搜索/粘贴/Enter、
+  `HELLO-REAL-RX` 类串口插入数据、插件启用与 5 个真实插件扫描、市场真实刷新、导出保存对话框打开、
+  主题切换（Catppuccin Latte 浅色及恢复默认）、Dock 拆分与重启恢复；单元测试与架构守卫见提交记录。
 
 ## [3.0.0] - 2026-12-07
 

@@ -53,17 +53,14 @@ Linux 为 `~/.local/share/HardwareWorkbench/logs/workbench.log`；目录不可�
 ```powershell
 git clone https://github.com/Tydwdh/serial_tool.git
 Set-Location serial_tool
-cargo build -p hardware-workbench-app
+cargo run
 ```
 
-GPUI 迁移预览（并行组合根，默认仍为 egui 壳）：
-
-```powershell
-cargo run -p hardware-workbench-gpui
-```
-
-GPUI 版布局单独保存到平台配置目录的 `HardwareWorkbench\gpui-workspace.json`，可用
-`HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖，不覆盖既有 `workspace.json`。
+默认入口是 GPUI 组合根（`hardware-workbench-gpui`）。旧 eframe/egui 壳在兼容期保留：
+`cargo build -p hardware-workbench-app` / `cargo run -p hardware-workbench-app` 仍可显式构建。
+GPUI 版配置与布局保存到平台配置目录的 `HardwareWorkbench\gpui-workspace.json`（首次启动读取旧
+`workspace.json` 的可迁移字段与 Dock 布局），可用 `HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖，
+不覆盖既有 `workspace.json`。
 
 生成 Windows 便携包：
 

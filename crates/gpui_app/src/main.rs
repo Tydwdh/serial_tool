@@ -4,45 +4,60 @@
 //! 不依赖 egui / eframe / egui_tiles。顶栏、Dock 多窗格、接收/日志/设备/发送器、
 //! 真实串口枚举、连接/断开、DMT/发送与系统日志都走 Workbench 的唯一命令/事件通道。
 
+mod config;
 mod dock;
+mod export;
 mod layout;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
+use config::AppSettings;
 use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
+use export::ExportFormat;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    AnyElement, App, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyBinding, MouseButton,
     MouseMoveEvent, Pixels, Point, Render, SharedString, Stateful, TitlebarOptions,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
     linear_gradient, prelude::*, px, relative, size, uniform_list,
 };
 use gpui_platform::application;
-use tool_application::query::PortStatusView;
+use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
+use tool_application::query::{PluginStateView, PluginSummaryView, PortStatusView};
 use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, Workbench};
 use tool_core::topics;
-use tool_core::{Direction, Event, LogLevel, Payload};
+use tool_core::{Direction, Event, LineEnding, LogLevel, Payload};
 use tool_databus::{DataBus, Subscription, TopicFilter};
-use tool_platform::{PortId, SerialParity, SerialSettings};
+use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
+use tool_ui::TextInput;
 use tool_ui::components::{
     badge, card, checkbox, chip, ghost_button, icon_button, link_button, mini_button,
     primary_button, section_title,
 };
 use tool_ui::icons;
 use tool_ui::icons::icon;
+use tool_ui::text_input::{
+    Backspace, Copy, Cut, Delete, End, Enter, Home, Left, Paste, Right, SelectAll, SelectLeft,
+    SelectRight, ShowCharacterPalette,
+};
 use tool_ui::theme::{
     ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BORDER, BORDER_STRONG, BORDER_SUBTLE, CYAN,
     GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
-const TERMINAL_MAX_ROWS: usize = 5_000;
-const LOG_MAX_ROWS: usize = 5_000;
 const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_SEND_HISTORY: usize = 100;
+const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
+pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
+pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TermFilter {
@@ -89,9 +104,41 @@ impl LogFilter {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum FocusTarget {
-    Sender,
-    Baud,
+enum OverlayPage {
+    Settings,
+    Plugins,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SettingsCategory {
+    Workspace,
+    Appearance,
+    Network,
+    Data,
+    Plugins,
+    About,
+}
+
+impl SettingsCategory {
+    const ALL: [Self; 6] = [
+        Self::Workspace,
+        Self::Appearance,
+        Self::Network,
+        Self::Data,
+        Self::Plugins,
+        Self::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "工作区",
+            Self::Appearance => "外观",
+            Self::Network => "网络",
+            Self::Data => "数据",
+            Self::Plugins => "插件",
+            Self::About => "关于",
+        }
+    }
 }
 
 struct TermRow {
@@ -120,6 +167,8 @@ struct TerminalState {
     auto_follow: bool,
     scroll: UniformListScrollHandle,
     dirty_visible: bool,
+    max_rows: usize,
+    query: String,
 }
 
 impl Default for TerminalState {
@@ -133,6 +182,8 @@ impl Default for TerminalState {
             auto_follow: true,
             scroll: UniformListScrollHandle::default(),
             dirty_visible: true,
+            max_rows: config::DEFAULT_MAX_ENTRIES,
+            query: String::new(),
         }
     }
 }
@@ -141,7 +192,7 @@ impl TerminalState {
     fn push(&mut self, mut row: TermRow) -> bool {
         row.id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        while self.rows.len() >= TERMINAL_MAX_ROWS {
+        while self.rows.len() >= self.max_rows.max(1) {
             self.rows.pop_front();
         }
         self.rows.push_back(row);
@@ -149,15 +200,42 @@ impl TerminalState {
         true
     }
 
+    fn set_limits(&mut self, max_rows: usize) {
+        if self.max_rows != max_rows {
+            self.max_rows = max_rows.max(1);
+            while self.rows.len() > self.max_rows {
+                self.rows.pop_front();
+            }
+            self.dirty_visible = true;
+        }
+    }
+
+    fn set_query(&mut self, query: String) {
+        if self.query != query {
+            self.query = query;
+            self.dirty_visible = true;
+        }
+    }
+
     fn rebuild_visible(&mut self) {
         if !self.dirty_visible {
             return;
         }
         self.visible.clear();
+        let needle = self.query.to_lowercase();
         for (index, row) in self.rows.iter().enumerate() {
-            if self.filter.accepts(row.direction) {
-                self.visible.push(index);
+            if !self.filter.accepts(row.direction) {
+                continue;
             }
+            if !needle.is_empty()
+                && !row.text.to_lowercase().contains(&needle)
+                && !row.hex.to_lowercase().contains(&needle)
+                && !row.port.to_lowercase().contains(&needle)
+                && !row.timestamp.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            self.visible.push(index);
         }
         self.dirty_visible = false;
     }
@@ -177,6 +255,8 @@ struct LogState {
     auto_follow: bool,
     scroll: UniformListScrollHandle,
     dirty_visible: bool,
+    max_rows: usize,
+    query: String,
 }
 
 impl Default for LogState {
@@ -189,6 +269,8 @@ impl Default for LogState {
             auto_follow: true,
             scroll: UniformListScrollHandle::default(),
             dirty_visible: true,
+            max_rows: config::DEFAULT_MAX_ENTRIES,
+            query: String::new(),
         }
     }
 }
@@ -197,7 +279,7 @@ impl LogState {
     fn push(&mut self, mut row: LogRow) -> bool {
         row.id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        while self.rows.len() >= LOG_MAX_ROWS {
+        while self.rows.len() >= self.max_rows.max(1) {
             self.rows.pop_front();
         }
         self.rows.push_back(row);
@@ -205,15 +287,41 @@ impl LogState {
         true
     }
 
+    fn set_limits(&mut self, max_rows: usize) {
+        if self.max_rows != max_rows {
+            self.max_rows = max_rows.max(1);
+            while self.rows.len() > self.max_rows {
+                self.rows.pop_front();
+            }
+            self.dirty_visible = true;
+        }
+    }
+
+    fn set_query(&mut self, query: String) {
+        if self.query != query {
+            self.query = query;
+            self.dirty_visible = true;
+        }
+    }
+
     fn rebuild_visible(&mut self) {
         if !self.dirty_visible {
             return;
         }
         self.visible.clear();
+        let needle = self.query.to_lowercase();
         for (index, row) in self.rows.iter().enumerate() {
-            if self.filter.accepts(row.level) {
-                self.visible.push(index);
+            if !self.filter.accepts(row.level) {
+                continue;
             }
+            if !needle.is_empty()
+                && !row.message.to_lowercase().contains(&needle)
+                && !row.source.to_lowercase().contains(&needle)
+                && !row.timestamp.to_lowercase().contains(&needle)
+            {
+                continue;
+            }
+            self.visible.push(index);
         }
         self.dirty_visible = false;
     }
@@ -226,10 +334,93 @@ impl LogState {
 }
 
 struct SenderState {
-    text: String,
+    input: Entity<TextInput>,
     hex_mode: bool,
-    crlf: bool,
-    focus_target: FocusTarget,
+    line_ending: LineEnding,
+    periodic_enabled: bool,
+    periodic_count: u64,
+    periodic_next: Option<Instant>,
+    show_history: bool,
+    last_enter_count: u64,
+}
+
+struct MarketplaceInstallJob {
+    plugin_id: String,
+    progress: Arc<AtomicU64>,
+    handle: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl Drop for MarketplaceInstallJob {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            std::mem::forget(handle);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ResolvedContribution {
+    plugin_id: String,
+    plugin_name: String,
+    id: String,
+    slot: String,
+    kind: String,
+    title: String,
+    command: Option<String>,
+    order: i32,
+    enabled: bool,
+    record_send_input: bool,
+    default: serde_json::Value,
+    permissions: Vec<String>,
+}
+
+#[derive(Default)]
+struct MarketplaceRuntime {
+    view: Option<MarketplaceView>,
+    registry: Option<tool_marketplace::Registry>,
+    refreshing: bool,
+    error: Option<String>,
+    refresh_handle: Option<JoinHandle<Result<tool_marketplace::RegistryFetch, String>>>,
+    install_job: Option<MarketplaceInstallJob>,
+    installing_ids: HashSet<String>,
+    progress: HashMap<String, f32>,
+    url: Option<String>,
+}
+
+struct UpdateCheckResult {
+    version: String,
+    download_url: String,
+    sha256: String,
+    changelog: Vec<String>,
+    cached: bool,
+}
+
+#[derive(Default)]
+struct UpdateRuntime {
+    latest_version: Option<String>,
+    changelog: Vec<String>,
+    download_progress: f32,
+    update_available: bool,
+    downloaded: bool,
+    error: Option<String>,
+    checking: bool,
+    downloading: bool,
+    check_handle: Option<JoinHandle<Result<UpdateCheckResult, String>>>,
+    download_handle: Option<JoinHandle<Result<String, String>>>,
+    download_url: Option<String>,
+    expected_sha256: Option<String>,
+    want_restart: bool,
+    force_check: bool,
+    download_progress_arc: Option<Arc<AtomicU64>>,
+    auto_checked: bool,
+}
+
+impl UpdateRuntime {
+    fn pinned_sha256(&self) -> Option<&str> {
+        self.expected_sha256
+            .as_deref()
+            .filter(|pin| tool_updater::update_info::is_pinned_sha256(pin))
+    }
 }
 
 struct SerialUi {
@@ -248,6 +439,12 @@ enum ResizeTarget {
     Split { id: u64, axis: dock::Axis },
 }
 
+struct ReconnectState {
+    port: String,
+    next: Instant,
+    attempts: u8,
+}
+
 struct Showcase {
     workbench: Workbench,
     _bus: DataBus,
@@ -258,10 +455,20 @@ struct Showcase {
     view: TransportView,
     selected_port: Option<String>,
     serial: SerialUi,
+    settings: AppSettings,
     sender: SenderState,
     terminal: TerminalState,
     logs: LogState,
-    focus_handle: FocusHandle,
+    baud_input: Entity<TextInput>,
+    term_search: Entity<TextInput>,
+    log_search: Entity<TextInput>,
+    proxy_input: Entity<TextInput>,
+    periodic_input: Entity<TextInput>,
+    net_host_input: Entity<TextInput>,
+    net_port_input: Entity<TextInput>,
+    net_key_input: Entity<TextInput>,
+    plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
+    plugin_confirm_uninstall: Option<String>,
     started: Instant,
     last_refresh: Instant,
     rx_bytes: u64,
@@ -273,30 +480,120 @@ struct Showcase {
     dock: DockTree,
     dragging_tab: Option<TabDrag>,
     split_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    overlay: Option<OverlayPage>,
+    settings_category: SettingsCategory,
+    plugins_tab: usize,
+    market: MarketplaceRuntime,
+    update: UpdateRuntime,
+    term_export_menu: bool,
+    log_export_menu: bool,
+    contribution_states: HashMap<String, serde_json::Value>,
+    reconnect: Option<ReconnectState>,
+    export_tx: std::sync::mpsc::Sender<Result<String, String>>,
+    export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
 }
 
 impl Showcase {
     fn new(cx: &mut Context<Self>) -> Self {
-        let config = load_legacy_application_config();
+        let saved = layout::load_layout_with_legacy();
+        let settings = saved.settings.clone();
+        let config = ApplicationConfig {
+            selected_port: settings.selected_port.clone(),
+            baud_rate: settings.baud_rate.clone(),
+            data_bits: settings.data_bits.clone(),
+            stop_bits: settings.stop_bits.clone(),
+            parity: settings.parity.clone(),
+            auto_reconnect: settings.auto_reconnect,
+            terminal_merge_window_ms: settings.terminal_merge_window_ms,
+            terminal_max_entries: settings.terminal_max_entries,
+            log_max_entries: settings.log_max_entries,
+            network_ports: settings.network_ports.clone(),
+            port_aliases: settings
+                .port_aliases
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            port_groups: std::collections::HashMap::new(),
+            enabled_plugins: settings.enabled_plugins.clone(),
+            network_proxy_url: (!settings.network_proxy_url.trim().is_empty())
+                .then(|| settings.network_proxy_url.clone()),
+        };
+
         let bus = DataBus::new();
         let rx = bus.subscribe_lossy_bounded(TopicFilter::exact(topics::SERIAL_RX), 65_536);
         let tx = bus.subscribe_lossy_bounded(TopicFilter::exact(topics::SERIAL_TX), 65_536);
         let system_logs =
             bus.subscribe_lossy_bounded(TopicFilter::exact(topics::LOG_SYSTEM), 4_096);
-        let mut workbench = Workbench::new(bus.clone()).with_config(config.clone());
-        let ui_events = workbench.subscribe_ui_events();
+        let mut workbench = Workbench::new(bus.clone()).with_config(config);
         let _ = workbench.dispatch(AppCommand::RefreshPorts);
+        let plugin_dir = config::user_plugins_dir();
+        let _ = workbench.dispatch(AppCommand::DiscoverPlugins {
+            roots: vec![plugin_dir],
+        });
+        let ui_events = workbench.subscribe_ui_events();
         let view = workbench.query_transport();
-        let saved = layout::load_layout(&layout::layout_path());
+
+        let mut status_message = "已就绪".to_owned();
+        if let Some(theme_choice) = settings.theme_path.as_deref()
+            && let Err(error) = apply_theme_choice(theme_choice)
+        {
+            status_message = format!("加载主题失败：{error}");
+        }
+
         let serial = SerialUi {
-            baud_rate: config.baud_rate,
-            data_bits: config.data_bits,
-            stop_bits: config.stop_bits,
-            parity: config.parity,
-            auto_reconnect: config.auto_reconnect,
+            baud_rate: settings.baud_rate.clone(),
+            data_bits: settings.data_bits.clone(),
+            stop_bits: settings.stop_bits.clone(),
+            parity: settings.parity.clone(),
+            auto_reconnect: settings.auto_reconnect,
             dtr: false,
             rts: false,
         };
+        let sender_input = cx.new(|cx| {
+            TextInput::new("输入指令后回车发送", "", cx)
+                .mono()
+                .font_size(px(12.5))
+        });
+        let baud_input = cx.new({
+            let value = settings.baud_rate.clone();
+            |cx| {
+                TextInput::new("115200", value, cx)
+                    .mono()
+                    .font_size(px(12.))
+            }
+        });
+        let term_search =
+            cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
+        let log_search =
+            cx.new(|cx| TextInput::new("搜索时间 / 来源 / 消息", "", cx).font_size(px(11.5)));
+        let proxy_input = cx.new({
+            let value = settings.network_proxy_url.clone();
+            |cx| {
+                TextInput::new("留空使用系统代理或直连", value, cx)
+                    .mono()
+                    .font_size(px(11.5))
+            }
+        });
+        let periodic_input = cx.new({
+            let value = settings.periodic_interval_ms.clone();
+            |cx| TextInput::new("1000", value, cx).mono().font_size(px(11.5))
+        });
+        let net_host_input =
+            cx.new(|cx| TextInput::new("主机，如 192.168.1.20", "", cx).font_size(px(11.5)));
+        let net_port_input = cx.new(|cx| {
+            TextInput::new("端口", "7125", cx)
+                .mono()
+                .font_size(px(11.5))
+        });
+        let net_key_input =
+            cx.new(|cx| TextInput::new("API Key（可选）", "", cx).font_size(px(11.5)));
+
+        let (export_tx, export_rx) = std::sync::mpsc::channel();
+        let mut terminal = TerminalState::default();
+        terminal.set_limits(settings.terminal_max_entries);
+        let mut logs = LogState::default();
+        logs.set_limits(settings.log_max_entries);
+
         let state = Self {
             workbench,
             _bus: bus,
@@ -305,28 +602,53 @@ impl Showcase {
             system_logs,
             ui_events,
             view,
-            selected_port: config.selected_port,
+            selected_port: settings.selected_port.clone(),
             serial,
+            settings: settings.clone(),
             sender: SenderState {
-                text: String::new(),
-                hex_mode: false,
-                crlf: true,
-                focus_target: FocusTarget::Sender,
+                input: sender_input,
+                hex_mode: settings.sender_hex,
+                line_ending: settings.line_ending,
+                periodic_enabled: false,
+                periodic_count: 0,
+                periodic_next: None,
+                show_history: false,
+                last_enter_count: 0,
             },
-            terminal: TerminalState::default(),
-            logs: LogState::default(),
-            focus_handle: cx.focus_handle(),
+            terminal,
+            logs,
+            baud_input,
+            term_search,
+            log_search,
+            proxy_input,
+            periodic_input,
+            net_host_input,
+            net_port_input,
+            net_key_input,
+            plugin_setting_inputs: HashMap::new(),
+            plugin_confirm_uninstall: None,
             started: Instant::now(),
             last_refresh: Instant::now(),
             rx_bytes: 0,
             tx_bytes: 0,
-            status_message: "已就绪".to_owned(),
+            status_message,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
             resize: None,
             dock: saved.dock,
             dragging_tab: None,
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
+            overlay: None,
+            settings_category: SettingsCategory::Workspace,
+            plugins_tab: 0,
+            market: MarketplaceRuntime::default(),
+            update: UpdateRuntime::default(),
+            term_export_menu: false,
+            log_export_menu: false,
+            contribution_states: HashMap::new(),
+            reconnect: None,
+            export_tx,
+            export_rx,
         };
         Self::start_poll_loop(cx);
         state
@@ -337,7 +659,7 @@ impl Showcase {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
                 let updated = this.update(cx, |this, cx| {
-                    if this.tick() {
+                    if this.tick(cx) {
                         cx.notify();
                     }
                 });
@@ -349,9 +671,13 @@ impl Showcase {
         .detach();
     }
 
-    fn tick(&mut self) -> bool {
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         self.workbench.tick(self.started.elapsed().as_secs_f64());
-        let mut changed = false;
+        let mut changed = self.sync_inputs(cx);
+        changed |= self.tick_plugins(cx);
+        changed |= self.tick_periodic_send(cx);
+        changed |= self.tick_marketplace();
+        changed |= self.tick_update(cx);
 
         if self.last_refresh.elapsed() >= REFRESH_PORTS_INTERVAL
             && !self
@@ -380,12 +706,23 @@ impl Showcase {
             }
         }
         for closed in self.ui_events.drain_serial_disconnects(32) {
-            let reason = if closed.reason.as_str() == "device_lost" {
-                "设备已拔出或链路失效"
+            let device_lost = closed.reason.as_str() == "device_lost";
+            if device_lost && self.serial.auto_reconnect {
+                self.selected_port = Some(closed.port.clone());
+                self.reconnect = Some(ReconnectState {
+                    port: closed.port.clone(),
+                    next: Instant::now() + Duration::from_secs(2),
+                    attempts: 0,
+                });
+                self.status_message = format!("{} 设备丢失，2 秒后自动重连", closed.port);
             } else {
-                "用户关闭"
-            };
-            self.status_message = format!("{} 已断开（{reason}）", closed.port);
+                let reason = if device_lost {
+                    "设备已拔出或链路失效"
+                } else {
+                    "用户关闭"
+                };
+                self.status_message = format!("{} 已断开（{reason}）", closed.port);
+            }
             changed = true;
         }
         for event in self.ui_events.drain_status(16) {
@@ -416,6 +753,7 @@ impl Showcase {
                     self.status_message = format!("已连接 {port}");
                 }
                 self.selected_port = Some(port);
+                self.reconnect = None;
             } else if was_connected.is_some() {
                 self.status_message = "端口已断开".to_owned();
             } else if was_connecting && !view.connecting {
@@ -425,6 +763,27 @@ impl Showcase {
             changed = true;
         }
 
+        if let Some(state) = &self.reconnect {
+            if self.connected_port().is_some() {
+                self.reconnect = None;
+            } else if Instant::now() >= state.next {
+                let port = state.port.clone();
+                let attempts = state.attempts;
+                if attempts >= 5 {
+                    self.reconnect = None;
+                    self.status_message = format!("自动重连 {port} 失败");
+                } else {
+                    self.status_message = format!("正在重连 {port}（第 {} 次）…", attempts + 1);
+                    self.connect_port(port.clone());
+                    self.reconnect = Some(ReconnectState {
+                        port,
+                        next: Instant::now() + Duration::from_secs(2),
+                        attempts: attempts + 1,
+                    });
+                }
+                changed = true;
+            }
+        }
         if received_rows
             && self.terminal.auto_follow
             && self.dock.active_contains(PanelKind::Terminal)
@@ -529,6 +888,7 @@ impl Showcase {
             main_ratio: self.main_ratio,
             sender_visible: self.sender_visible,
             dock: self.dock.clone(),
+            settings: self.settings.clone(),
         };
         if let Err(error) = layout::save_layout(&layout::layout_path(), &state) {
             eprintln!("保存 GPUI 布局失败：{error}");
@@ -580,6 +940,7 @@ impl Showcase {
     }
 
     fn disconnect_current(&mut self) {
+        self.reconnect = None;
         let Some(port) = self.connected_port() else {
             self.status_message = "当前没有已打开的端口".to_owned();
             return;
@@ -602,75 +963,2467 @@ impl Showcase {
         }
     }
 
-    fn submit_send(&mut self) {
-        let Some(port) = self.connected_port() else {
-            self.status_message = "未连接端口，无法发送".to_owned();
-            return;
+    /// 读取输入实体并同步到应用状态；返回状态是否有变化。
+    fn sync_inputs(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+
+        let baud = self.baud_input.read(cx).value().to_owned();
+        if baud != self.serial.baud_rate
+            && !baud.is_empty()
+            && baud.chars().all(|ch| ch.is_ascii_digit())
+            && baud.parse::<u32>().is_ok()
+        {
+            self.serial.baud_rate = baud.clone();
+            self.settings.baud_rate = baud;
+            self.apply_serial_settings();
+            self.persist();
+            changed = true;
+        }
+
+        let enter_count = self.sender.input.read(cx).enter_count();
+        if enter_count != self.sender.last_enter_count {
+            self.sender.last_enter_count = enter_count;
+            if let Err(error) = self.send_from_input(cx) {
+                self.status_message = error;
+            }
+            changed = true;
+        }
+
+        let term_query = self.term_search.read(cx).value().to_owned();
+        if term_query != self.terminal.query {
+            self.terminal.set_query(term_query);
+            changed = true;
+        }
+        let log_query = self.log_search.read(cx).value().to_owned();
+        if log_query != self.logs.query {
+            self.logs.set_query(log_query);
+            changed = true;
+        }
+
+        let proxy = self.proxy_input.read(cx).value().to_owned();
+        if proxy != self.settings.network_proxy_url {
+            self.settings.network_proxy_url = proxy;
+            self.persist();
+            changed = true;
+        }
+
+        let periodic = self.periodic_input.read(cx).value().to_owned();
+        if periodic != self.settings.periodic_interval_ms {
+            self.settings.periodic_interval_ms = periodic;
+            if self.sender.periodic_enabled {
+                self.sender.periodic_next = None;
+            }
+            self.persist();
+            changed = true;
+        }
+
+        if self.terminal.max_rows != self.settings.terminal_max_entries {
+            self.terminal.set_limits(self.settings.terminal_max_entries);
+            changed = true;
+        }
+        if self.logs.max_rows != self.settings.log_max_entries {
+            self.logs.set_limits(self.settings.log_max_entries);
+            changed = true;
+        }
+        while let Ok(result) = self.export_rx.try_recv() {
+            match result {
+                Ok(message) => self.status_message = message,
+                Err(error) => self.status_message = error,
+            }
+            changed = true;
+        }
+        let keys: Vec<String> = self.plugin_setting_inputs.keys().cloned().collect();
+        for key in keys {
+            let Some((plugin_id, setting_id)) = key.split_once('\0') else {
+                continue;
+            };
+            let Some(entity) = self.plugin_setting_inputs.get(&key) else {
+                continue;
+            };
+            let text = entity.read(cx).value().to_owned();
+            let current = self.workbench.plugin_setting_value(
+                plugin_id,
+                setting_id,
+                serde_json::Value::String(String::new()),
+            );
+            if current.as_str().unwrap_or_default() != text {
+                if let Err(error) = self.workbench.set_plugin_setting(
+                    plugin_id,
+                    setting_id,
+                    serde_json::Value::String(text),
+                ) {
+                    self.status_message = format!("保存插件设置失败：{error}");
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn tick_plugins(&mut self, _cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        // 恢复配置中启用的插件：初始扫描完成后只在 Discovered 状态尝试一次。
+        for plugin_id in self.workbench.query_enabled_plugin_ids() {
+            if self.workbench.plugin_state(&plugin_id) == Some(PluginStateView::Discovered)
+                && self
+                    .workbench
+                    .dispatch(AppCommand::EnablePlugin { plugin_id })
+                    .is_ok()
+            {
+                changed = true;
+            }
+        }
+        if self.workbench.process_plugin_lifecycle() > 0 {
+            changed = true;
+        }
+        for event in self.ui_events.drain_contribution_set_value(64) {
+            if let Payload::Json(payload) = event.payload
+                && payload.get("panel_id").and_then(|value| value.as_str())
+                    == Some("__contribution__")
+                && let Some(field_id) = payload.get("field_id").and_then(|value| value.as_str())
+                && let Some(value) = payload.get("value")
+            {
+                let plugin_id = event
+                    .source
+                    .strip_prefix("plugin:")
+                    .unwrap_or(&event.source);
+                self.contribution_states
+                    .insert(format!("{plugin_id}:{field_id}"), value.clone());
+                changed = true;
+            }
+        }
+        for plugin_id in self.workbench.take_plugin_cleanup_requests() {
+            self.workbench.clear_plugin_file_authorization(&plugin_id);
+            let prefix = format!("{plugin_id}:");
+            self.contribution_states
+                .retain(|key, _| !key.starts_with(&prefix));
+            changed = true;
+        }
+        changed
+    }
+
+    fn periodic_interval(&self) -> Option<Duration> {
+        let value = self
+            .settings
+            .periodic_interval_ms
+            .trim()
+            .parse::<f64>()
+            .ok()?;
+        if value.is_finite() && (1.0..=MAX_PERIODIC_INTERVAL_MS).contains(&value) {
+            Duration::try_from_secs_f64(value / 1000.0).ok()
+        } else {
+            None
+        }
+    }
+
+    fn tick_periodic_send(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.sender.periodic_enabled {
+            self.sender.periodic_next = None;
+            return false;
+        }
+        if self.connected_port().is_none() {
+            self.sender.periodic_enabled = false;
+            self.sender.periodic_next = None;
+            self.status_message = "周期发送已停止：目标串口未打开".to_owned();
+            return true;
+        }
+        let Some(interval) = self.periodic_interval() else {
+            self.sender.periodic_enabled = false;
+            self.sender.periodic_next = None;
+            self.status_message = "周期发送间隔必须是 1–86400000 之间的数字".to_owned();
+            return true;
         };
-        let text = self.sender.text.clone();
+        let now = Instant::now();
+        let Some(mut next) = self.sender.periodic_next else {
+            self.sender.periodic_next = Some(now + interval);
+            return true;
+        };
+        if now < next {
+            return false;
+        }
+        match self.send_from_input(cx) {
+            Ok(()) => {
+                self.sender.periodic_count = self.sender.periodic_count.wrapping_add(1);
+                next += interval;
+                if next <= now {
+                    next = now + interval;
+                }
+                self.sender.periodic_next = Some(next);
+                true
+            }
+            Err(error) => {
+                self.sender.periodic_enabled = false;
+                self.sender.periodic_next = None;
+                self.status_message = format!(
+                    "周期发送已在第 {} 次后停止：{error}",
+                    self.sender.periodic_count
+                );
+                true
+            }
+        }
+    }
+
+    fn send_from_input(&mut self, cx: &Context<Self>) -> Result<(), String> {
+        let Some(port) = self.connected_port() else {
+            return Err("未连接端口，无法发送".to_owned());
+        };
+        let text = self.sender.input.read(cx).value().to_owned();
         if text.trim().is_empty() {
-            return;
+            return Err("发送内容为空".to_owned());
         }
         let command = if self.sender.hex_mode {
             AppCommand::SendHex {
                 port: PortId::new(port),
-                hex: text,
+                hex: text.clone(),
                 strict: true,
             }
         } else {
             AppCommand::SendText {
                 port: PortId::new(port),
-                text: format!("{text}{}", if self.sender.crlf { "\r\n" } else { "" }),
+                text: format!("{text}{}", self.sender.line_ending.suffix()),
+            }
+        };
+        self.workbench
+            .dispatch(command)
+            .map_err(|error| error.to_string())?;
+        self.record_send_history(text, cx);
+        self.status_message = "已提交发送".to_owned();
+        Ok(())
+    }
+
+    fn record_send_history(&mut self, text: String, cx: &Context<Self>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = cx;
+        self.settings.send_history.retain(|entry| entry != &text);
+        self.settings.send_history.push(text);
+        if self.settings.send_history.len() > MAX_SEND_HISTORY {
+            let excess = self.settings.send_history.len() - MAX_SEND_HISTORY;
+            self.settings.send_history.drain(0..excess);
+        }
+        self.persist();
+    }
+
+    fn submit_send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.send_from_input(cx) {
+            self.status_message = error;
+        }
+        cx.notify();
+    }
+
+    fn network_settings(&self) -> tool_updater::NetworkSettings {
+        let proxy = (!self.settings.network_proxy_url.trim().is_empty())
+            .then(|| self.settings.network_proxy_url.clone());
+        tool_updater::NetworkSettings::with_proxy(proxy)
+    }
+
+    fn tick_marketplace(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(handle) = self.market.refresh_handle.take() {
+            if handle.is_finished() {
+                self.market.refreshing = false;
+                match handle.join() {
+                    Ok(Ok(fetched)) => {
+                        let diagnostics = fetched.network_diagnostics.summary();
+                        self.market.view = Some(MarketplaceView::from(fetched.registry.clone()));
+                        self.market.registry = Some(fetched.registry);
+                        self.market.error = None;
+                        self.status_message = format!("市场索引已刷新（{diagnostics}）");
+                    }
+                    Ok(Err(error)) => {
+                        self.market.error = Some(error.clone());
+                        self.status_message = error;
+                    }
+                    Err(_) => {
+                        let message = "刷新市场索引线程异常退出".to_owned();
+                        self.market.error = Some(message.clone());
+                        self.status_message = message;
+                    }
+                }
+                changed = true;
+            } else {
+                self.market.refresh_handle = Some(handle);
+            }
+        }
+        if let Some(mut job) = self.market.install_job.take() {
+            let raw = job.progress.load(Ordering::Relaxed) as f32 / 1000.0;
+            self.market.progress.insert(job.plugin_id.clone(), raw);
+            if let Some(handle) = job.handle.take() {
+                if handle.is_finished() {
+                    let id = job.plugin_id.clone();
+                    self.market.installing_ids.remove(&id);
+                    self.market.progress.remove(&id);
+                    match handle.join() {
+                        Ok(Ok(())) => {
+                            let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
+                                roots: vec![config::user_plugins_dir()],
+                            });
+                            self.status_message = format!("插件 {id} 安装成功，可在「已安装」启用");
+                        }
+                        Ok(Err(error)) => {
+                            self.status_message = format!("安装 {id} 失败：{error}");
+                        }
+                        Err(_) => {
+                            self.status_message = format!("安装 {id} 线程异常退出");
+                        }
+                    }
+                    changed = true;
+                } else {
+                    job.handle = Some(handle);
+                    self.market.install_job = Some(job);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn start_marketplace_refresh(&mut self) {
+        if self.market.refresh_handle.is_some() {
+            return;
+        }
+        self.market.refreshing = true;
+        self.market.error = None;
+        self.status_message = "正在刷新插件市场索引…".to_owned();
+        let url = self
+            .market
+            .url
+            .clone()
+            .unwrap_or_else(|| tool_marketplace::DEFAULT_REGISTRY_URL.to_owned());
+        let network = self.network_settings();
+        self.market.refresh_handle = Some(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(tool_marketplace::fetch_registry(&url, &network))
+        }));
+    }
+
+    fn start_marketplace_install(&mut self, plugin_id: &str) {
+        if self.market.install_job.is_some() {
+            self.status_message = "已有插件正在安装，请稍候".to_owned();
+            return;
+        }
+        let Some(entry) = self
+            .market
+            .registry
+            .as_ref()
+            .and_then(|registry| registry.plugins.iter().find(|p| p.id == plugin_id))
+            .cloned()
+        else {
+            self.status_message = "市场条目不存在，请先刷新索引".to_owned();
+            return;
+        };
+        let was_active = matches!(
+            self.workbench.plugin_state(plugin_id),
+            Some(PluginStateView::Running | PluginStateView::Enabled | PluginStateView::Finished)
+        );
+        if was_active {
+            let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            });
+        }
+        self.market.installing_ids.insert(plugin_id.to_owned());
+        self.market.progress.insert(plugin_id.to_owned(), 0.0);
+        let install_dir = config::user_plugins_dir();
+        let network = self.network_settings();
+        let progress = Arc::new(AtomicU64::new(0));
+        let progress_clone = progress.clone();
+        let handle = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(tool_marketplace::install_plugin(
+                &entry,
+                &install_dir,
+                &network,
+                move |downloaded, total| {
+                    let pct = if total > 0 {
+                        ((downloaded as f64 / total as f64) * 1000.0) as u64
+                    } else {
+                        0
+                    };
+                    progress_clone.store(pct, Ordering::Relaxed);
+                },
+            ))
+        });
+        self.market.install_job = Some(MarketplaceInstallJob {
+            plugin_id: plugin_id.to_owned(),
+            progress,
+            handle: Some(handle),
+        });
+    }
+
+    fn uninstall_plugin(&mut self, plugin_id: &str) {
+        let plugin_dir = config::user_plugins_dir();
+        let was_active = matches!(
+            self.workbench.plugin_state(plugin_id),
+            Some(
+                PluginStateView::Running
+                    | PluginStateView::Enabled
+                    | PluginStateView::Finished
+                    | PluginStateView::Failed
+            )
+        );
+        if was_active
+            && let Err(error) = self.workbench.dispatch(AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            })
+        {
+            log::warn!("marketplace: 卸载前禁用 {plugin_id} 失败（继续卸载）：{error}");
+        }
+        let target = plugin_dir.join(plugin_id);
+        if target.exists()
+            && let Err(_remove_error) = std::fs::remove_dir_all(&target)
+        {
+            let old_dir = tool_marketplace::ensure_unique_dir(
+                &plugin_dir.join(format!("{plugin_id}.old.{}", std::process::id())),
+            );
+            if let Err(error) = std::fs::rename(&target, &old_dir) {
+                self.status_message = format!(
+                    "卸载 {plugin_id} 失败：无法删除或暂存目录（{error}）。请先禁用该插件后重试"
+                );
+                return;
+            }
+            let _ = std::fs::remove_dir_all(&old_dir);
+        }
+        let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
+            roots: vec![plugin_dir],
+        });
+        if let Ok(enabled) = serde_json::to_value(&self.settings.enabled_plugins) {
+            let _ = enabled;
+        }
+        self.settings.enabled_plugins.retain(|id| id != plugin_id);
+        self.persist();
+        self.status_message = format!("插件 {plugin_id} 已卸载");
+    }
+
+    fn set_plugin_enabled(&mut self, plugin_id: &str, enable: bool) {
+        let command = if enable {
+            AppCommand::EnablePlugin {
+                plugin_id: plugin_id.to_owned(),
+            }
+        } else {
+            AppCommand::DisablePlugin {
+                plugin_id: plugin_id.to_owned(),
             }
         };
         match self.workbench.dispatch(command) {
-            Ok(_) => self.status_message = "已提交发送".to_owned(),
+            Ok(_) => {
+                if enable {
+                    if !self
+                        .settings
+                        .enabled_plugins
+                        .iter()
+                        .any(|id| id == plugin_id)
+                    {
+                        self.settings.enabled_plugins.push(plugin_id.to_owned());
+                    }
+                    self.status_message = format!("已启用插件 {plugin_id}");
+                } else {
+                    self.settings.enabled_plugins.retain(|id| id != plugin_id);
+                    self.status_message = format!("已禁用插件 {plugin_id}");
+                }
+                self.persist();
+            }
             Err(error) => self.status_message = error.to_string(),
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.control || event.keystroke.modifiers.alt {
+    fn tick_update(&mut self, _cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if let Some(progress) = &self.update.download_progress_arc {
+            let raw = progress.load(Ordering::Relaxed) as f32 / 1000.0;
+            if raw != self.update.download_progress {
+                self.update.download_progress = raw;
+                changed = true;
+            }
+        }
+        if self.update.want_restart && !self.restart_for_update() {
+            return true;
+        }
+        if let Some(handle) = self.update.check_handle.take() {
+            if handle.is_finished() {
+                self.update.checking = false;
+                match handle.join() {
+                    Ok(Ok(result)) => {
+                        if result.cached {
+                            self.update.latest_version = Some(result.version);
+                        } else if result.download_url.is_empty() {
+                            self.update.latest_version = Some(result.version);
+                            self.status_message = "已是最新版本".to_owned();
+                        } else {
+                            self.update.latest_version = Some(result.version);
+                            self.update.changelog = result.changelog;
+                            self.update.update_available = true;
+                            self.update.expected_sha256 = Some(result.sha256);
+                            self.update.download_url = Some(result.download_url);
+                            self.update.error = None;
+                            self.status_message = "发现新版本".to_owned();
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        self.update.error = Some(error.clone());
+                        self.status_message = error;
+                    }
+                    Err(_) => {
+                        self.update.error = Some("检查更新线程异常退出".into());
+                    }
+                }
+                changed = true;
+            } else {
+                self.update.check_handle = Some(handle);
+            }
+        }
+        if let Some(handle) = self.update.download_handle.take() {
+            if handle.is_finished() {
+                self.update.downloading = false;
+                match handle.join() {
+                    Ok(Ok(_)) => {
+                        self.update.download_progress = 1.0;
+                        self.update.downloaded = true;
+                        self.update.error = None;
+                        self.status_message = "更新包下载完成".to_owned();
+                    }
+                    Ok(Err(error)) => {
+                        self.update.error = Some(error.clone());
+                        self.status_message = error;
+                    }
+                    Err(_) => {
+                        self.update.error = Some("下载更新线程异常退出".into());
+                    }
+                }
+                changed = true;
+            } else {
+                self.update.download_handle = Some(handle);
+            }
+        }
+        if !self.update.auto_checked
+            && !self.update.checking
+            && self.update.check_handle.is_none()
+            && self.update.error.is_none()
+            && self.update.latest_version.is_none()
+            && !self.update.force_check
+        {
+            self.update.auto_checked = true;
+            self.start_update_check(false);
+            changed = true;
+        }
+        if self.update.force_check && !self.update.checking && self.update.check_handle.is_none() {
+            self.start_update_check(true);
+            changed = true;
+        }
+        changed
+    }
+
+    fn start_update_check(&mut self, force: bool) {
+        self.update.checking = true;
+        self.update.force_check = false;
+        self.update.error = None;
+        let current_version = env!("CARGO_PKG_VERSION").to_owned();
+        let network = self.network_settings();
+        self.update.check_handle = Some(std::thread::spawn(move || {
+            if let Some(cached) = cached_check_result(tool_updater::read_check_cache, force) {
+                return Ok(cached);
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(async {
+                let info = tool_updater::update_info::fetch_update_info_with_network_settings(
+                    tool_updater::UPDATE_JSON_URL,
+                    &network,
+                )
+                .await?;
+                let had_update =
+                    tool_updater::update_info::is_newer_version(&info.version, &current_version);
+                if let Err(error) =
+                    tool_updater::write_check_cache(&info.version, had_update, &info.sha256)
+                {
+                    log::warn!("write_check_cache failed: {error}");
+                }
+                if !had_update {
+                    return Ok(UpdateCheckResult {
+                        version: info.version.clone(),
+                        download_url: String::new(),
+                        sha256: info.sha256.clone(),
+                        changelog: Vec::new(),
+                        cached: false,
+                    });
+                }
+                Ok(UpdateCheckResult {
+                    version: info.version.clone(),
+                    download_url: info.download_url.clone(),
+                    sha256: info.sha256.clone(),
+                    changelog: info.changelog.clone(),
+                    cached: false,
+                })
+            })
+        }));
+    }
+
+    fn force_check_update(&mut self) {
+        self.update.force_check = true;
+        self.update.error = None;
+        self.update.latest_version = None;
+        self.update.update_available = false;
+        self.update.changelog.clear();
+    }
+
+    fn start_update_download(&mut self) {
+        let Some(url) = self.update.download_url.clone() else {
+            self.update.error = Some("无下载 URL".into());
             return;
+        };
+        let Some(expected_sha256) = self.update.pinned_sha256().map(str::to_owned) else {
+            self.update.error = Some("更新清单未提供合法的包摘要，已拒绝下载".into());
+            return;
+        };
+        self.update.downloading = true;
+        self.update.download_progress = 0.0;
+        self.update.error = None;
+        let progress = Arc::new(AtomicU64::new(0));
+        let progress_clone = progress.clone();
+        let network = self.network_settings();
+        self.update.download_handle = Some(std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("创建 tokio runtime 失败：{error}"))?;
+            runtime.block_on(tool_updater::download_update_with_network_settings(
+                &url,
+                &network,
+                move |downloaded, total| {
+                    let pct = if total > 0 {
+                        ((downloaded as f64 / total as f64) * 1000.0) as u64
+                    } else {
+                        0
+                    };
+                    progress_clone.store(pct, Ordering::Relaxed);
+                },
+                &expected_sha256,
+            ))
+        }));
+        self.update.download_progress_arc = Some(progress);
+    }
+
+    fn restart_for_update(&mut self) -> bool {
+        let Some((version, sha256)) = self
+            .update
+            .latest_version
+            .as_ref()
+            .zip(self.update.pinned_sha256())
+            .map(|(version, pin)| (version.clone(), pin.to_owned()))
+        else {
+            self.update.want_restart = false;
+            self.update.error = Some("更新信息不完整，请重新下载更新".into());
+            return false;
+        };
+        self.persist();
+        if let Err(error) = tool_updater::write_update_manifest(&version, &sha256) {
+            self.update.want_restart = false;
+            self.update.error = Some(format!("写入更新标记失败：{error}"));
+            return false;
         }
-        match self.sender.focus_target {
-            FocusTarget::Sender => match event.keystroke.key.as_str() {
-                "enter" => {
-                    self.submit_send();
-                    cx.notify();
+        let exe_path = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                self.update.want_restart = false;
+                self.update.error = Some(format!("定位当前程序失败：{error}"));
+                return false;
+            }
+        };
+        if let Err(error) = tool_updater::launch_update_helper(&exe_path) {
+            self.update.want_restart = false;
+            self.update.error = Some(format!("启动更新助手失败：{error}"));
+            return false;
+        }
+        std::process::exit(0);
+    }
+
+    fn apply_theme_and_persist(&mut self, choice: &str) {
+        match apply_theme_choice(choice) {
+            Ok(()) => {
+                self.settings.theme_path = Some(choice.to_owned());
+                self.status_message = format!("已应用主题：{choice}");
+                self.persist();
+            }
+            Err(error) => {
+                self.status_message = format!("加载主题失败：{error}");
+            }
+        }
+    }
+
+    fn resolved_contributions(&self, slot: &str) -> Vec<ResolvedContribution> {
+        let mut items = Vec::new();
+        let plugins = self.workbench.query_plugins();
+        for summary in plugins.summaries {
+            if !matches!(
+                summary.state,
+                PluginStateView::Enabled | PluginStateView::Running
+            ) {
+                continue;
+            }
+            for contribution in &summary.contributes.ui {
+                if contribution.slot != slot || !contribution.visible {
+                    continue;
                 }
-                "backspace" => {
-                    self.sender.text.pop();
-                    cx.notify();
-                }
-                _ => {
-                    if let Some(text) = event.keystroke.key_char.as_deref() {
-                        self.sender.text.push_str(text);
+                let command_title = contribution.command.as_ref().and_then(|command| {
+                    summary
+                        .contributes
+                        .commands
+                        .iter()
+                        .find(|candidate| candidate.id == *command)
+                        .map(|candidate| candidate.title.clone())
+                });
+                items.push(ResolvedContribution {
+                    plugin_id: summary.id.clone(),
+                    plugin_name: summary.name.clone(),
+                    id: contribution.id.clone(),
+                    slot: contribution.slot.clone(),
+                    kind: contribution.kind.clone(),
+                    title: contribution
+                        .title
+                        .clone()
+                        .or(command_title)
+                        .or_else(|| contribution.command.clone())
+                        .unwrap_or_else(|| contribution.id.clone()),
+                    command: contribution.command.clone(),
+                    order: contribution.order,
+                    enabled: contribution.enabled,
+                    record_send_input: contribution.record_send_input,
+                    default: contribution.default.clone(),
+                    permissions: summary.permissions.clone(),
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            a.order
+                .cmp(&b.order)
+                .then_with(|| a.plugin_name.cmp(&b.plugin_name))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        items
+    }
+
+    fn contribution_context(&self, slot: &str, cx: &Context<Self>) -> serde_json::Value {
+        if !slot.starts_with("send.") {
+            return serde_json::json!({ "slot": slot });
+        }
+        let input = self.sender.input.read(cx).value().to_owned();
+        serde_json::json!({
+            "slot": slot,
+            "send": {
+                "input": input,
+                "target_port": self.connected_port(),
+                "target_port_open": self.connected_port().is_some(),
+                "hex_mode": self.sender.hex_mode,
+                "line_ending": {
+                    "label": self.sender.line_ending.label(),
+                    "suffix": self.sender.line_ending.suffix(),
+                },
+                "periodic_enabled": self.sender.periodic_enabled,
+                "periodic_interval_ms": self.settings.periodic_interval_ms,
+            },
+            "serial": {
+                "selected_port": self.selected_port,
+                "open_ports": self.workbench.open_port_names(),
+            }
+        })
+    }
+
+    fn publish_plugin_command_execute(
+        &self,
+        plugin_id: &str,
+        command_id: &str,
+        payload: &serde_json::Value,
+    ) {
+        let mut payload = payload.clone();
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("plugin_id".into(), serde_json::json!(plugin_id));
+            object.insert("command".into(), serde_json::json!(command_id));
+            object.insert("origin".into(), serde_json::json!("host.command"));
+        }
+        self.workbench.publish_event(Event::new(
+            topics::PLUGIN_COMMAND_EXECUTE,
+            "plugin.command",
+            Direction::Internal,
+            Payload::Json(payload),
+        ));
+    }
+
+    fn activate_contribution(&mut self, item: &ResolvedContribution, cx: &mut Context<Self>) {
+        if item.slot.starts_with("send.") && item.record_send_input {
+            let input = self.sender.input.read(cx).value().to_owned();
+            self.record_send_history(input, cx);
+        }
+        if item.slot.starts_with("send.")
+            && item
+                .permissions
+                .iter()
+                .any(|permission| permission == "fs.read.user_selected")
+        {
+            let input = self.sender.input.read(cx).value().to_owned();
+            let trimmed = input.trim();
+            if !trimmed.is_empty()
+                && !trimmed.contains('\n')
+                && let Some(path) = Path::new(trimmed.trim_matches('"'))
+                    .is_file()
+                    .then(|| PathBuf::from(trimmed.trim_matches('"')))
+            {
+                self.workbench.authorize_plugin_file(
+                    &item.plugin_id,
+                    tool_platform::storage::FileHandle::from_native_path(path),
+                );
+            }
+        }
+        let context = self.contribution_context(&item.slot, cx);
+        let payload = serde_json::json!({
+            "plugin_id": item.plugin_id,
+            "contribution_id": item.id,
+            "slot": item.slot,
+            "kind": item.kind,
+            "command": item.command,
+            "context": context,
+        });
+        if let Some(command) = item.command.as_deref() {
+            self.publish_plugin_command_execute(&item.plugin_id, command, &payload);
+        }
+    }
+
+    fn contribution_element(
+        &self,
+        item: ResolvedContribution,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state_key = format!("{}:{}", item.plugin_id, item.id);
+        let state = self.contribution_states.get(&state_key);
+        match item.kind.to_ascii_lowercase().as_str() {
+            "separator" => div()
+                .w(px(1.))
+                .h(px(16.))
+                .mx(px(2.))
+                .bg(tool_ui::theme::c(BORDER_SUBTLE))
+                .into_any_element(),
+            "label" | "status" => {
+                let text = state
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| item.title.clone());
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .child(text)
+                    .into_any_element()
+            }
+            "progress" => {
+                let raw = state
+                    .and_then(|value| {
+                        value
+                            .get("value")
+                            .and_then(|v| v.as_f64())
+                            .or_else(|| value.as_f64())
+                    })
+                    .or_else(|| item.default.as_f64())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0) as f32;
+                let text = state
+                    .and_then(|value| value.get("text").and_then(|v| v.as_str()))
+                    .unwrap_or("")
+                    .to_owned();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                            .child(
+                                div()
+                                    .w(relative(raw))
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(tool_ui::theme::c(ACCENT)),
+                            ),
+                    )
+                    .child(text)
+                    .into_any_element()
+            }
+            "toggle" => {
+                let current = state
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or_else(|| item.default.as_bool().unwrap_or(false));
+                div()
+                    .id(format!("contrib-toggle:{}", state_key))
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if current {
+                        tool_ui::theme::c(ACCENT)
+                    } else {
+                        tool_ui::theme::c(BORDER_SUBTLE)
+                    })
+                    .bg(if current {
+                        tool_ui::theme::a(0x7C8CFF1A)
+                    } else {
+                        tool_ui::theme::c(tool_ui::theme::BG_INPUT)
+                    })
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = !current;
+                        this.contribution_states
+                            .insert(state_key.clone(), serde_json::json!(next));
+                        let context = this.contribution_context(&item.slot, cx);
+                        let payload = serde_json::json!({
+                            "plugin_id": item.plugin_id,
+                            "contribution_id": item.id,
+                            "slot": item.slot,
+                            "kind": "toggle",
+                            "command": item.command,
+                            "state": next,
+                            "context": context,
+                        });
+                        if let Some(command) = item.command.as_deref() {
+                            this.publish_plugin_command_execute(&item.plugin_id, command, &payload);
+                        }
                         cx.notify();
+                    }))
+                    .child(item.title.clone())
+                    .into_any_element()
+            }
+            "button" | "small_button" | "" => {
+                let title = item.title.clone();
+                let enabled = item.enabled;
+                div()
+                    .id(format!("contrib-button:{}", state_key))
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .when(enabled, |el| el.cursor_pointer())
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                    .text_size(px(10.5))
+                    .text_color(if enabled {
+                        tool_ui::theme::c(TEXT_SECONDARY)
+                    } else {
+                        tool_ui::theme::c(TEXT_FAINT)
+                    })
+                    .when(enabled, |el| {
+                        el.hover(|style| {
+                            style
+                                .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                                .border_color(tool_ui::theme::c(BORDER_STRONG))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.activate_contribution(&item, cx);
+                            cx.notify();
+                        }))
+                    })
+                    .child(title)
+                    .into_any_element()
+            }
+            other => div()
+                .text_size(px(10.5))
+                .text_color(tool_ui::theme::c(TEXT_FAINT))
+                .child(format!("不支持: {other}"))
+                .into_any_element(),
+        }
+    }
+
+    fn contributions_row(&self, slot: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let items = self.resolved_contributions(slot);
+        div().flex().items_center().gap(px(4.)).children(
+            items
+                .into_iter()
+                .map(|item| self.contribution_element(item, cx)),
+        )
+    }
+
+    fn input_box(
+        &self,
+        entity: Entity<TextInput>,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let focus_entity = entity.clone();
+        div()
+            .flex()
+            .items_center()
+            .w(width)
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_this, _, window, cx| {
+                    let handle = focus_entity.focus_handle(cx);
+                    window.focus(&handle, cx);
+                }),
+            )
+            .child(entity)
+    }
+
+    fn render_overlay(&mut self, page: OverlayPage, cx: &mut Context<Self>) -> AnyElement {
+        let (title, body) = match page {
+            OverlayPage::Settings => ("设置", self.settings_overlay_body(cx).into_any_element()),
+            OverlayPage::Plugins => ("插件", self.plugins_overlay_body(cx).into_any_element()),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .id("overlay-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(tool_ui::theme::a(0x00000099))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.overlay = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .relative()
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .w(px(780.))
+                    .h(px(640.))
+                    .rounded(px(14.))
+                    .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(46.))
+                            .flex_shrink_0()
+                            .px(px(16.))
+                            .border_b_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .child(
+                                div()
+                                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                                    .text_size(px(13.))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                                    .child(title),
+                            )
+                            .child(icon_button(
+                                "overlay-close",
+                                icons::CLOSE,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.overlay = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn settings_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .w(px(132.))
+                    .flex_shrink_0()
+                    .p(px(10.))
+                    .border_r_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .bg(tool_ui::theme::a(0xFFFFFF03))
+                    .children(SettingsCategory::ALL.into_iter().map(|category| {
+                        let active = self.settings_category == category;
+                        let id = format!("settings-nav-{:?}", category);
+                        div()
+                            .id(id)
+                            .px(px(10.))
+                            .py(px(7.))
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .font(tool_ui::theme::ui_font(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            }))
+                            .when(active, |el| {
+                                el.bg(tool_ui::theme::c(tool_ui::theme::BG_SELECTED))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            })
+                            .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
+                            .hover(|style| {
+                                style
+                                    .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings_category = category;
+                                cx.notify();
+                            }))
+                            .child(category.label())
+                    })),
+            )
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_y_scroll()
+                    .p(px(16.))
+                    .child(match self.settings_category {
+                        SettingsCategory::Workspace => {
+                            self.settings_workspace(cx).into_any_element()
+                        }
+                        SettingsCategory::Appearance => {
+                            self.settings_appearance(cx).into_any_element()
+                        }
+                        SettingsCategory::Network => self.settings_network(cx).into_any_element(),
+                        SettingsCategory::Data => self.settings_data(cx).into_any_element(),
+                        SettingsCategory::Plugins => self.settings_plugins(cx).into_any_element(),
+                        SettingsCategory::About => self.settings_about(cx).into_any_element(),
+                    }),
+            )
+    }
+
+    fn config_path_row(&self, label: &'static str, path: PathBuf, cx: &mut Context<Self>) -> Div {
+        let path_text = path.display().to_string();
+        let copy_text = path_text.clone();
+        let open_path = path.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(tool_ui::theme::a(0xFFFFFF04))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .overflow_hidden()
+                            .child(path_text),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(mini_button(
+                        format!("config-copy:{label}"),
+                        "复制",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_text.clone(),
+                            ));
+                            this.status_message = format!("已复制{label}路径");
+                            cx.notify();
+                        }),
+                    ))
+                    .child(mini_button(
+                        format!("config-open:{label}"),
+                        "打开",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(parent) = open_path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            if let Err(error) = open::that(&open_path) {
+                                this.status_message = format!("打开{label}失败：{error}");
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+    }
+
+    fn settings_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = config::legacy_workspace_path().unwrap_or_default();
+        let gpui_path = layout::layout_path();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("配置与工作区"))
+            .child(self.config_path_row("配置目录 workspace.json", workspace, cx))
+            .child(self.config_path_row("GPUI 布局 gpui-workspace.json", gpui_path, cx))
+            .child(self.config_path_row("插件目录", config::user_plugins_dir(), cx))
+            .child(self.config_path_row("主题目录", config::user_themes_dir(), cx))
+            .child(self.config_path_row("插件配置目录", config::plugin_config_dir(), cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ghost_button(
+                        "settings-reset-layout",
+                        None,
+                        "恢复默认布局",
+                        cx.listener(|this, _, _, cx| {
+                            this.dock.reset();
+                            this.main_ratio = layout::DEFAULT_MAIN_RATIO;
+                            this.sender_visible = true;
+                            this.dragging_tab = None;
+                            this.resize = None;
+                            this.persist();
+                            this.status_message = "已恢复默认布局".to_owned();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child("仅重置面板位置，不修改主题、串口和插件状态"),
+                    ),
+            )
+    }
+
+    fn settings_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme_dir = config::user_themes_dir();
+        let _ = std::fs::create_dir_all(&theme_dir);
+        let choices = tool_ui::theme::discover_themes(&theme_dir);
+        let current = self.settings.theme_path.clone();
+        let open_dir = theme_dir.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("界面主题"))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(
+                choices.into_iter().enumerate().map(|(index, choice)| {
+                    let value = choice
+                        .path
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| choice.id.clone());
+                    let selected = current.as_deref() == Some(value.as_str());
+                    div()
+                        .id(("theme-choice", index))
+                        .px(px(9.))
+                        .py(px(5.))
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(if selected {
+                            tool_ui::theme::c(ACCENT)
+                        } else {
+                            tool_ui::theme::c(BORDER_SUBTLE)
+                        })
+                        .bg(if selected {
+                            tool_ui::theme::a(0x7C8CFF1F)
+                        } else {
+                            tool_ui::theme::c(tool_ui::theme::BG_INPUT)
+                        })
+                        .text_size(px(11.))
+                        .text_color(if selected {
+                            tool_ui::theme::c(TEXT_PRIMARY)
+                        } else {
+                            tool_ui::theme::c(TEXT_SECONDARY)
+                        })
+                        .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.apply_theme_and_persist(&value);
+                            cx.notify();
+                        }))
+                        .child(choice.name)
+                }),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ghost_button(
+                        "theme-default",
+                        None,
+                        "恢复默认主题",
+                        cx.listener(|this, _, _, cx| {
+                            tool_ui::theme::reset_theme();
+                            this.settings.theme_path = None;
+                            this.persist();
+                            this.status_message = "已恢复默认主题".to_owned();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(ghost_button(
+                        "theme-open-dir",
+                        None,
+                        "打开主题目录",
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = std::fs::create_dir_all(&open_dir);
+                            if let Err(error) = open::that(&open_dir) {
+                                this.status_message = format!("打开主题目录失败：{error}");
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(section_title("等宽字体大小"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(mini_button(
+                        "font-minus",
+                        "−",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_font_size(this.settings.monospace_font_size - 1.0);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(format!("{:.0}px", self.settings.monospace_font_size)),
+                    )
+                    .child(mini_button(
+                        "font-plus",
+                        "+",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_font_size(this.settings.monospace_font_size + 1.0);
+                            cx.notify();
+                        }),
+                    )),
+            )
+    }
+
+    fn set_font_size(&mut self, size: f32) {
+        self.settings.monospace_font_size =
+            size.clamp(config::MIN_FONT_SIZE, config::MAX_FONT_SIZE);
+        self.persist();
+    }
+
+    fn settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("网络代理"))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                    .child("市场刷新与自动更新使用该代理；留空时使用系统/环境代理或直连。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.input_box(self.proxy_input.clone(), px(360.), cx)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child(format!("当前：{}", self.settings.network_proxy_url)),
+            )
+    }
+
+    fn settings_data(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let merge = self.settings.terminal_merge_window_ms;
+        let terminal_max = self.settings.terminal_max_entries;
+        let log_max = self.settings.log_max_entries;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("终端与日志数据"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .text_size(px(11.5))
+                            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                            .child("终端空闲结束阈值"),
+                    )
+                    .child(mini_button(
+                        "merge-minus",
+                        "-5ms",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
+                            this.set_merge_window(value);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(value_label(format!("{merge} ms")))
+                    .child(mini_button(
+                        "merge-plus",
+                        "+5ms",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .text_size(px(11.5))
+                            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                            .child("终端保留条数"),
+                    )
+                    .child(mini_button(
+                        "term-limit-minus",
+                        "-500",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let value = this.settings.terminal_max_entries.saturating_sub(500);
+                            this.set_terminal_limit(value);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(value_label(format!("{terminal_max}")))
+                    .child(mini_button(
+                        "term-limit-plus",
+                        "+500",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_terminal_limit(this.settings.terminal_max_entries + 500);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .text_size(px(11.5))
+                            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                            .child("日志保留条数"),
+                    )
+                    .child(mini_button(
+                        "log-limit-minus",
+                        "-500",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            let value = this.settings.log_max_entries.saturating_sub(500);
+                            this.set_log_limit(value);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(value_label(format!("{log_max}")))
+                    .child(mini_button(
+                        "log-limit-plus",
+                        "+500",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_log_limit(this.settings.log_max_entries + 500);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child("超出保留条数后丢弃最旧条目；这些设置即时生效并保存。"),
+            )
+    }
+
+    fn set_merge_window(&mut self, value: u64) {
+        self.settings.terminal_merge_window_ms =
+            value.clamp(config::MIN_MERGE_WINDOW_MS, config::MAX_MERGE_WINDOW_MS);
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMergeWindow {
+            ms: self.settings.terminal_merge_window_ms,
+        });
+        self.persist();
+    }
+
+    fn set_terminal_limit(&mut self, value: usize) {
+        self.settings.terminal_max_entries = value.clamp(config::MIN_ENTRIES, config::MAX_ENTRIES);
+        self.terminal.set_limits(self.settings.terminal_max_entries);
+        self.terminal.dirty_visible = true;
+        self.terminal.rebuild_visible();
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMaxEntries {
+            max: self.settings.terminal_max_entries,
+        });
+        self.persist();
+    }
+
+    fn set_log_limit(&mut self, value: usize) {
+        self.settings.log_max_entries = value.clamp(config::MIN_ENTRIES, config::MAX_ENTRIES);
+        self.logs.set_limits(self.settings.log_max_entries);
+        self.logs.dirty_visible = true;
+        self.logs.rebuild_visible();
+        self.persist();
+    }
+
+    fn settings_plugins(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups = self.workbench.plugin_settings();
+        let ports: Vec<String> = self
+            .view
+            .ports
+            .iter()
+            .map(|port| port.label.clone())
+            .collect();
+        let mut cards = Vec::new();
+        for (plugin_id, plugin_name, settings) in groups {
+            if settings.is_empty() {
+                continue;
+            }
+            let mut fields = Vec::new();
+            for setting in settings {
+                let key = format!("{plugin_id}\0{}", setting.id);
+                let current = self.workbench.plugin_setting_value(
+                    &plugin_id,
+                    &setting.id,
+                    setting.default.clone(),
+                );
+                let mut children: Vec<AnyElement> = Vec::new();
+                children.push(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .w(px(160.))
+                                .text_size(px(11.5))
+                                .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                                .child(setting.title.clone()),
+                        )
+                        .into_any_element(),
+                );
+                match setting.kind.as_str() {
+                    "boolean" | "bool" | "checkbox" => {
+                        let checked = current.as_bool().unwrap_or(false);
+                        let pid = plugin_id.clone();
+                        let sid = setting.id.clone();
+                        children.push(
+                            checkbox(
+                                format!("plugin-setting-bool:{plugin_id}:{}", setting.id),
+                                if checked { "已启用" } else { "未启用" },
+                                checked,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_plugin_setting_value(
+                                        &pid,
+                                        &sid,
+                                        serde_json::Value::Bool(!checked),
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .into_any_element(),
+                        );
+                    }
+                    "select" | "choice" | "enum" | "dropdown" | "serial" | "serial_port"
+                    | "comport" => {
+                        let options: Vec<(String, serde_json::Value)> = if matches!(
+                            setting.kind.as_str(),
+                            "serial" | "serial_port" | "comport"
+                        ) {
+                            ports
+                                .iter()
+                                .map(|port| (port.clone(), serde_json::Value::String(port.clone())))
+                                .collect()
+                        } else {
+                            setting
+                                .options
+                                .iter()
+                                .map(|option| {
+                                    let value = option
+                                        .get("value")
+                                        .cloned()
+                                        .unwrap_or_else(|| option.clone());
+                                    let label = option
+                                        .get("label")
+                                        .or_else(|| option.get("title"))
+                                        .and_then(|value| value.as_str())
+                                        .map(str::to_owned)
+                                        .or_else(|| option.as_str().map(str::to_owned))
+                                        .unwrap_or_else(|| value.to_string());
+                                    (label, value)
+                                })
+                                .collect()
+                        };
+                        let mut chips = Vec::new();
+                        for (index, (label, value)) in options.into_iter().enumerate() {
+                            let active = value == current;
+                            let pid = plugin_id.clone();
+                            let sid = setting.id.clone();
+                            let next = value.clone();
+                            chips.push(
+                                mini_button(
+                                    format!("plugin-opt:{plugin_id}:{}:{index}", setting.id),
+                                    label,
+                                    active,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_plugin_setting_value(&pid, &sid, next.clone());
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element(),
+                            );
+                        }
+                        children.push(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .children(chips)
+                                .into_any_element(),
+                        );
+                    }
+                    "number" | "slider" | "range" => {
+                        let number = current.as_f64().unwrap_or_default();
+                        let min = setting.min.unwrap_or(f64::NEG_INFINITY);
+                        let max = setting.max.unwrap_or(f64::INFINITY).max(min);
+                        let step = setting.step.filter(|step| *step > 0.0).unwrap_or(1.0);
+                        let pid_dec = plugin_id.clone();
+                        let sid_dec = setting.id.clone();
+                        let pid_inc = plugin_id.clone();
+                        let sid_inc = setting.id.clone();
+                        children.push(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(mini_button(
+                                    format!("plugin-num-dec:{plugin_id}:{}", setting.id),
+                                    "−",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_plugin_setting_value(
+                                            &pid_dec,
+                                            &sid_dec,
+                                            serde_json::json!((number - step).clamp(min, max)),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(value_label(format!("{number}")))
+                                .child(mini_button(
+                                    format!("plugin-num-inc:{plugin_id}:{}", setting.id),
+                                    "+",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_plugin_setting_value(
+                                            &pid_inc,
+                                            &sid_inc,
+                                            serde_json::json!((number + step).clamp(min, max)),
+                                        );
+                                        cx.notify();
+                                    }),
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                    _ => {
+                        let text = current.as_str().unwrap_or_default().to_owned();
+                        let entity = if let Some(entity) = self.plugin_setting_inputs.get(&key) {
+                            entity.clone()
+                        } else {
+                            let title = setting.title.clone();
+                            let initial = text.clone();
+                            let entity =
+                                cx.new(|cx| TextInput::new(title, initial, cx).font_size(px(11.5)));
+                            self.plugin_setting_inputs
+                                .insert(key.clone(), entity.clone());
+                            entity
+                        };
+                        children.push(self.input_box(entity, px(260.), cx).into_any_element());
                     }
                 }
-            },
-            FocusTarget::Baud => match event.keystroke.key.as_str() {
-                "backspace" => {
-                    self.serial.baud_rate.pop();
-                    self.apply_serial_settings();
-                    cx.notify();
+                if let Some(description) = setting.description.as_deref() {
+                    children.push(
+                        div()
+                            .pl(px(168.))
+                            .text_size(px(10.))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child(description.to_owned())
+                            .into_any_element(),
+                    );
                 }
-                "enter" => {
-                    self.apply_serial_settings();
+                fields.push(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().flex().items_center().gap(px(8.)).children(children))
+                        .into_any_element(),
+                );
+            }
+            cards.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .p(px(12.))
+                    .rounded(px(9.))
+                    .bg(tool_ui::theme::a(0xFFFFFF04))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(format!("{plugin_name} 设置")),
+                    )
+                    .children(fields)
+                    .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("插件设置"))
+            .when(cards.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(tool_ui::theme::c(TEXT_MUTED))
+                        .child("暂无插件设置"),
+                )
+            })
+            .children(cards)
+    }
+
+    fn set_plugin_setting_value(
+        &mut self,
+        plugin_id: &str,
+        setting_id: &str,
+        value: serde_json::Value,
+    ) {
+        if let Err(error) = self
+            .workbench
+            .set_plugin_setting(plugin_id, setting_id, value)
+        {
+            self.status_message = format!("保存插件设置失败：{error}");
+        } else {
+            self.status_message = "插件设置已保存".to_owned();
+        }
+    }
+
+    fn settings_about(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let repository = env!("CARGO_PKG_REPOSITORY");
+        let update = &self.update;
+        let latest = update.latest_version.clone();
+        let downloaded = update.downloaded;
+        let available = update.update_available;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("关于"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(format!(
+                                "硬件调试工作台 v{} · GPUI",
+                                env!("CARGO_PKG_VERSION")
+                            )),
+                    )
+                    .child(mini_button(
+                        "about-repo",
+                        "打开仓库",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Err(error) = open::that(repository) {
+                                this.status_message = format!("打开仓库失败：{error}");
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(section_title("自动更新"))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(12.))
+                    .rounded(px(9.))
+                    .bg(tool_ui::theme::a(0xFFFFFF04))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                            .child(if update.checking {
+                                "正在检查更新…".to_owned()
+                            } else if let Some(error) = &update.error {
+                                format!("更新错误：{error}")
+                            } else if update.downloading {
+                                format!("正在下载更新… {:.0}%", update.download_progress * 100.0)
+                            } else if downloaded {
+                                format!(
+                                    "更新包 v{} 已下载，可重启安装",
+                                    latest.clone().unwrap_or_default()
+                                )
+                            } else if available {
+                                format!("发现新版本 v{}", latest.clone().unwrap_or_default())
+                            } else if let Some(version) = &latest {
+                                format!("当前已是最新版本 v{version}")
+                            } else {
+                                "尚未检查更新".to_owned()
+                            }),
+                    )
+                    .children(update.changelog.iter().take(8).map(|line| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .child(format!("· {line}"))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(ghost_button(
+                                "update-check",
+                                None,
+                                "检查更新",
+                                cx.listener(|this, _, _, cx| {
+                                    this.force_check_update();
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(available && !downloaded, |el| {
+                                el.child(primary_button(
+                                    "update-download",
+                                    icons::REFRESH,
+                                    "下载更新",
+                                    cx.listener(|this, _, _, cx| {
+                                        this.start_update_download();
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(downloaded, |el| {
+                                el.child(primary_button(
+                                    "update-restart",
+                                    icons::REFRESH,
+                                    "更新并重启",
+                                    cx.listener(|this, _, _, cx| {
+                                        this.update.want_restart = true;
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
+                    ),
+            )
+            .child(section_title("恢复默认"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(ghost_button(
+                        "restore-defaults",
+                        None,
+                        "恢复默认设置",
+                        cx.listener(|this, _, window, cx| {
+                            this.restore_defaults(window, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child("重置串口参数、发送设置、数据上限、字体与主题"),
+                    ),
+            )
+    }
+
+    fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = AppSettings {
+            enabled_plugins: self.settings.enabled_plugins.clone(),
+            network_ports: self.settings.network_ports.clone(),
+            ..AppSettings::default()
+        };
+        self.settings = defaults.clone();
+        self.serial.baud_rate = defaults.baud_rate.clone();
+        self.serial.data_bits = defaults.data_bits.clone();
+        self.serial.stop_bits = defaults.stop_bits.clone();
+        self.serial.parity = defaults.parity.clone();
+        self.serial.auto_reconnect = defaults.auto_reconnect;
+        self.sender.hex_mode = defaults.sender_hex;
+        self.sender.line_ending = defaults.line_ending;
+        self.sender.periodic_enabled = false;
+        self.sender.periodic_next = None;
+        self.terminal.set_limits(defaults.terminal_max_entries);
+        self.logs.set_limits(defaults.log_max_entries);
+        self.terminal.dirty_visible = true;
+        self.logs.dirty_visible = true;
+        self.terminal.rebuild_visible();
+        self.logs.rebuild_visible();
+        self.baud_input.update(cx, |input, cx| {
+            input.set_value(defaults.baud_rate.clone(), window, cx);
+        });
+        self.proxy_input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+        });
+        self.periodic_input.update(cx, |input, cx| {
+            input.set_value(defaults.periodic_interval_ms.clone(), window, cx);
+        });
+        tool_ui::theme::reset_theme();
+        self.apply_serial_settings();
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMaxEntries {
+            max: defaults.terminal_max_entries,
+        });
+        let _ = self.workbench.dispatch(AppCommand::SetTerminalMergeWindow {
+            ms: defaults.terminal_merge_window_ms,
+        });
+        self.persist();
+        self.status_message = "已恢复默认设置".to_owned();
+    }
+
+    fn plugins_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let installed_tab = self.plugins_tab == 0;
+        let plugins = self.workbench.query_plugins();
+        let plugin_ids: Vec<String> = self.workbench.plugin_ids();
+        let root_dir = config::user_plugins_dir();
+        let root_text = root_dir.display().to_string();
+        let open_root = root_dir.clone();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(42.))
+                    .flex_shrink_0()
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .child(chip(
+                        "plugins-tab-installed",
+                        "已安装",
+                        installed_tab,
+                        cx.listener(|this, _, _, cx| {
+                            this.plugins_tab = 0;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        "plugins-tab-market",
+                        "插件市场",
+                        !installed_tab,
+                        cx.listener(|this, _, _, cx| {
+                            this.plugins_tab = 1;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .when(installed_tab, |el| {
+                        el.child(ghost_button(
+                            "plugins-reload",
+                            None,
+                            "重新扫描",
+                            cx.listener(|this, _, _, cx| {
+                                if let Err(error) =
+                                    this.workbench.dispatch(AppCommand::ReloadPlugins)
+                                {
+                                    this.status_message = error.to_string();
+                                }
+                                this.status_message = "正在重新扫描插件…".to_owned();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(!installed_tab, |el| {
+                        el.child(ghost_button(
+                            "market-refresh",
+                            None,
+                            if self.market.refreshing {
+                                "刷新中…"
+                            } else {
+                                "刷新市场"
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                this.start_marketplace_refresh();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(ghost_button(
+                        "plugins-open-dir",
+                        None,
+                        "打开目录",
+                        cx.listener(move |this, _, _, cx| {
+                            let _ = std::fs::create_dir_all(&open_root);
+                            if let Err(error) = open::that(&open_root) {
+                                this.status_message = format!("打开插件目录失败：{error}");
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .id("plugins-overlay-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .p(px(16.))
+                    .when(installed_tab, |el| {
+                        let mut cards: Vec<AnyElement> = Vec::new();
+                        cards.push(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(tool_ui::theme::c(TEXT_FAINT))
+                                .child(format!("插件目录：{root_text}"))
+                                .into_any_element(),
+                        );
+                        for diagnostic in &plugins.diagnostics {
+                            cards.push(
+                                div()
+                                    .p(px(10.))
+                                    .rounded(px(8.))
+                                    .bg(tool_ui::theme::a(0xF6C45314))
+                                    .border_1()
+                                    .border_color(tool_ui::theme::c(AMBER))
+                                    .text_size(px(11.))
+                                    .text_color(tool_ui::theme::c(AMBER))
+                                    .child(format!(
+                                        "{} [{}] {}",
+                                        diagnostic.code, diagnostic.path, diagnostic.message
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
+                        if plugins.summaries.is_empty() {
+                            cards.push(
+                                div()
+                                    .p(px(14.))
+                                    .rounded(px(9.))
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(tool_ui::theme::c(BORDER_STRONG))
+                                    .text_size(px(11.5))
+                                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                                    .child("未发现插件。点击「打开目录」放入插件后重新扫描。")
+                                    .into_any_element(),
+                            );
+                        }
+                        for summary in &plugins.summaries {
+                            cards.push(self.plugin_card(summary, cx));
+                        }
+                        el.children(cards)
+                    })
+                    .when(!installed_tab, |el| {
+                        let mut cards: Vec<AnyElement> = Vec::new();
+                        if self.market.refreshing {
+                            cards.push(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                                    .child("正在刷新插件市场索引…")
+                                    .into_any_element(),
+                            );
+                        }
+                        if let Some(error) = &self.market.error {
+                            cards.push(
+                                div()
+                                    .p(px(10.))
+                                    .rounded(px(8.))
+                                    .bg(tool_ui::theme::a(0xF8717114))
+                                    .text_size(px(11.))
+                                    .text_color(tool_ui::theme::c(RED))
+                                    .child(error.clone())
+                                    .into_any_element(),
+                            );
+                        }
+                        if let Some(view) = &self.market.view {
+                            cards.push(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                                    .child(format!(
+                                        "索引更新：{} · {} 个插件",
+                                        view.updated,
+                                        view.plugins.len()
+                                    ))
+                                    .into_any_element(),
+                            );
+                            for plugin in &view.plugins {
+                                let installed = plugin_ids.contains(&plugin.id);
+                                let installing = self.market.installing_ids.contains(&plugin.id);
+                                let progress =
+                                    self.market.progress.get(&plugin.id).copied().unwrap_or(0.0);
+                                cards.push(
+                                    self.market_card(plugin, installed, installing, progress, cx),
+                                );
+                            }
+                        } else if !self.market.refreshing && self.market.error.is_none() {
+                            cards.push(
+                                div()
+                                    .p(px(14.))
+                                    .rounded(px(9.))
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(tool_ui::theme::c(BORDER_STRONG))
+                                    .text_size(px(11.5))
+                                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                                    .child("尚未加载市场索引，点击右上角「刷新市场」。")
+                                    .into_any_element(),
+                            );
+                        }
+                        el.children(cards)
+                    }),
+            )
+    }
+
+    fn plugin_card(&self, summary: &PluginSummaryView, cx: &mut Context<Self>) -> AnyElement {
+        let active = matches!(
+            summary.state,
+            PluginStateView::Enabled | PluginStateView::Running | PluginStateView::Finished
+        );
+        let state_label = match summary.state {
+            PluginStateView::Discovered => "已发现",
+            PluginStateView::Enabled => "已启用",
+            PluginStateView::Running => "运行中",
+            PluginStateView::Finished => "已结束",
+            PluginStateView::Failed => "失败",
+            PluginStateView::Disabled => "已禁用",
+        };
+        let plugin_id_toggle = summary.id.clone();
+        let plugin_id_reload = summary.id.clone();
+        let plugin_id_uninstall = summary.id.clone();
+        let plugin_id_confirm = summary.id.clone();
+        let path = PathBuf::from(&summary.path);
+        let open_dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        let confirm_uninstall =
+            self.plugin_confirm_uninstall.as_deref() == Some(summary.id.as_str());
+        let mut actions = vec![
+            mini_button(
+                format!("plugin-toggle:{}", summary.id),
+                if active { "禁用" } else { "启用" },
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.set_plugin_enabled(&plugin_id_toggle, !active);
                     cx.notify();
-                }
-                _ => {
-                    if let Some(text) = event.keystroke.key_char.as_deref()
-                        && text.chars().all(|ch| ch.is_ascii_digit())
+                }),
+            )
+            .into_any_element(),
+            mini_button(
+                format!("plugin-reload:{}", summary.id),
+                "重载",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    if let Err(error) = this.workbench.dispatch(AppCommand::ReloadPlugins) {
+                        this.status_message = error.to_string();
+                    } else {
+                        this.status_message = "正在重新加载插件…".to_owned();
+                    }
+                    let _ = &plugin_id_reload;
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+            mini_button(
+                format!("plugin-uninstall:{}", summary.id),
+                if confirm_uninstall {
+                    "确认卸载"
+                } else {
+                    "卸载"
+                },
+                confirm_uninstall,
+                cx.listener(move |this, _, _, cx| {
+                    if this.plugin_confirm_uninstall.as_deref()
+                        == Some(plugin_id_uninstall.as_str())
                     {
-                        self.serial.baud_rate.push_str(text);
-                        self.apply_serial_settings();
-                        cx.notify();
+                        this.uninstall_plugin(&plugin_id_uninstall);
+                        this.plugin_confirm_uninstall = None;
+                    } else {
+                        this.plugin_confirm_uninstall = Some(plugin_id_confirm.clone());
+                        this.status_message = format!("再次点击确认卸载 {}", plugin_id_confirm);
                     }
-                }
-            },
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+            mini_button(
+                format!("plugin-open-dir:{}", summary.id),
+                "打开目录",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    if let Err(error) = open::that(&open_dir) {
+                        this.status_message = format!("打开插件目录失败：{error}");
+                    }
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ];
+        for command in &summary.contributes.commands {
+            let plugin_id = summary.id.clone();
+            let command_id = command.id.clone();
+            actions.push(
+                mini_button(
+                    format!("plugin-command:{}:{}", summary.id, command.id),
+                    command.title.clone(),
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Err(error) =
+                            this.workbench.dispatch(AppCommand::ExecutePluginCommand {
+                                plugin_id: plugin_id.clone(),
+                                command_id: command_id.clone(),
+                                context: serde_json::json!({ "origin": "plugins_panel" }),
+                            })
+                        {
+                            this.status_message = error.to_string();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            );
         }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(tool_ui::theme::a(0xFFFFFF04))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.5))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(summary.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .child(format!("v{} · {}", summary.version, summary.id)),
+                    )
+                    .child(badge(
+                        state_label,
+                        match summary.state {
+                            PluginStateView::Failed => RED,
+                            PluginStateView::Enabled | PluginStateView::Running => GREEN,
+                            _ => TEXT_MUTED,
+                        },
+                        0xFFFFFF0A,
+                    ))
+                    .child(div().flex_1())
+                    .children(actions),
+            )
+            .when_some(summary.description.clone(), |el, text| {
+                el.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                        .child(text),
+                )
+            })
+            .when_some(summary.last_error.clone(), |el, text| {
+                el.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(tool_ui::theme::c(RED))
+                        .child(text),
+                )
+            })
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child(summary.path.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn market_card(
+        &self,
+        plugin: &MarketplacePluginView,
+        installed: bool,
+        installing: bool,
+        progress: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let plugin_id = plugin.id.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(tool_ui::theme::a(0xFFFFFF04))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                            .text_size(px(12.5))
+                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                            .child(plugin.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .child(format!("v{} · {}", plugin.version, plugin.id)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child(format!("{} KB", plugin.size / 1024)),
+                    )
+                    .child(div().flex_1())
+                    .when(installed, |el| el.child(badge("已安装", GREEN, 0x3DDC971A)))
+                    .when(installing, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(tool_ui::theme::c(AMBER))
+                                .child(format!("安装中 {:.0}%", progress * 100.0)),
+                        )
+                    })
+                    .when(!installed && !installing, |el| {
+                        el.child(mini_button(
+                            format!("market-install:{}", plugin.id),
+                            "安装",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.start_marketplace_install(&plugin_id);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
+            )
+            .when_some(plugin.description.clone(), |el, text| {
+                el.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                        .child(text),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_size(px(10.))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .when_some(plugin.author.clone(), |el, author| {
+                        el.child(format!("作者：{author}"))
+                    })
+                    .when_some(plugin.category.clone(), |el, category| {
+                        el.child(format!("分类：{category}"))
+                    }),
+            )
+            .into_any_element()
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -694,59 +3447,9 @@ impl Showcase {
             .h(px(56.))
             .flex_shrink_0()
             .px(px(14.))
-            .bg(tool_ui::theme::c(0x0C0E15))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(9.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(32.))
-                            .rounded(px(8.))
-                            .bg(linear_gradient(
-                                140.,
-                                linear_color_stop(tool_ui::theme::c(ACCENT), 0.0),
-                                linear_color_stop(tool_ui::theme::c(CYAN), 1.0),
-                            ))
-                            .text_size(px(11.))
-                            .font(tool_ui::theme::ui_font(FontWeight::BOLD))
-                            .text_color(tool_ui::theme::c(0x0A0C14))
-                            .child("HW"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                                    .text_size(px(13.))
-                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                                    .child("硬件调试工作台"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(9.))
-                                    .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                                    .child("SERIAL MONITOR · GPUI"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .w(px(1.))
-                    .h(px(22.))
-                    .bg(tool_ui::theme::c(BORDER_SUBTLE))
-                    .mx(px(4.)),
-            )
             .child(
                 div()
                     .id("top-connection")
@@ -836,6 +3539,7 @@ impl Showcase {
                     cx.notify();
                 }),
             ))
+            .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
             .child(ghost_button(
                 "top-reset-layout",
@@ -849,20 +3553,33 @@ impl Showcase {
                     cx.notify();
                 }),
             ))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(9.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .bg(tool_ui::theme::a(0x3DDC9714))
-                    .text_size(px(10.))
-                    .text_color(tool_ui::theme::c(GREEN))
-                    .child(icon(icons::PLUG, 12.0, tool_ui::theme::c(GREEN)))
-                    .child("GPUI 预览"),
-            )
+            .child(ghost_button(
+                "top-plugins",
+                None,
+                "插件",
+                cx.listener(|this, _, _, cx| {
+                    this.overlay = if this.overlay == Some(OverlayPage::Plugins) {
+                        None
+                    } else {
+                        Some(OverlayPage::Plugins)
+                    };
+                    cx.notify();
+                }),
+            ))
+            .child(ghost_button(
+                "top-settings",
+                None,
+                "设置",
+                cx.listener(|this, _, _, cx| {
+                    this.overlay = if this.overlay == Some(OverlayPage::Settings) {
+                        None
+                    } else {
+                        Some(OverlayPage::Settings)
+                    };
+                    cx.notify();
+                }),
+            ))
+            .child(self.contributions_row("top_bar.right", cx))
     }
 
     fn dock_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1256,9 +3973,30 @@ impl Showcase {
                     ))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .w(px(196.))
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                            .border_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    let handle = this.term_search.focus_handle(cx);
+                                    window.focus(&handle, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.term_search.clone()),
+                    )
+                    .child(
+                        div()
                             .text_size(px(10.5))
                             .text_color(tool_ui::theme::c(TEXT_FAINT))
-                            .child(format!("{} 行 / 上限 {}", total, TERMINAL_MAX_ROWS)),
+                            .child(format!("{} 行 / 上限 {}", total, self.terminal.max_rows)),
                     )
                     .child(div().flex_1())
                     .child(chip(
@@ -1273,6 +4011,36 @@ impl Showcase {
                             cx.notify();
                         }),
                     ))
+                    .child(chip(
+                        "term-export",
+                        "导出",
+                        self.term_export_menu,
+                        cx.listener(|this, _, _, cx| {
+                            this.term_export_menu = !this.term_export_menu;
+                            cx.notify();
+                        }),
+                    ))
+                    .when(self.term_export_menu, |el| {
+                        el.child(div().flex().items_center().gap(px(4.)).children(
+                            ExportFormat::ALL.into_iter().map(|format| {
+                                let id = match format {
+                                    ExportFormat::Txt => "term-export-txt",
+                                    ExportFormat::Csv => "term-export-csv",
+                                    ExportFormat::Json => "term-export-json",
+                                };
+                                chip(
+                                    id,
+                                    format.label(),
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.export_terminal(format);
+                                        this.term_export_menu = false;
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        ))
+                    })
                     .child(link_button(
                         "term-clear",
                         "清空",
@@ -1336,7 +4104,7 @@ impl Showcase {
                                         .flex()
                                         .items_center()
                                         .gap(px(9.))
-                                        .h(px(27.))
+                                        .h(px(this.settings.monospace_font_size + 15.0))
                                         .flex_shrink_0()
                                         .px(px(14.))
                                         .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
@@ -1371,7 +4139,7 @@ impl Showcase {
                                                 .min_w(px(0.))
                                                 .overflow_hidden()
                                                 .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                                                .text_size(px(11.5))
+                                                .text_size(px(this.settings.monospace_font_size))
                                                 .text_color(tool_ui::theme::c(body_color))
                                                 .child(body),
                                         ),
@@ -1384,6 +4152,75 @@ impl Showcase {
                     .h_full(),
                 ),
             )
+    }
+
+    fn spawn_export(
+        &self,
+        title: &'static str,
+        name_prefix: &'static str,
+        format: ExportFormat,
+        content: String,
+        count: usize,
+    ) {
+        let tx = self.export_tx.clone();
+        std::thread::spawn(move || {
+            let Some(path) = export::pick_export_path(title, name_prefix, format) else {
+                let _ = tx.send(Ok("已取消导出".to_owned()));
+                return;
+            };
+            let result = match std::fs::write(&path, content) {
+                Ok(()) => Ok(format!("已导出 {count} 条到 {}", path.display())),
+                Err(error) => Err(format!("导出失败：{error}")),
+            };
+            let _ = tx.send(result);
+        });
+    }
+
+    fn export_terminal(&mut self, format: ExportFormat) {
+        let rows: Vec<export::TerminalExportRow> = self
+            .terminal
+            .visible
+            .iter()
+            .filter_map(|index| self.terminal.rows.get(*index))
+            .map(|row| export::TerminalExportRow {
+                time: row.timestamp.clone(),
+                port: row.port.clone(),
+                direction: match row.direction {
+                    Direction::Rx => "RX",
+                    Direction::Tx => "TX",
+                    Direction::Internal => "SYS",
+                },
+                text: row.text.clone(),
+                hex: row.hex.clone(),
+            })
+            .collect();
+        let content = export::export_terminal(&rows, format, self.terminal.show_hex);
+        self.spawn_export(
+            "导出接收数据为",
+            "serial-export",
+            format,
+            content,
+            rows.len(),
+        );
+        self.status_message = "正在选择导出位置…".to_owned();
+    }
+
+    fn export_logs(&mut self, format: ExportFormat) {
+        let rows: Vec<export::LogExportRow> = self
+            .logs
+            .visible
+            .iter()
+            .filter_map(|index| self.logs.rows.get(*index))
+            .map(|row| export::LogExportRow {
+                time: row.timestamp.clone(),
+                level: level_label(row.level),
+                source: row.source.clone(),
+                message: row.message.clone(),
+            })
+            .collect();
+        let content = export::export_logs(&rows, format);
+        self.spawn_export("导出日志为", "log-export", format, content, rows.len());
+        self.status_message = "正在选择导出位置…".to_owned();
     }
 
     fn logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1427,6 +4264,27 @@ impl Showcase {
                             )
                         }),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .w(px(196.))
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                            .border_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    let handle = this.log_search.focus_handle(cx);
+                                    window.focus(&handle, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.log_search.clone()),
+                    )
                     .child(div().flex_1())
                     .child(chip(
                         "log-follow",
@@ -1440,6 +4298,36 @@ impl Showcase {
                             cx.notify();
                         }),
                     ))
+                    .child(chip(
+                        "log-export",
+                        "导出",
+                        self.log_export_menu,
+                        cx.listener(|this, _, _, cx| {
+                            this.log_export_menu = !this.log_export_menu;
+                            cx.notify();
+                        }),
+                    ))
+                    .when(self.log_export_menu, |el| {
+                        el.child(div().flex().items_center().gap(px(4.)).children(
+                            ExportFormat::ALL.into_iter().map(|format| {
+                                let id = match format {
+                                    ExportFormat::Txt => "log-export-txt",
+                                    ExportFormat::Csv => "log-export-csv",
+                                    ExportFormat::Json => "log-export-json",
+                                };
+                                chip(
+                                    id,
+                                    format.label(),
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.export_logs(format);
+                                        this.log_export_menu = false;
+                                        cx.notify();
+                                    }),
+                                )
+                            }),
+                        ))
+                    })
                     .child(link_button(
                         "log-clear",
                         "清空",
@@ -1488,7 +4376,7 @@ impl Showcase {
                                         .flex()
                                         .items_center()
                                         .gap(px(9.))
-                                        .h(px(27.))
+                                        .h(px(this.settings.monospace_font_size + 15.0))
                                         .flex_shrink_0()
                                         .px(px(14.))
                                         .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
@@ -1521,7 +4409,7 @@ impl Showcase {
                                                 .flex_1()
                                                 .min_w(px(0.))
                                                 .overflow_hidden()
-                                                .text_size(px(11.5))
+                                                .text_size(px(this.settings.monospace_font_size))
                                                 .text_color(tool_ui::theme::c(
                                                     if row.level == LogLevel::Error {
                                                         RED
@@ -1548,8 +4436,6 @@ impl Showcase {
         let connected = self.connected_port();
         let connecting = self.view.connecting;
         let settings = self.serial_settings();
-        let baud = self.serial.baud_rate.clone();
-        let baud_focused = self.sender.focus_target == FocusTarget::Baud;
         let data_bits = self.serial.data_bits.clone();
         let stop_bits = self.serial.stop_bits.clone();
         let parity = self.serial.parity.clone();
@@ -1665,43 +4551,29 @@ impl Showcase {
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(tool_ui::theme::c(TEXT_MUTED))
-                                            .child("波特率（点击后输入数字）"),
+                                            .child("波特率"),
                                     )
                                     .child(
                                         div()
-                                            .id("dev-baud")
                                             .flex()
                                             .items_center()
                                             .gap(px(4.))
-                                            .w(px(116.))
+                                            .w(px(126.))
+                                            .h(px(30.))
                                             .px(px(9.))
-                                            .py(px(6.))
                                             .rounded(px(6.))
                                             .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
                                             .border_1()
-                                            .border_color(if baud_focused {
-                                                tool_ui::theme::c(ACCENT)
-                                            } else {
-                                                tool_ui::theme::c(BORDER)
-                                            })
-                                            .cursor_pointer()
-                                            .font(tool_ui::theme::mono_font(FontWeight::MEDIUM))
-                                            .text_size(px(11.5))
-                                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.sender.focus_target != FocusTarget::Baud {
-                                                    this.sender.focus_target = FocusTarget::Baud;
-                                                    this.serial.baud_rate.clear();
-                                                    this.apply_serial_settings();
-                                                }
-                                                window.focus(&this.focus_handle, cx);
-                                                cx.notify();
-                                            }))
-                                            .child(if baud.is_empty() {
-                                                "115200".to_owned()
-                                            } else {
-                                                baud.clone()
-                                            }),
+                                            .border_color(tool_ui::theme::c(BORDER))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    let handle = this.baud_input.focus_handle(cx);
+                                                    window.focus(&handle, cx);
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(self.baud_input.clone()),
                                     ),
                             )
                             .child(cycle_field(
@@ -1716,7 +4588,9 @@ impl Showcase {
                                         "8"
                                     }
                                     .to_owned();
+                                    this.settings.data_bits = this.serial.data_bits.clone();
                                     this.apply_serial_settings();
+                                    this.persist();
                                 },
                             ))
                             .child(cycle_field(
@@ -1731,7 +4605,9 @@ impl Showcase {
                                         "1"
                                     }
                                     .to_owned();
+                                    this.settings.stop_bits = this.serial.stop_bits.clone();
                                     this.apply_serial_settings();
+                                    this.persist();
                                 },
                             ))
                             .child(cycle_field(
@@ -1745,7 +4621,9 @@ impl Showcase {
                                         "odd" => "even".to_owned(),
                                         _ => "none".to_owned(),
                                     };
+                                    this.settings.parity = this.serial.parity.clone();
                                     this.apply_serial_settings();
+                                    this.persist();
                                 },
                             )),
                     )
@@ -1800,6 +4678,11 @@ impl Showcase {
                                 auto_reconnect,
                                 cx.listener(|this, _, _, cx| {
                                     this.serial.auto_reconnect = !this.serial.auto_reconnect;
+                                    this.settings.auto_reconnect = this.serial.auto_reconnect;
+                                    if !this.settings.auto_reconnect {
+                                        this.reconnect = None;
+                                    }
+                                    this.persist();
                                     cx.notify();
                                 }),
                             )),
@@ -1870,6 +4753,126 @@ impl Showcase {
                             },
                         )
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(section_title("网络模拟串口"))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_MUTED))
+                            .child("WebSocket + JSON-RPC gcode 桥（如 Klipper / Moonraker）；添加后立即连接。"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(self.input_box(self.net_host_input.clone(), px(190.), cx))
+                            .child(self.input_box(self.net_port_input.clone(), px(80.), cx))
+                            .child(self.input_box(self.net_key_input.clone(), px(150.), cx))
+                            .child(primary_button(
+                                "net-add-connect",
+                                icons::PLUS,
+                                "添加并连接",
+                                cx.listener(|this, _, _, cx| {
+                                    let host = this.net_host_input.read(cx).value().trim().to_owned();
+                                    let port_text =
+                                        this.net_port_input.read(cx).value().trim().to_owned();
+                                    let key = this.net_key_input.read(cx).value().trim().to_owned();
+                                    if host.is_empty() {
+                                        this.status_message = "请输入主机地址".to_owned();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    let Ok(port) = port_text.parse::<u16>() else {
+                                        this.status_message = "端口必须是 1–65535 的数字".to_owned();
+                                        cx.notify();
+                                        return;
+                                    };
+                                    let config = NetworkSerialConfig {
+                                        host,
+                                        port,
+                                        api_key: (!key.is_empty()).then_some(key),
+                                    };
+                                    let name = config.display_name();
+                                    if this
+                                        .settings
+                                        .network_ports
+                                        .iter()
+                                        .any(|existing| existing.display_name() == name)
+                                    {
+                                        this.status_message = format!("{name} 已存在，直接点击连接");
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.settings.network_ports.push(config.clone());
+                                    this.persist();
+                                    let _ = this.workbench.dispatch(AppCommand::RegisterNetworkPort {
+                                        config,
+                                    });
+                                    let _ = this.workbench.dispatch(AppCommand::RefreshPorts);
+                                    this.connect_port(name);
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .children(
+                        self.settings
+                            .network_ports
+                            .iter()
+                            .enumerate()
+                            .map(|(index, config)| {
+                                let display = config.display_name();
+                                let remove_name = display.clone();
+                                let id = match index % 3 {
+                                    0 => "net-remove-0",
+                                    1 => "net-remove-1",
+                                    _ => "net-remove-2",
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .rounded(px(7.))
+                                    .bg(tool_ui::theme::a(0xFFFFFF04))
+                                    .child(
+                                        div()
+                                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                                            .text_size(px(11.))
+                                            .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                                            .child(display),
+                                    )
+                                    .child(mini_button(
+                                        id,
+                                        "移除",
+                                        true,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.settings
+                                                .network_ports
+                                                .retain(|item| item.display_name() != remove_name);
+                                            this.persist();
+                                            let _ = this.workbench.dispatch(
+                                                AppCommand::RemoveNetworkPort {
+                                                    port: PortId::new(remove_name.clone()),
+                                                },
+                                            );
+                                            let _ = this
+                                                .workbench
+                                                .dispatch(AppCommand::RefreshPorts);
+                                            this.status_message =
+                                                format!("已移除 {remove_name}");
+                                            cx.notify();
+                                        }),
+                                    ))
+                            }),
+                    ),
             )
     }
 
@@ -1966,6 +4969,12 @@ impl Showcase {
         let target = self.connected_port().unwrap_or_else(|| "未连接".to_owned());
         let dtr = self.serial.dtr;
         let rts = self.serial.rts;
+        let history_len = self.settings.send_history.len();
+        let periodic_label = if sender.periodic_enabled {
+            format!("周期 #{}", sender.periodic_count)
+        } else {
+            "周期发送".to_owned()
+        };
         card()
             .size_full()
             .child(
@@ -2013,6 +5022,8 @@ impl Showcase {
                                     .text_size(px(11.))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sender.hex_mode = false;
+                                        this.settings.sender_hex = false;
+                                        this.persist();
                                         cx.notify();
                                     }))
                                     .child("文本"),
@@ -2035,18 +5046,35 @@ impl Showcase {
                                     .text_size(px(11.))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sender.hex_mode = true;
-                                        this.sender.focus_target = FocusTarget::Sender;
+                                        this.settings.sender_hex = true;
+                                        this.persist();
                                         cx.notify();
                                     }))
                                     .child("HEX"),
                             ),
                     )
                     .child(chip(
-                        "send-crlf",
-                        "CRLF",
-                        sender.crlf,
+                        "send-line-ending",
+                        sender.line_ending.label(),
+                        sender.line_ending != LineEnding::None,
                         cx.listener(|this, _, _, cx| {
-                            this.sender.crlf = !this.sender.crlf;
+                            let all = LineEnding::ALL;
+                            let index = all
+                                .iter()
+                                .position(|ending| *ending == this.sender.line_ending)
+                                .unwrap_or(0);
+                            this.sender.line_ending = all[(index + 1) % all.len()];
+                            this.settings.line_ending = this.sender.line_ending;
+                            this.persist();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        "send-history-toggle",
+                        format!("历史 {history_len}"),
+                        sender.show_history,
+                        cx.listener(|this, _, _, cx| {
+                            this.sender.show_history = !this.sender.show_history;
                             cx.notify();
                         }),
                     ))
@@ -2056,6 +5084,19 @@ impl Showcase {
                             .text_color(tool_ui::theme::c(TEXT_FAINT))
                             .child(format!("目标：{target}")),
                     )
+                    .child(self.contributions_row("send.toolbar", cx))
+                    .child(ghost_button(
+                        "send-history-clear",
+                        None,
+                        "清历史",
+                        cx.listener(|this, _, _, cx| {
+                            this.settings.send_history.clear();
+                            this.sender.show_history = false;
+                            this.persist();
+                            this.status_message = "已清空发送历史".to_owned();
+                            cx.notify();
+                        }),
+                    ))
                     .child(div().flex_1())
                     .child(icon_button(
                         "send-collapse",
@@ -2068,6 +5109,50 @@ impl Showcase {
                         }),
                     )),
             )
+            .when(
+                sender.show_history && !self.settings.send_history.is_empty(),
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .id("sender-history-scroll")
+                            .max_h(px(92.))
+                            .flex_shrink_0()
+                            .overflow_y_scroll()
+                            .border_b_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .bg(tool_ui::theme::a(0xFFFFFF03))
+                            .children(self.settings.send_history.iter().rev().enumerate().map(
+                                |(index, item)| {
+                                    let value = item.clone();
+                                    div()
+                                        .id(("send-history-row", index))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .px(px(14.))
+                                        .py(px(5.))
+                                        .cursor_pointer()
+                                        .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                                        .text_size(px(11.5))
+                                        .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                                        .hover(|style| {
+                                            style.bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.sender.input.update(cx, |input, cx| {
+                                                input.set_value(value.clone(), window, cx);
+                                            });
+                                            this.sender.show_history = false;
+                                            cx.notify();
+                                        }))
+                                        .child(div().flex_1().overflow_hidden().child(item.clone()))
+                                },
+                            )),
+                    )
+                },
+            )
             .child(
                 div()
                     .id("sender-input")
@@ -2078,41 +5163,92 @@ impl Showcase {
                     .min_h(px(0.))
                     .px(px(14.))
                     .py(px(10.))
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(12.))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    .when(sender.focus_target == FocusTarget::Sender, |el| {
-                        el.bg(tool_ui::theme::a(0xFFFFFF03))
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sender.focus_target = FocusTarget::Sender;
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    }))
-                    .child(if sender.text.is_empty() {
-                        "点击输入指令，Enter 发送；HEX 模式直接输入十六进制".to_owned()
-                    } else {
-                        sender.text.clone()
-                    })
-                    .child(
-                        div()
-                            .w(px(2.))
-                            .h(px(15.))
-                            .bg(tool_ui::theme::c(ACCENT))
-                            .when(sender.focus_target != FocusTarget::Sender, |el| el.hidden()),
-                    ),
+                    .bg(tool_ui::theme::a(0xFFFFFF03))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            let handle = this.sender.input.focus_handle(cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(self.sender.input.clone()),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.))
-                    .h(px(42.))
+                    .gap(px(10.))
+                    .min_h(px(42.))
+                    .flex_wrap()
                     .flex_shrink_0()
                     .px(px(12.))
+                    .py(px(4.))
                     .border_t_1()
                     .border_color(tool_ui::theme::c(BORDER_SUBTLE))
                     .bg(tool_ui::theme::a(0xFFFFFF03))
+                    .child(checkbox(
+                        "send-periodic",
+                        periodic_label,
+                        sender.periodic_enabled,
+                        cx.listener(|this, _, _, cx| {
+                            if this.sender.periodic_enabled {
+                                this.sender.periodic_enabled = false;
+                                this.sender.periodic_next = None;
+                                this.status_message = "已停止周期发送".to_owned();
+                                cx.notify();
+                                return;
+                            }
+                            if this.connected_port().is_none() {
+                                this.status_message = "周期发送需要已打开的端口".to_owned();
+                                cx.notify();
+                                return;
+                            }
+                            if this.sender.input.read(cx).value().trim().is_empty() {
+                                this.status_message = "周期发送已停止：输入为空".to_owned();
+                                cx.notify();
+                                return;
+                            }
+                            let Some(interval) = this.periodic_interval() else {
+                                this.status_message =
+                                    "周期发送间隔必须是 1–86400000 之间的数字".to_owned();
+                                cx.notify();
+                                return;
+                            };
+                            this.sender.periodic_enabled = true;
+                            this.sender.periodic_count = 0;
+                            this.sender.periodic_next = Some(Instant::now() + interval);
+                            this.status_message = "周期发送已启动".to_owned();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(26.))
+                            .px(px(7.))
+                            .rounded(px(6.))
+                            .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                            .border_1()
+                            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                            .w(px(68.))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    let handle = this.periodic_input.focus_handle(cx);
+                                    window.focus(&handle, cx);
+                                }),
+                            )
+                            .child(self.periodic_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .child("ms"),
+                    )
                     .child(checkbox(
                         "send-dtr",
                         "DTR",
@@ -2158,8 +5294,10 @@ impl Showcase {
                         "send-clear",
                         None,
                         "清空",
-                        cx.listener(|this, _, _, cx| {
-                            this.sender.text.clear();
+                        cx.listener(|this, _, window, cx| {
+                            this.sender
+                                .input
+                                .update(cx, |input, cx| input.reset(window, cx));
                             cx.notify();
                         }),
                     ))
@@ -2167,15 +5305,14 @@ impl Showcase {
                         "send-submit",
                         icons::SEND,
                         "发送",
-                        cx.listener(|this, _, _, cx| {
-                            this.submit_send();
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.submit_send(window, cx);
                         }),
                     )),
             )
     }
 
-    fn status_bar(&self) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.connected_port();
         let settings = self.serial_settings();
         div()
@@ -2185,7 +5322,7 @@ impl Showcase {
             .h(px(34.))
             .flex_shrink_0()
             .px(px(14.))
-            .bg(tool_ui::theme::c(0x0C0E15))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
             .border_t_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
@@ -2219,6 +5356,7 @@ impl Showcase {
             .child(format!("RX {}", format_bytes(self.rx_bytes)))
             .child(format!("TX {}", format_bytes(self.tx_bytes)))
             .child(format!("{} 行", self.terminal.rows.len()))
+            .child(self.contributions_row("status_bar.left", cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -2227,6 +5365,7 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child(self.status_message.clone()),
             )
+            .child(self.contributions_row("status_bar.right", cx))
             .child("v3.0.0 · GPUI")
     }
 }
@@ -2241,6 +5380,12 @@ impl Render for Showcase {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport_height = window.viewport_size().height.as_f32();
         let geometry = layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible);
+        let main_height = if self.sender_visible {
+            geometry.main_height
+        } else {
+            (geometry.available - layout::COLLAPSED_SENDER_HEIGHT).max(0.0)
+        };
+        let overlay = self.overlay.map(|page| self.render_overlay(page, cx));
         div()
             .relative()
             .flex()
@@ -2249,10 +5394,6 @@ impl Render for Showcase {
             .bg(tool_ui::theme::c(BG_APP))
             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             .font(tool_ui::theme::ui_font(FontWeight::NORMAL))
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.on_key_down(event, cx);
-            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2273,7 +5414,13 @@ impl Render for Showcase {
                         .px(px(14.))
                         .py(px(layout::DOCK_V_PADDING))
                         .overflow_hidden()
-                        .child(self.dock_panel(cx))
+                        .child(
+                            div()
+                                .h(px(main_height))
+                                .flex_1()
+                                .min_h(px(0.))
+                                .child(self.dock_panel(cx)),
+                        )
                         .when(self.sender_visible, |el| {
                             el.child(self.divider(cx)).child(
                                 div()
@@ -2287,7 +5434,7 @@ impl Render for Showcase {
                         }),
                 ),
             )
-            .child(self.status_bar())
+            .child(self.status_bar(cx))
             .when_some(self.resize, |el, target| {
                 let column = matches!(
                     target,
@@ -2346,7 +5493,16 @@ impl Render for Showcase {
                         ),
                 )
             })
+            .when_some(overlay, |el, overlay| el.child(overlay))
     }
+}
+
+fn value_label(text: String) -> Div {
+    div()
+        .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
+        .text_size(px(11.5))
+        .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+        .child(text)
 }
 
 fn port_row(
@@ -2617,66 +5773,66 @@ fn level_style(level: LogLevel) -> (u32, u32) {
     }
 }
 
-fn legacy_workspace_path() -> Option<PathBuf> {
-    dirs_next::config_dir().map(|dir| dir.join("HardwareWorkbench").join("workspace.json"))
+fn apply_theme_choice(choice: &str) -> Result<(), String> {
+    let path = Path::new(choice);
+    if path.is_file() {
+        tool_ui::theme::apply_theme_file(path)?;
+        return Ok(());
+    }
+    if tool_ui::theme::apply_builtin_theme(choice).is_ok() {
+        return Ok(());
+    }
+    if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+        && tool_ui::theme::apply_builtin_theme(stem).is_ok()
+    {
+        return Ok(());
+    }
+    Err(format!("主题不存在：{choice}"))
 }
 
-fn load_legacy_application_config() -> ApplicationConfig {
-    let Some(path) = legacy_workspace_path() else {
-        return ApplicationConfig::default();
-    };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return ApplicationConfig::default();
-    };
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(value) => application_config_from_workspace_value(&value),
-        Err(_) => ApplicationConfig::default(),
+fn cached_check_result(
+    read_cache: impl FnOnce() -> Option<tool_updater::CheckCache>,
+    force: bool,
+) -> Option<UpdateCheckResult> {
+    if force {
+        return None;
     }
-}
-
-fn application_config_from_workspace_value(value: &serde_json::Value) -> ApplicationConfig {
-    let mut config = ApplicationConfig::default();
-    if let Some(port) = value.get("selected_port").and_then(|v| v.as_str()) {
-        config.selected_port = Some(port.to_owned());
-    }
-    if let Some(text) = value.get("baud_rate").and_then(|v| v.as_str()) {
-        config.baud_rate = text.to_owned();
-    }
-    if let Some(text) = value.get("data_bits").and_then(|v| v.as_str()) {
-        config.data_bits = text.to_owned();
-    }
-    if let Some(text) = value.get("stop_bits").and_then(|v| v.as_str()) {
-        config.stop_bits = text.to_owned();
-    }
-    if let Some(text) = value.get("parity").and_then(|v| v.as_str()) {
-        config.parity = text.to_owned();
-    }
-    if let Some(flag) = value.get("auto_reconnect").and_then(|v| v.as_bool()) {
-        config.auto_reconnect = flag;
-    }
-    if let Some(number) = value
-        .get("terminal_merge_window_ms")
-        .and_then(|v| v.as_u64())
-    {
-        config.terminal_merge_window_ms = number;
-    }
-    if let Some(number) = value.get("terminal_max_entries").and_then(|v| v.as_u64()) {
-        config.terminal_max_entries = number as usize;
-    }
-    if let Some(number) = value.get("log_max_entries").and_then(|v| v.as_u64()) {
-        config.log_max_entries = number as usize;
-    }
-    if let Some(ports) = value.get("network_ports")
-        && let Ok(parsed) = serde_json::from_value(ports.clone())
-    {
-        config.network_ports = parsed;
-    }
-    config
+    let cache = read_cache().filter(|cache| {
+        tool_updater::is_cache_valid(cache)
+            && tool_updater::update_info::is_pinned_sha256(&cache.sha256)
+    })?;
+    Some(UpdateCheckResult {
+        version: cache.latest_version,
+        download_url: String::new(),
+        sha256: cache.sha256,
+        changelog: Vec::new(),
+        cached: true,
+    })
 }
 
 fn main() {
     application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1320.0), px(850.0)), cx);
+        cx.bind_keys([
+            KeyBinding::new("backspace", Backspace, Some("TextInput")),
+            KeyBinding::new("delete", Delete, Some("TextInput")),
+            KeyBinding::new("left", Left, Some("TextInput")),
+            KeyBinding::new("right", Right, Some("TextInput")),
+            KeyBinding::new("shift-left", SelectLeft, Some("TextInput")),
+            KeyBinding::new("shift-right", SelectRight, Some("TextInput")),
+            KeyBinding::new("ctrl-a", SelectAll, Some("TextInput")),
+            KeyBinding::new("ctrl-v", Paste, Some("TextInput")),
+            KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
+            KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
+            KeyBinding::new("home", Home, Some("TextInput")),
+            KeyBinding::new("end", End, Some("TextInput")),
+            KeyBinding::new("enter", Enter, Some("TextInput")),
+            KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
+        ]);
+        let bounds = Bounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+            cx,
+        );
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -2720,28 +5876,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_workspace_value_maps_to_application_config() {
-        let value = serde_json::json!({
-            "selected_port": "COM7",
-            "baud_rate": "921600",
-            "data_bits": "7",
-            "stop_bits": "2",
-            "parity": "even",
-            "auto_reconnect": false,
-            "terminal_merge_window_ms": 12,
-            "terminal_max_entries": 1234,
-            "log_max_entries": 4321,
-            "network_ports": []
-        });
-        let config = application_config_from_workspace_value(&value);
-        assert_eq!(config.selected_port.as_deref(), Some("COM7"));
-        assert_eq!(config.baud_rate, "921600");
-        assert_eq!(config.data_bits, "7");
-        assert_eq!(config.stop_bits, "2");
-        assert_eq!(config.parity, "even");
-        assert!(!config.auto_reconnect);
-        assert_eq!(config.terminal_merge_window_ms, 12);
-        assert_eq!(config.terminal_max_entries, 1234);
-        assert_eq!(config.log_max_entries, 4321);
+    fn cached_update_check_requires_pinned_sha256_and_respects_force() {
+        let pin = "a".repeat(64);
+        let cache = |sha: &str| tool_updater::CheckCache {
+            last_check_time: tool_core::now_timestamp_ms(),
+            latest_version: "9.9.9".into(),
+            had_update: true,
+            sha256: sha.to_owned(),
+        };
+        assert!(cached_check_result(|| Some(cache(&pin)), false).is_some());
+        assert!(cached_check_result(|| Some(cache("deadbeef")), false).is_none());
+        assert!(cached_check_result(|| Some(cache(&pin)), true).is_none());
     }
 }

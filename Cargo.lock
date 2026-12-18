@@ -2962,13 +2962,19 @@ dependencies = [
  "dirs-next",
  "gpui",
  "gpui_platform",
+ "log",
+ "open",
+ "rfd",
  "serde",
  "serde_json",
+ "tokio",
  "tool-application",
  "tool-core",
  "tool-databus",
+ "tool-marketplace",
  "tool-platform",
  "tool-ui",
+ "tool-updater",
 ]
 
 [[package]]
@@ -7161,6 +7167,9 @@ name = "tool-ui"
 version = "3.0.0"
 dependencies = [
  "gpui",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

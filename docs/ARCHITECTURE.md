@@ -143,9 +143,12 @@ crates/app ──────────> crates/panels ───────�
 - 组合根：`crates/application/src/workbench/` + `crates/app`（eframe 壳）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
-- egui 壳：`crates/app/src/shared_shell.rs` + `vendor/egui_tiles`；面板注册表
-  `crates/app/src/panel_registry.rs`（终端、日志、发送器、设备等内置面板）。
-  设置与插件管理不注册进 Dock，从顶栏「更多」以浮动窗口打开。
+- 默认入口：`cargo run` 构建 `crates/gpui_app`（`hardware-workbench-gpui`，设计系统在 `crates/ui`）。
+  设置与插件管理以模态浮层打开；布局/设置写入 `HardwareWorkbench/gpui-workspace.json`，首次启动迁移旧
+  `workspace.json` 的可识别字段与 Dock 布局。
+- 兼容期保留：`crates/app`（egui 壳）+ `crates/panels` + `vendor/egui_tiles` 仍可用
+  `cargo run -p hardware-workbench-app` 显式构建；动态插件面板（chart/gauge/attitude/table/form
+  宿主与文件选择桥）尚未迁入 GPUI，待迁完后再删除旧壳与 egui 依赖。
 - **并行 GPUI 组合根**：`crates/gpui_app`（`hardware-workbench-gpui`）复用同一
   `tool-application::Workbench` 与 `DataBus`，使用 `tool-ui` 设计系统与自研多窗格 Dock；
   当前接入真实串口枚举/连接/断开/收发/DTR/RTS、接收/日志/设备/发送器、布局持久化

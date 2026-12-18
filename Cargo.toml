@@ -17,7 +17,9 @@ members = [
     "crates/updater",
     "vendor/egui_tiles",
 ]
-default-members = ["crates/app"]
+# 默认入口已切换到 GPUI 组合根；旧 eframe/egui 壳仍可用 `-p hardware-workbench-app`
+# 显式构建，作为回退与发布脚本兼容期入口保留。
+default-members = ["crates/gpui_app"]
 resolver = "3"
 
 [workspace.package]

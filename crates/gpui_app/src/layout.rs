@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::AppSettings;
 use crate::dock::DockTree;
 #[cfg(test)]
 use crate::dock::PanelKind;
@@ -46,6 +47,9 @@ pub struct LayoutState {
     /// 多窗格 Dock 树（标签、拆分、比例）。
     #[serde(default)]
     pub dock: DockTree,
+    /// 串口、发送、主题与限流等应用设置。
+    #[serde(default)]
+    pub settings: AppSettings,
 }
 
 fn default_ratio() -> f32 {
@@ -62,6 +66,7 @@ impl Default for LayoutState {
             main_ratio: DEFAULT_MAIN_RATIO,
             sender_visible: true,
             dock: DockTree::default(),
+            settings: AppSettings::default(),
         }
     }
 }
@@ -76,6 +81,7 @@ impl LayoutState {
         };
         self.main_ratio = ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO);
         self.dock = self.dock.sanitized();
+        self.settings = self.settings.sanitized();
         self
     }
 }
@@ -83,7 +89,6 @@ impl LayoutState {
 /// 供 Dock 列布局使用的竖向几何（窗口视口高度为输入）。
 ///
 /// `available` 是扣除顶栏、状态栏、上下内边距与分割条后，主区域与发送器可分配的高度。
-#[allow(dead_code)]
 pub struct DockGeometry {
     pub available: f32,
     pub main_height: f32,
@@ -150,6 +155,31 @@ pub fn layout_path() -> PathBuf {
 }
 
 /// 读取并清洗布局；文件不存在、JSON 损坏或权限失败都返回默认布局。
+/// 加载 GPUI 工作区；首次运行时从旧 `workspace.json` 迁移可识别字段与 Dock 布局。
+pub fn load_layout_with_legacy() -> LayoutState {
+    let path = layout_path();
+    if path.exists() {
+        return load_layout(&path);
+    }
+    let Some(legacy) = crate::config::legacy_workspace_path()
+        .and_then(|legacy| fs::read_to_string(legacy).ok())
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return LayoutState::default();
+    };
+    let mut state = LayoutState {
+        settings: AppSettings::from_legacy_workspace(&legacy),
+        ..LayoutState::default()
+    };
+    if let Some((dock, sender_visible)) = DockTree::from_legacy_workspace(&legacy) {
+        state.dock = dock;
+        if let Some(visible) = sender_visible {
+            state.sender_visible = visible;
+        }
+    }
+    state.sanitized()
+}
+
 pub fn load_layout(path: &Path) -> LayoutState {
     let Ok(text) = fs::read_to_string(path) else {
         return LayoutState::default();
@@ -210,6 +240,7 @@ mod tests {
             main_ratio: 0.58,
             sender_visible: true,
             dock: DockTree::default(),
+            settings: AppSettings::default(),
         };
         state.dock.drop_tab(
             crate::dock::TabDrag {
@@ -241,6 +272,7 @@ mod tests {
             main_ratio: 99.0,
             sender_visible: false,
             dock: DockTree::default(),
+            settings: AppSettings::default(),
         }
         .sanitized();
         assert_eq!(state.main_ratio, MAX_MAIN_RATIO);
@@ -250,6 +282,7 @@ mod tests {
             main_ratio: f32::NAN,
             sender_visible: true,
             dock: DockTree::default(),
+            settings: AppSettings::default(),
         }
         .sanitized();
         assert_eq!(nan.main_ratio, DEFAULT_MAIN_RATIO);

@@ -35,7 +35,9 @@
 - 实机验证：虚拟串口对 COM2↔COM3，将波特率编辑为 115200 后连接 COM2；COM3 发送 `HELLO-REAL-RX` 显示在接收区；GPUI 输入 `ping` 回车后 COM3 收到 `ping\r\n`；连接/断开状态提示与计数正确；日志页显示 `已打开 COM2 @ 115200` / `已关闭 COM2 @ 115200`；拖拽日志到右侧生成水平双窗格并重启恢复。
 - 验证命令：`cargo test -p hardware-workbench-gpui`（14 passed）、两份架构守卫（各 18 passed）、`cargo clippy -p hardware-workbench-gpui -p tool-ui --all-targets -- -D warnings`。
 - 截图基线：`docs/design/gpui-app-preview.png`。
-- 尚未迁移（后续）：插件管理与市场/更新/主题设置浮窗、搜索/导出/周期发送/发送历史、完整 IME 文本编辑（当前为 ASCII 键盘缓冲）、egui `workspace.json` 布局迁移与入口切换。
+- 已完成（2026-12-18 第二轮）：支持 IME/选区/剪贴板的 `tool-ui::TextInput`；终端/日志搜索、方向/级别过滤、跟随与 TXT/CSV/JSON 导出；周期发送、发送历史、行尾符（无/LF/CR/CRLF）；设置浮层（工作区路径、内置+用户主题切换与恢复、字体大小、代理、数据上限、插件设置动态表单、关于/恢复默认、更新检查/下载/重启）；插件管理浮层（启停/重载/卸载确认/命令/诊断）、插件市场（真实索引刷新/安装进度/已安装标记）；插件 UI contribution（`top_bar.*`、`status_bar.*`、`send.toolbar`）；真实网络端口注册/移除；自动重连状态机；旧 `workspace.json` 配置与 Dock 可见性迁移；默认 cargo 入口切到 GPUI。
+- 兼容期保留：旧 eframe/egui 组合根仍可显式构建；动态插件面板（`ui.panel.create` 的 chart/gauge/attitude/table/form 宿主与文件选择桥）尚未迁入 GPUI，因此暂未删除 `vendor/egui_tiles` 与 `crates/app`。
+- 后续：动态插件面板与文件选择桥迁入 GPUI；清理旧 egui 组合根、`tool-panels`/`vendor/egui_tiles` 与发布脚本切换；拆分 `crates/gpui_app/src/main.rs` 以通过 `quality_metrics --check` 的 800 行/80 行预算。
 
 ---
 

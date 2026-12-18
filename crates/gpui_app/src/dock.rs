@@ -28,6 +28,15 @@ impl PanelKind {
         }
     }
 
+    /// 旧 `workspace.json` 布局里使用的面板 id。
+    pub fn title_id(self) -> &'static str {
+        match self {
+            PanelKind::Terminal => "terminal",
+            PanelKind::Logs => "logs",
+            PanelKind::Devices => "devices",
+        }
+    }
+
     pub fn meta(self) -> &'static str {
         match self {
             PanelKind::Terminal => "串口收发",
@@ -120,6 +129,69 @@ impl Default for DockTree {
 }
 
 impl DockTree {
+    /// 从旧 `workspace.json` 的 `panels.dock` 迁移可见布局。
+    ///
+    /// 返回 `(DockTree, sender_visible)`；旧文件没有 `dock` 字段时返回 `None`。
+    /// 中心标签页映射到主窗格；若旧右侧栏可见且包含设备面板，则映射为水平拆分。
+    pub fn from_legacy_workspace(value: &serde_json::Value) -> Option<(Self, Option<bool>)> {
+        let panels = value.get("panels").unwrap_or(value);
+        let dock = panels.get("dock")?;
+        let mut center_tabs = legacy_tabs(dock, "/center/tabs");
+        if center_tabs.is_empty() {
+            center_tabs = vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices];
+        }
+        let active = legacy_active(dock, "/center/active", &center_tabs);
+        let right_visible = dock
+            .get("right_visible")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let mut seen = center_tabs.clone();
+        let right_tabs: Vec<PanelKind> = legacy_tabs(dock, "/right/tabs")
+            .into_iter()
+            .filter(|panel| !seen.contains(panel))
+            .collect();
+        if !right_visible {
+            // 右侧栏隐藏时，把旧布局里未展示的其余内置面板补进中心标签栏，
+            // 否则迁移后设备等面板会永远无法打开。
+            for panel in [PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices] {
+                if !seen.contains(&panel) {
+                    center_tabs.push(panel);
+                    seen.push(panel);
+                }
+            }
+        }
+        seen.extend(right_tabs.iter().copied());
+        let right_active = legacy_active(dock, "/right/active", &right_tabs);
+        let center = DockNode::Tabs(TabPane {
+            id: DEFAULT_PANE_ID,
+            tabs: center_tabs,
+            active,
+        });
+        let (root, next_id) = if right_visible && !right_tabs.is_empty() {
+            let right = DockNode::Tabs(TabPane {
+                id: 2,
+                tabs: right_tabs,
+                active: right_active,
+            });
+            (
+                DockNode::Split(SplitNode {
+                    id: 3,
+                    axis: Axis::Horizontal,
+                    ratio: 0.75,
+                    first: Box::new(center),
+                    second: Box::new(right),
+                }),
+                4,
+            )
+        } else {
+            (center, DEFAULT_PANE_ID + 1)
+        };
+        let sender_visible = dock
+            .get("bottom_visible")
+            .and_then(serde_json::Value::as_bool);
+        Some((Self { root, next_id }.sanitized(), sender_visible))
+    }
+
     /// 清洗反序列化结果：去重面板、删除空窗格、折叠单子拆分、修正 next_id。
     pub fn sanitized(self) -> Self {
         let mut seen = Vec::new();
@@ -159,7 +231,7 @@ impl DockTree {
         find_pane_node_mut(&mut self.root, pane_id)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn find_split(&self, split_id: u64) -> Option<&SplitNode> {
         find_split_node(&self.root, split_id)
     }
@@ -184,7 +256,6 @@ impl DockTree {
     }
 
     /// 激活包含 `panel` 的窗格里的该标签；用于顶栏连接胶囊打开设备面板。
-    #[allow(dead_code)]
     pub fn focus_panel(&mut self, panel: PanelKind) -> bool {
         let Some(pane_id) = find_pane_with_panel(&self.root, panel) else {
             return false;
@@ -192,7 +263,7 @@ impl DockTree {
         self.activate(pane_id, panel)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn contains(&self, panel: PanelKind) -> bool {
         contains_node(&self.root, panel)
     }
@@ -331,6 +402,36 @@ fn empty_pane(id: u64) -> TabPane {
     }
 }
 
+fn legacy_parse_panel(name: &str) -> Option<PanelKind> {
+    match name {
+        "terminal" => Some(PanelKind::Terminal),
+        "logs" => Some(PanelKind::Logs),
+        "devices" => Some(PanelKind::Devices),
+        _ => None,
+    }
+}
+
+fn legacy_tabs(dock: &serde_json::Value, pointer: &str) -> Vec<PanelKind> {
+    dock.pointer(pointer)
+        .and_then(serde_json::Value::as_array)
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(legacy_parse_panel)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn legacy_active(dock: &serde_json::Value, pointer: &str, tabs: &[PanelKind]) -> usize {
+    dock.pointer(pointer)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|id| tabs.iter().position(|panel| panel.title_id() == id))
+        .unwrap_or(0)
+        .min(tabs.len().saturating_sub(1))
+}
+
 fn find_pane_node(node: &DockNode, pane_id: u64) -> Option<&TabPane> {
     match node {
         DockNode::Tabs(pane) => (pane.id == pane_id).then_some(pane),
@@ -348,7 +449,7 @@ fn find_pane_node_mut(node: &mut DockNode, pane_id: u64) -> Option<&mut TabPane>
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn find_split_node(node: &DockNode, split_id: u64) -> Option<&SplitNode> {
     match node {
         DockNode::Tabs(_) => None,
@@ -378,7 +479,6 @@ fn find_split_node_mut(node: &mut DockNode, split_id: u64) -> Option<&mut SplitN
     }
 }
 
-#[allow(dead_code)]
 fn find_pane_with_panel(node: &DockNode, panel: PanelKind) -> Option<u64> {
     match node {
         DockNode::Tabs(pane) => pane.tabs.contains(&panel).then_some(pane.id),
@@ -387,7 +487,7 @@ fn find_pane_with_panel(node: &DockNode, panel: PanelKind) -> Option<u64> {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 fn contains_node(node: &DockNode, panel: PanelKind) -> bool {
     match node {
         DockNode::Tabs(pane) => pane.tabs.contains(&panel),
@@ -699,5 +799,59 @@ mod tests {
         assert_eq!(pane.tabs, vec![PanelKind::Terminal]);
         assert_eq!(pane.active, 0);
         assert!(cleaned.next_id > 1);
+    }
+
+    #[test]
+    fn legacy_dock_layout_migrates_center_and_right_panes() {
+        let value = serde_json::json!({
+            "panels": {
+                "dock": {
+                    "center": { "tabs": ["terminal", "logs"], "active": "logs" },
+                    "bottom_visible": false,
+                    "right_visible": true,
+                    "right": { "tabs": ["devices"], "active": "devices" }
+                }
+            }
+        });
+        let (tree, sender_visible) =
+            DockTree::from_legacy_workspace(&value).expect("legacy dock should migrate");
+        assert_eq!(sender_visible, Some(false));
+        let DockNode::Split(split) = &tree.root else {
+            panic!("expected horizontal split for visible right pane");
+        };
+        assert_eq!(split.axis, Axis::Horizontal);
+        let DockNode::Tabs(left) = split.first.as_ref() else {
+            panic!("left pane");
+        };
+        assert_eq!(left.tabs, vec![PanelKind::Terminal, PanelKind::Logs]);
+        assert_eq!(left.active_panel(), Some(PanelKind::Logs));
+        let DockNode::Tabs(right) = split.second.as_ref() else {
+            panic!("right pane");
+        };
+        assert_eq!(right.tabs, vec![PanelKind::Devices]);
+    }
+
+    #[test]
+    fn legacy_layout_with_hidden_right_still_exposes_devices_tab() {
+        let value = serde_json::json!({
+            "panels": {
+                "dock": {
+                    "center": { "tabs": ["terminal", "logs"], "active": "logs" },
+                    "bottom_visible": true,
+                    "right_visible": false,
+                    "right": { "tabs": ["devices"], "active": "devices" }
+                }
+            }
+        });
+        let (tree, sender_visible) = DockTree::from_legacy_workspace(&value).unwrap();
+        assert_eq!(sender_visible, Some(true));
+        let DockNode::Tabs(pane) = &tree.root else {
+            panic!("expected one pane");
+        };
+        assert_eq!(
+            pane.tabs,
+            vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
+        );
+        assert_eq!(pane.active_panel(), Some(PanelKind::Logs));
     }
 }

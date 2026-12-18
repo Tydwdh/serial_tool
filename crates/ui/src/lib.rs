@@ -6,4 +6,7 @@
 
 pub mod components;
 pub mod icons;
+pub mod text_input;
 pub mod theme;
+
+pub use text_input::TextInput;

@@ -3,10 +3,7 @@
 //! 视觉语言对齐原硬件调试工作台的信息架构（顶栏 / Dock / 发送器 / 设备抽屉 / 状态栏），
 //! 但用 GPUI 自绘实现更精细的层级、状态与过渡。
 
-use gpui::{
-    App, Bounds, ClickEvent, Div, FontWeight, PathBuilder, Rgba, Stateful, Window, canvas, div,
-    fill, linear_color_stop, linear_gradient, point, prelude::*, px, quad, size, transparent_black,
-};
+use gpui::{App, ClickEvent, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
 
 use crate::icons;
 use crate::theme;
@@ -23,7 +20,7 @@ pub fn card() -> Div {
 }
 
 pub fn icon_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     icon_src: &'static str,
     tooltip_hint: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -49,7 +46,7 @@ pub fn icon_button(
 }
 
 pub fn primary_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     icon_src: &'static str,
     label: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -78,7 +75,7 @@ pub fn primary_button(
 }
 
 pub fn ghost_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     icon_src: Option<&'static str>,
     label: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -114,7 +111,7 @@ pub fn ghost_button(
 
 /// 无边框文字按钮（工具栏里的「暂停跟随 / 导出 / 清空」）。
 pub fn link_button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -138,11 +135,12 @@ pub fn link_button(
 }
 
 pub fn chip(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex()
@@ -184,11 +182,12 @@ pub fn chip(
 }
 
 pub fn checkbox(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
     checked: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .flex()
@@ -245,11 +244,12 @@ pub fn badge(label: &'static str, fg: u32, bg: u32) -> Div {
 }
 
 pub fn mini_button(
-    id: &'static str,
-    label: &'static str,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
     warn: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let label = label.into();
     div()
         .id(id)
         .px(px(7.))
@@ -262,7 +262,7 @@ pub fn mini_button(
         } else {
             theme::c(theme::BORDER)
         })
-        .bg(theme::c(0x00000000))
+        .bg(theme::a(0x00000000))
         .text_color(theme::c(if warn {
             theme::AMBER
         } else {
@@ -319,125 +319,4 @@ pub fn section_title(label: &'static str) -> Div {
         .text_size(px(10.))
         .text_color(theme::c(theme::TEXT_FAINT))
         .child(label)
-}
-
-/// 实时波形：网格 + 渐变面积 + 两条叠加曲线，全部由 canvas 自绘。
-///
-/// `phase` 每帧变化即可获得 60Hz 动画；只绘制当前尺寸下的采样点，
-/// 不分配中间顶点缓冲。
-pub fn waveform(phase: f32, accent: Rgba, secondary: Rgba) -> impl IntoElement {
-    canvas(
-        move |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            let accent: gpui::Hsla = accent.into();
-            let secondary: gpui::Hsla = secondary.into();
-            let x0 = bounds.origin.x;
-            let y0 = bounds.origin.y;
-            let w = bounds.size.width.as_f32();
-            let h = bounds.size.height.as_f32();
-            let pad_top = 8.0;
-            let pad_bottom = 8.0;
-            let plot_h = (h - pad_top - pad_bottom).max(1.0);
-            let base_y = h - pad_bottom;
-
-            for i in 0..=4 {
-                let y = y0.as_f32() + pad_top + plot_h * i as f32 / 4.0;
-                window.paint_quad(fill(
-                    Bounds {
-                        origin: point(px(x0.as_f32()), px(y)),
-                        size: size(bounds.size.width, px(1.)),
-                    },
-                    theme::a(0xFFFFFF0A),
-                ));
-            }
-            for i in 1..8 {
-                let x = x0.as_f32() + w * i as f32 / 8.0;
-                window.paint_quad(fill(
-                    Bounds {
-                        origin: point(px(x), px(y0.as_f32() + pad_top)),
-                        size: size(px(1.), px(plot_h)),
-                    },
-                    theme::a(0xFFFFFF08),
-                ));
-            }
-
-            let samples = 140usize;
-            let sample_at = |i: usize, channel: f32| -> f32 {
-                let t = i as f32 / (samples - 1) as f32;
-                let envelope = 0.55 + 0.45 * (t * std::f32::consts::PI).sin();
-                let v = if channel < 0.5 {
-                    (t * 16.0 + phase).sin() * 0.42
-                        + (t * 33.0 + phase * 1.7).sin() * 0.18
-                        + (t * 6.0 + phase * 0.4).cos() * 0.16
-                } else {
-                    (t * 24.0 + phase * 1.3).sin() * 0.24 + (t * 49.0 + phase * 0.6).cos() * 0.10
-                };
-                (v * envelope * 0.5 + 0.5).clamp(0.08, 0.92)
-            };
-
-            let mut area = PathBuilder::fill();
-            area.move_to(point(px(x0.as_f32()), px(y0.as_f32() + base_y)));
-            for i in 0..=samples {
-                let x = x0.as_f32() + w * i as f32 / samples as f32;
-                let y = y0.as_f32() + pad_top + (1.0 - sample_at(i, 0.0)) * plot_h;
-                area.line_to(point(px(x), px(y)));
-            }
-            area.line_to(point(px(x0.as_f32() + w), px(y0.as_f32() + base_y)));
-            area.close();
-            if let Ok(path) = area.build() {
-                window.paint_path(
-                    path,
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(accent.opacity(0.30), 0.0),
-                        linear_color_stop(accent.opacity(0.0), 1.0),
-                    ),
-                );
-            }
-
-            for (width, color) in [(px(6.), accent.opacity(0.16)), (px(2.), accent)] {
-                let mut line = PathBuilder::stroke(width);
-                for i in 0..=samples {
-                    let x = x0.as_f32() + w * i as f32 / samples as f32;
-                    let y = y0.as_f32() + pad_top + (1.0 - sample_at(i, 0.0)) * plot_h;
-                    if i == 0 {
-                        line.move_to(point(px(x), px(y)));
-                    } else {
-                        line.line_to(point(px(x), px(y)));
-                    }
-                }
-                if let Ok(path) = line.build() {
-                    window.paint_path(path, color);
-                }
-            }
-
-            let mut line = PathBuilder::stroke(px(1.4));
-            for i in 0..=samples {
-                let x = x0.as_f32() + w * i as f32 / samples as f32;
-                let y = y0.as_f32() + pad_top + (1.0 - sample_at(i, 1.0)) * plot_h;
-                if i == 0 {
-                    line.move_to(point(px(x), px(y)));
-                } else {
-                    line.line_to(point(px(x), px(y)));
-                }
-            }
-            if let Ok(path) = line.build() {
-                window.paint_path(path, secondary.opacity(0.85));
-            }
-
-            let last_y = y0.as_f32() + pad_top + (1.0 - sample_at(samples, 0.0)) * plot_h;
-            window.paint_quad(quad(
-                Bounds {
-                    origin: point(px(x0.as_f32() + w - 4.0), px(last_y - 4.0)),
-                    size: size(px(8.), px(8.)),
-                },
-                px(4.),
-                accent,
-                px(0.),
-                transparent_black(),
-                Default::default(),
-            ));
-        },
-    )
-    .size_full()
 }
