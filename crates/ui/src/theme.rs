@@ -480,30 +480,73 @@ pub fn accent_with_alpha(alpha: f32) -> Rgba {
     color
 }
 
-/// 界面字体：Segoe UI 为主，中文回退到系统 CJK 字体。
+/// 界面字体：Windows 使用系统 Segoe UI，其它平台使用随包分发的 Noto Sans SC；
+/// 中文与常见 Linux 字体均列入回退，缺字时不会退回到不可控的默认字形。
 pub fn ui_font(weight: FontWeight) -> Font {
+    let (family, fallbacks): (&str, Vec<&str>) = if cfg!(windows) {
+        (
+            "Segoe UI",
+            vec![
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "Noto Sans SC",
+                "PingFang SC",
+                "Noto Sans CJK SC",
+            ],
+        )
+    } else {
+        (
+            "Noto Sans SC",
+            vec![
+                "Noto Sans CJK SC",
+                "Segoe UI",
+                "PingFang SC",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ],
+        )
+    };
     Font {
-        family: "Segoe UI".into(),
-        fallbacks: Some(FontFallbacks::from_fonts(vec![
-            "Microsoft YaHei UI".into(),
-            "Microsoft YaHei".into(),
-            "PingFang SC".into(),
-            "Noto Sans CJK SC".into(),
-        ])),
+        family: family.into(),
+        fallbacks: Some(FontFallbacks::from_fonts(
+            fallbacks.into_iter().map(Into::into).collect(),
+        )),
         weight,
         ..Default::default()
     }
 }
 
-/// 等宽字体：用于终端、日志与读数。
+/// 等宽字体：Windows 使用 Cascadia Mono，其它平台使用随包 JetBrains Mono；
+/// 中文回退统一指向随包 Noto Sans SC，避免 Linux 上出现方框。
 pub fn mono_font(weight: FontWeight) -> Font {
+    let (family, fallbacks): (&str, Vec<&str>) = if cfg!(windows) {
+        (
+            "Cascadia Mono",
+            vec![
+                "Consolas",
+                "JetBrainsMono NFM",
+                "JetBrains Mono",
+                "Noto Sans SC",
+                "Microsoft YaHei UI",
+            ],
+        )
+    } else {
+        (
+            "JetBrainsMono NFM",
+            vec![
+                "JetBrains Mono",
+                "Noto Sans SC",
+                "Noto Sans CJK SC",
+                "DejaVu Sans Mono",
+                "Liberation Mono",
+            ],
+        )
+    };
     Font {
-        family: "Cascadia Mono".into(),
-        fallbacks: Some(FontFallbacks::from_fonts(vec![
-            "Consolas".into(),
-            "JetBrains Mono".into(),
-            "Microsoft YaHei UI".into(),
-        ])),
+        family: family.into(),
+        fallbacks: Some(FontFallbacks::from_fonts(
+            fallbacks.into_iter().map(Into::into).collect(),
+        )),
         weight,
         ..Default::default()
     }

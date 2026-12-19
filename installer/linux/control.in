@@ -4,7 +4,7 @@ Section: electronics
 Priority: optional
 Architecture: @ARCH@
 Maintainer: Tydwdh <tydwdh@users.noreply.github.com>
-Depends: libgl1, libudev1, libx11-6, libxkbcommon0, libwayland-client0
+Depends: libc6, libgcc-s1, libstdc++6, libgl1, libudev1, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libfreetype6, libvulkan1
 Description: Hardware Workbench serial debugging tool
- Hardware serial debugging workbench with terminal, device list, sender,
- dynamic plugin panels and Lua plugin support.
+ Rust + GPUI desktop serial debugging workbench with terminal, device list,
+ sender, dynamic plugin panels and Lua plugin support.

@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gpui::{Bounds, Pixels, WindowBounds, point, px, size};
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppSettings;
@@ -34,6 +35,88 @@ pub const MAX_MAIN_RATIO: f32 = 0.82;
 pub const DEFAULT_MAIN_RATIO: f32 = 0.72;
 /// 发送器折叠后的提示条高度（px）。
 pub const COLLAPSED_SENDER_HEIGHT: f32 = 34.0;
+/// 默认/最小窗口尺寸（逻辑像素）。
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
+pub const MIN_WINDOW_WIDTH: f32 = 1080.0;
+pub const MIN_WINDOW_HEIGHT: f32 = 700.0;
+const MAX_WINDOW_DIMENSION: f32 = 16_384.0;
+
+/// 上次关闭/移动时的窗口位置与尺寸（逻辑像素）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    pub fn from_window_bounds(bounds: WindowBounds) -> Option<Self> {
+        let maximized = !matches!(bounds, WindowBounds::Windowed(_));
+        let bounds = bounds.get_bounds();
+        Self {
+            x: bounds.origin.x.as_f32(),
+            y: bounds.origin.y.as_f32(),
+            width: bounds.size.width.as_f32(),
+            height: bounds.size.height.as_f32(),
+            maximized,
+        }
+        .sanitized()
+    }
+
+    pub fn sanitized(self) -> Option<Self> {
+        if !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.width.is_finite()
+            || !self.height.is_finite()
+        {
+            return None;
+        }
+        Some(Self {
+            width: self.width.clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_DIMENSION),
+            height: self.height.clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_DIMENSION),
+            ..self
+        })
+    }
+
+    /// 与指定显示器可见区域的交集面积，用于选择要恢复到的显示器。
+    pub fn overlap_area(&self, visible: Bounds<Pixels>) -> f64 {
+        let left = visible.origin.x.as_f32();
+        let top = visible.origin.y.as_f32();
+        let right = left + visible.size.width.as_f32();
+        let bottom = top + visible.size.height.as_f32();
+        let overlap_x = (self.x + self.width).min(right) - self.x.max(left);
+        let overlap_y = (self.y + self.height).min(bottom) - self.y.max(top);
+        if overlap_x <= 0.0 || overlap_y <= 0.0 {
+            0.0
+        } else {
+            f64::from(overlap_x) * f64::from(overlap_y)
+        }
+    }
+
+    /// 把保存的几何约束到一块显示器的可见区域内，避免显示器拔掉后窗口落到屏幕外。
+    pub fn fit_to_visible(&self, visible: Bounds<Pixels>) -> WindowBounds {
+        let left = visible.origin.x.as_f32();
+        let top = visible.origin.y.as_f32();
+        let max_width = visible.size.width.as_f32().max(320.0);
+        let max_height = visible.size.height.as_f32().max(240.0);
+        let width = self.width.clamp(MIN_WINDOW_WIDTH.min(max_width), max_width);
+        let height = self
+            .height
+            .clamp(MIN_WINDOW_HEIGHT.min(max_height), max_height);
+        let x = self.x.clamp(left, (left + max_width - width).max(left));
+        let y = self.y.clamp(top, (top + max_height - height).max(top));
+        let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        if self.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }
+    }
+}
 
 /// 可持久化的布局快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +133,9 @@ pub struct LayoutState {
     /// 串口、发送、主题与限流等应用设置。
     #[serde(default)]
     pub settings: AppSettings,
+    /// 上次窗口位置与尺寸；缺失时由平台居中打开默认尺寸。
+    #[serde(default)]
+    pub window: Option<WindowGeometry>,
 }
 
 fn default_ratio() -> f32 {
@@ -67,6 +153,7 @@ impl Default for LayoutState {
             sender_visible: true,
             dock: DockTree::default(),
             settings: AppSettings::default(),
+            window: None,
         }
     }
 }
@@ -82,6 +169,7 @@ impl LayoutState {
         self.main_ratio = ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO);
         self.dock = self.dock.sanitized();
         self.settings = self.settings.sanitized();
+        self.window = self.window.and_then(WindowGeometry::sanitized);
         self
     }
 }
@@ -242,6 +330,13 @@ mod tests {
             sender_visible: true,
             dock: DockTree::default(),
             settings: AppSettings::default(),
+            window: Some(WindowGeometry {
+                x: 120.0,
+                y: 80.0,
+                width: 1400.0,
+                height: 900.0,
+                maximized: false,
+            }),
         };
         state.dock.drop_tab(
             crate::dock::TabDrag {
@@ -274,6 +369,7 @@ mod tests {
             sender_visible: false,
             dock: DockTree::default(),
             settings: AppSettings::default(),
+            window: None,
         }
         .sanitized();
         assert_eq!(state.main_ratio, MAX_MAIN_RATIO);
@@ -284,6 +380,7 @@ mod tests {
             sender_visible: true,
             dock: DockTree::default(),
             settings: AppSettings::default(),
+            window: None,
         }
         .sanitized();
         assert_eq!(nan.main_ratio, DEFAULT_MAIN_RATIO);
@@ -301,6 +398,63 @@ mod tests {
         assert_eq!(hidden.sender_height, 0.0);
         assert!((hidden.available - (850.0 - 56.0 - 34.0 - 18.0)).abs() < 0.01);
         assert!((hidden.main_height - hidden.available).abs() < 0.01);
+    }
+
+    #[test]
+    fn window_geometry_is_sanitized_and_fitted_to_display() {
+        let display = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let geometry = WindowGeometry {
+            x: -400.0,
+            y: 950.0,
+            width: 300.0,
+            height: 120.0,
+            maximized: false,
+        }
+        .sanitized()
+        .expect("finite geometry should sanitize");
+        assert_eq!(geometry.width, MIN_WINDOW_WIDTH);
+        assert_eq!(geometry.height, MIN_WINDOW_HEIGHT);
+
+        match geometry.fit_to_visible(display) {
+            WindowBounds::Windowed(bounds) => {
+                assert!(bounds.origin.x >= px(0.));
+                assert!(bounds.origin.y >= px(0.));
+                assert!(bounds.origin.x + bounds.size.width <= px(1920.));
+                assert!(bounds.origin.y + bounds.size.height <= px(1080.));
+                assert!(bounds.size.width >= px(MIN_WINDOW_WIDTH));
+            }
+            other => panic!("expected windowed bounds, got {other:?}"),
+        }
+
+        let saved = WindowGeometry {
+            x: 100.0,
+            y: 100.0,
+            width: 1320.0,
+            height: 850.0,
+            maximized: true,
+        };
+        assert!(saved.overlap_area(display) > 0.0);
+        assert!(matches!(
+            saved.fit_to_visible(display),
+            WindowBounds::Maximized(_)
+        ));
+        let offscreen = WindowGeometry {
+            x: -4000.0,
+            ..saved
+        };
+        assert_eq!(offscreen.overlap_area(display), 0.0);
+    }
+
+    #[test]
+    fn non_finite_window_geometry_is_dropped() {
+        let bad = WindowGeometry {
+            x: f32::NAN,
+            y: 0.0,
+            width: 1200.0,
+            height: 800.0,
+            maximized: false,
+        };
+        assert!(bad.sanitized().is_none());
     }
 
     #[test]

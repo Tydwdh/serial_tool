@@ -14,6 +14,7 @@ mod dock_view;
 mod dynamic;
 mod entry;
 mod export;
+mod fonts;
 mod helpers;
 mod layout;
 mod logging;
@@ -59,6 +60,10 @@ use gpui::{
     linear_gradient, prelude::*, px, relative, size, uniform_list,
 };
 use gpui_platform::application;
+use layout::{
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    WindowGeometry,
+};
 use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
 use tool_application::query::{PluginStateView, PluginSummaryView, PortStatusView};
 use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, Workbench};
@@ -90,8 +95,6 @@ pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const MAX_SEND_HISTORY: usize = 100;
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
 pub(crate) const MAX_PENDING_SERIAL_BYTES: usize = 4096;
-pub(crate) const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
-pub(crate) const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TermFilter {
@@ -519,6 +522,41 @@ struct ReconnectState {
     display_tenths: u32,
 }
 
+struct WindowUiState {
+    geometry: Option<WindowGeometry>,
+    dirty: bool,
+    last_persist: Instant,
+}
+
+impl WindowUiState {
+    fn new(geometry: Option<WindowGeometry>) -> Self {
+        Self {
+            geometry,
+            dirty: false,
+            last_persist: Instant::now(),
+        }
+    }
+}
+
+struct FileDialogState {
+    tx: std::sync::mpsc::Sender<FileDialogResult>,
+    rx: std::sync::mpsc::Receiver<FileDialogResult>,
+    active: bool,
+}
+
+impl FileDialogState {
+    fn new(
+        tx: std::sync::mpsc::Sender<FileDialogResult>,
+        rx: std::sync::mpsc::Receiver<FileDialogResult>,
+    ) -> Self {
+        Self {
+            tx,
+            rx,
+            active: false,
+        }
+    }
+}
+
 struct Showcase {
     workbench: Workbench,
     _bus: DataBus,
@@ -556,6 +594,7 @@ struct Showcase {
     status_message: String,
     main_ratio: f32,
     sender_visible: bool,
+    window_state: WindowUiState,
     resize: Option<ResizeTarget>,
     dock: DockTree,
     dragging_tab: Option<TabDrag>,
@@ -582,9 +621,7 @@ struct Showcase {
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     dynamic: dynamic::DynamicPanels,
-    file_dialog_tx: std::sync::mpsc::Sender<FileDialogResult>,
-    file_dialog_rx: std::sync::mpsc::Receiver<FileDialogResult>,
-    file_dialog_active: bool,
+    file_dialog: FileDialogState,
 }
 
 struct FileDialogResult {

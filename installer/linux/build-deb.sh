@@ -54,6 +54,12 @@ install -Dm644 "$REPO_ROOT/assets/JetBrainsMonoNerdFontMono-Regular.ttf" \
     "$STAGE_DIR/usr/lib/hardware-workbench/assets/JetBrainsMonoNerdFontMono-Regular.ttf"
 install -Dm644 "$REPO_ROOT/assets/NotoSansSC-VF.ttf" \
     "$STAGE_DIR/usr/lib/hardware-workbench/assets/NotoSansSC-VF.ttf"
+install -Dm644 "$REPO_ROOT/assets/FONT_LICENSES.md" \
+    "$STAGE_DIR/usr/lib/hardware-workbench/assets/FONT_LICENSES.md"
+install -Dm644 "$REPO_ROOT/assets/OFL-1.1.txt" \
+    "$STAGE_DIR/usr/lib/hardware-workbench/assets/OFL-1.1.txt"
+install -Dm644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
+    "$STAGE_DIR/usr/share/doc/$PACKAGE_NAME/THIRD_PARTY_NOTICES.md"
 install -Dm644 "$REPO_ROOT/assets/app-icon-256.png" \
     "$STAGE_DIR/usr/share/icons/hicolor/256x256/apps/hardware-workbench.png"
 install -Dm644 "$SCRIPT_DIR/hardware-workbench.desktop" \

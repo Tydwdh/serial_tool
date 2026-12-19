@@ -32,8 +32,11 @@ type FileDialogChannel = (
 );
 
 impl Showcase {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let saved = layout::load_layout_with_legacy();
+    pub(crate) fn new(
+        window: &mut Window,
+        saved: layout::LayoutState,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = saved.settings.clone();
         let config = Self::application_config(&settings);
         let (handles, status_message) = Self::start_workbench(&settings, config);
@@ -60,6 +63,19 @@ impl Showcase {
                 cx.notify();
             }),
         ];
+        state.window_state.geometry =
+            layout::WindowGeometry::from_window_bounds(window.window_bounds());
+        state
+            ._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, _| {
+                if let Some(geometry) =
+                    layout::WindowGeometry::from_window_bounds(window.window_bounds())
+                    && this.window_state.geometry.as_ref() != Some(&geometry)
+                {
+                    this.window_state.geometry = Some(geometry);
+                    this.window_state.dirty = true;
+                }
+            }));
         Self::start_poll_loop(cx);
         state
     }
@@ -238,6 +254,7 @@ impl Showcase {
             status_message,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
+            window_state: WindowUiState::new(saved.window),
             resize: None,
             dock: saved.dock,
             dragging_tab: None,
@@ -264,9 +281,7 @@ impl Showcase {
             export_tx,
             export_rx,
             dynamic,
-            file_dialog_tx,
-            file_dialog_rx,
-            file_dialog_active: false,
+            file_dialog: FileDialogState::new(file_dialog_tx, file_dialog_rx),
         }
     }
 
@@ -304,6 +319,13 @@ impl Showcase {
     }
 
     pub(crate) fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.window_state.dirty
+            && self.window_state.last_persist.elapsed() >= Duration::from_millis(500)
+        {
+            self.window_state.dirty = false;
+            self.window_state.last_persist = Instant::now();
+            self.persist();
+        }
         self.workbench.tick(self.started.elapsed().as_secs_f64());
         let mut changed = self.sync_inputs(cx);
         changed |= self.tick_plugins(cx);
@@ -486,8 +508,8 @@ impl Showcase {
 
     pub(crate) fn poll_file_dialogs(&mut self) -> bool {
         let mut changed = false;
-        if let Ok(result) = self.file_dialog_rx.try_recv() {
-            self.file_dialog_active = false;
+        if let Ok(result) = self.file_dialog.rx.try_recv() {
+            self.file_dialog.active = false;
             if let Some(path) = result.path {
                 if let Some(owner) = result.owner.as_deref() {
                     self.workbench
@@ -506,7 +528,7 @@ impl Showcase {
                 changed = true;
             }
         }
-        if !self.file_dialog_active
+        if !self.file_dialog.active
             && let Some(event) = self.ui_events.try_file_browse()
             && let Payload::Json(value) = event.payload
         {
@@ -553,8 +575,8 @@ impl Showcase {
                     .collect()
             })
             .unwrap_or_default();
-        let tx = self.file_dialog_tx.clone();
-        self.file_dialog_active = true;
+        let tx = self.file_dialog.tx.clone();
+        self.file_dialog.active = true;
         std::thread::spawn(move || {
             let mut dialog = rfd::FileDialog::new().set_title("选择文件");
             for (name, extensions) in filters {
@@ -582,6 +604,7 @@ impl Showcase {
             sender_visible: self.sender_visible,
             dock: self.dock.clone(),
             settings,
+            window: self.window_state.geometry.clone(),
         };
         if let Err(error) = layout::save_layout(&layout::layout_path(), &state) {
             eprintln!("保存 GPUI 布局失败：{error}");

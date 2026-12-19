@@ -16,8 +16,8 @@
   `crates/application/tests/headless.rs::send_routing_dispatches_by_port_kind_and_rejects_invalid_hex`
   逐字钉住：
   `传输错误：HEX 解析失败：严格模式: "C" 规范化后为 1 个字符，必须恰为 2（偶数 hex 长度），请补0或关闭严格模式`。
-- 用户可见站点：发送红字标签（`crates/app/src/ui/bottom_panel.rs` 写 `SendView.error`，
-  由 `crates/panels/src/sender.rs` 的 `colored_label` 渲染）；状态栏的活错误站点只来自 DTR/RTS。
+  用户可见站点：GPUI 发送器底部错误标签（`crates/app/src/sender.rs` 渲染 `SendView.error`）；
+  状态栏的活错误站点只来自 DTR/RTS。
 
 ### 已关闭：预检的规则来源
 
@@ -56,10 +56,9 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 
 ### Linux 死代码与豁免
 
-- `#[allow]` 清单的**唯一真相**是 `crates/app/tests/lint_exemptions.rs` 里钉住的 `EXPECTED`
-  （当前为空）。本文不重复维护逐条清单；加一条豁免必须显式改那份清单，测试会红。
-- 「豁免是不是空转」：把 `crates/` 下的豁免一次摘光，跑 native clippy（去掉 `-D warnings`
-  收集全量），仍报的就是需要的。
+`scripts/quality_metrics.rs --check` 直接禁止生产代码出现 `#[allow(`、`unwrap()`、`expect(`、
+`panic!(`、`TODO`/`FIXME`，并限制单文件 ≤800 生产行、单函数 ≤80 行；旧 egui 壳里的
+`lint_exemptions` 测试随迁移删除，当前没有独立豁免名单。
 
 ### 已关闭：串口权限错误的逐平台修法（`Serial` 臂）
 
@@ -79,19 +78,19 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 
 ## 依赖审计
 
-### 已登记例外 E1：Linux 辅助功能链的 `quick-xml 0.39.4`
+### 已登记例外 E1：Linux 平台/辅助功能链的 `quick-xml 0.39.4`
 
 - 状态：保留（上游依赖限制）。Owner：`hardware-workbench-app` + 依赖升级。关闭条件：
-  egui/accesskit 上游切换到 `zbus_xml 6` / `quick-xml >= 0.41` 后重跑 `cargo audit`，
+  gpui_platform / accesskit / zbus 升级到允许 `quick-xml >= 0.41` 的版本后重跑 `cargo audit`，
   O9 与本例外一起关闭。
 - 2026-12-05 用 RustSec Advisory DB 本地快照审计：漏洞从 28 条降到 2 条；剩余两条
   都是 `quick-xml 0.39.4` 的 `RUSTSEC-2026-0194` / `RUSTSEC-2026-0195`（high，
   恶意 XML 导致的 DoS）。
-- 依赖链只在 Linux 构建编译：
-  `egui-winit 0.35 → accesskit_winit 0.32 → accesskit_unix 0.21 → atspi 0.29 →
-  zbus_xml 5.1.1 → quick-xml 0.39.4`。输入来自本机 AT-SPI D-Bus，不是网络数据；
-  Windows 包不包含该链。`zbus_xml` 5.x 的 semver 范围不允许 `quick-xml 0.41`，
-  升级需要 egui/accesskit 上游换代。
+  依赖链只在 Linux 构建编译：`gpui_platform 0.3 → gpui_platform_linux / ashpd 0.13 →
+  wayland-scanner 0.31` 与 `accesskit_unix 0.22 → atspi 0.29 → zbus_xml 5.1.1 →
+  quick-xml 0.39.4`。输入来自本机 Wayland 协议定义与 AT-SPI D-Bus，不是网络数据；
+  Windows 包不包含该链。`zbus_xml` 5.x 与 wayland-scanner 0.31 的 semver 范围不允许
+  `quick-xml 0.41`，升级需要 gpui_platform / accesskit 上游换代。
 - 已清零的其余漏洞来自 `rustls 0.23.46`、`rustls-webpki 0.103.16`、
   `webpki-roots 1.0.10`、`url 2.5.9`、`webbrowser 1.2.2`、`quinn-proto 0.11.19`、
   `quinn-udp 0.5.16`、`zip 9.9.0`（`default-features = false, features = ["deflate"]`）、
@@ -104,12 +103,12 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
   解压后 `cargo audit --db <解压目录> --no-fetch --stale`。直接 `cargo audit` 在本
   环境会因 git 握手超时失败，故用 HTTPS 快照 + `--no-fetch`。
 
-### `unsafe` 登记守卫
+### `unsafe` 使用登记
 
-`crates/app/tests/unsafe_allowlist.rs` 扫描 `crates/**/*.rs` 与 `vendor/**/*.rs`
-（忽略注释与字符串），把 `unsafe` 按文件计数并与 `EXPECTED` 对账；新增或消失都会
-变红。当前 7 个文件、39 处，全部是 Windows FFI / 更新 helper / 计时器 FFI，
-`vendor/` 无 `unsafe`。
+旧 `crates/app/tests/unsafe_allowlist.rs` 随 egui 壳移除，尚未恢复自动登记守卫（待补）。
+当前 `crates/` 生产代码中 `unsafe` 集中在 7 个文件：`transport/src/windows_native/{io,mod,probe,state}.rs`
+（Windows Overlapped IO / 句柄封装）、`updater/src/helper.rs`（Windows FFI）；
+`crates/app` 与 `crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码。
 
 ## 测试
 
@@ -143,9 +142,8 @@ logger（默认 `info`，环境变量 `HARDWARE_WORKBENCH_LOG` 可调），写�
 
 ### 已关闭：`vendor/egui_tiles/Cargo.toml` 不在 lint 豁免扫描
 
-2026-12-05 关闭：`crates/app/tests/lint_exemptions.rs::no_lint_allowance_in_manifests`
-的 manifest 扫描加入 `vendor/`，fork 的 `[lints]` 现在与自有 crate 一样受
-「豁免只准减、不准悄悄加」守卫；`no_lint_allowance_in_manifests` 通过。
+2026-12-05 关闭（历史）：旧 `lint_exemptions` 测试随 GPUI 切换移除；当前由
+`scripts/quality_metrics.rs` 直接禁止生产代码 `#[allow]`。
 
 ### 已关闭：`LuaHostError::AlreadyRunning` 零生产者
 

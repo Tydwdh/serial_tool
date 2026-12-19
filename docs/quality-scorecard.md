@@ -23,7 +23,7 @@
 | # | 门禁 | 证据 |
 |---|---|---|
 | S1 | 每个 crate 有一句话职责；依赖方向与 ADR/架构文档一致，无循环依赖 | `cargo metadata --no-deps` + `crates/*/tests/architecture.rs` |
-| S2 | 非展示层不依赖 egui/eframe/egui_tiles/rfd；`tool-panels` 不直连领域 crate；`hardware-workbench-app` 不直连 `tool-extension`/`tool-testing` | `cargo test -p tool-application --test architecture`、`cargo test -p hardware-workbench-app --test architecture` |
+| S2 | 非展示层不依赖 UI/窗口库（egui/eframe/gpui/rfd 等）；presentation 层（`tool-ui` + `hardware-workbench-app`）不反向被依赖；`hardware-workbench-app` 不直连 `tool-extension`/`tool-testing` | `cargo test -p tool-application --test architecture`、`crates/app/Cargo.toml` 依赖清单 |
 | S3 | 每个生产文件只有一个可命名职责；文件头写职责与关键不变量；没有 `misc`/`util` 垃圾抽屉 | 评审记录 + 文件头 |
 | S4 | 每个生产文件 ≤800 生产行 | `rustc scripts/quality_metrics.rs -o target/quality_metrics && ./target/quality_metrics --check` |
 | S5 | 每个生产函数 ≤80 行 | 同上 |
@@ -69,9 +69,9 @@
 
 | id | 门禁 | 文件/符号 | 理由 | owner | 关闭条件 |
 |---|---|---|---|---|---|
-| E1 | O9 | Linux 辅助功能链 `quick-xml 0.39.4`（egui-winit → accesskit_unix → zbus_xml） | 上游 `zbus_xml 5.x` 的 semver 范围不允许 `quick-xml >= 0.41`；仅 Linux AT-SPI 本地 XML 解析，输入非网络数据 | `hardware-workbench-app` | egui/accesskit 升级到 `zbus_xml 6` 后重跑 `cargo audit` 清零 |
+| E1 | O9 | Linux 平台/辅助功能链 `quick-xml 0.39.4`（gpui_platform_linux → wayland-scanner / ashpd / accesskit_unix → zbus_xml 5.1.1） | 上游 `zbus_xml 5.x` / wayland-scanner 的 semver 范围不允许 `quick-xml >= 0.41`；Wayland 协议 XML 与 Linux AT-SPI 本地 XML 解析，输入非网络数据 | `hardware-workbench-app` | gpui_platform / accesskit / zbus 升级允许 `quick-xml >= 0.41` 后重跑 `cargo audit` 清零 |
 
-E1 在代码处的引用：根 `Cargo.toml` 的 `eframe` 依赖旁；完整说明见 `known-gaps.md`「依赖审计」。
+E1 的完整依赖链与关闭条件见 `known-gaps.md`「依赖审计」；CI 的 audit 作业仅忽略上述两条 advisory。
 
 ## 评分模板
 

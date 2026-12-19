@@ -31,7 +31,7 @@ Set-Location <仓库目录>
 | `themes\` | 来自 `assets\themes\` | `package.bat:50` |
 | `docs\` | 来自仓库 `docs\`（存在才复制） | `package.bat:49` |
 | `README.md`、`CHANGELOG.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md` | 仓库根文件 | `package.bat:52` |
-| `licenses\` | `egui_tiles-LICENSE-MIT`、`ChineseSimplified-Translation-LICENSE-MIT` | `package.bat:56` |
+| `licenses\` | `ChineseSimplified-Translation-LICENSE-MIT`（egui_tiles 已移除） | `package.bat:55` |
 | `plugins\plugin.schema.json`、`plugins\.lua\`、`.luarc.json` | 插件清单 schema 与 Lua 定义 | `package.bat:60` |
 | `examples\plugins\` | `plugin.schema.json`、`.lua\` 与模板插件 `template.hello`、`template.serial-chart`、`template.file-tool` | `package.bat:64` |
 | `logs\` | 空目录 | `package.bat:73` |
@@ -79,7 +79,7 @@ Set-Location <仓库目录>
 `logs\workbench.log` 写入启动行；`unins000.exe /VERYSILENT` 卸载后安装目录整体消失。
 
 > **冒烟警告**：卸载器按设计删除 `{userappdata}\HardwareWorkbench` 与
-> `{userappdata}\hardware-workbench`（配置、插件配置、更新缓存与 eframe 记忆）。
+> `{userappdata}\hardware-workbench`（GPUI 配置、插件配置、更新缓存与旧版 eframe 遗留记忆）。
 > 在开发机做安装/卸载冒烟前先备份这两个目录，或使用一次性的 Windows 用户配置；
 > 不要在有真实工作区的机器上直接跑卸载器。
 
@@ -103,9 +103,8 @@ Set-Location <仓库目录>
 - 早期版本写在漫游目录下的遗留：`themes\`、`workspace-iced.json(+.backup)`。
 - 最后 `dirifempty` 移除目录本身。
 
-**另加：** `%APPDATA%\hardware-workbench\`——eframe 的窗口位置与 egui memory 持久化目录，目录名取自
-`crates/app/src/main.rs:119` 的 `with_app_id("hardware-workbench")`，与上面的 `HardwareWorkbench`
-是两个不同目录。
+**另加：** `%APPDATA%\hardware-workbench\` 与 `~/.local/share/hardware-workbench/`——旧版 eframe 壳的
+窗口位置与记忆目录；GPUI 版本不再写入，但卸载与升级清理保留对旧目录的兼容。
 
 末尾对整个 `{app}` 的兜底删除是必需的：Inno 只删它记录过的文件、且只在目录已空时才移除目录，而
 `copy_updated_resources` 会把更新包里的 `assets`/`docs`/`licenses`/`examples` 复制进来，这些新增
@@ -142,11 +141,11 @@ sudo apt install ./dist/hardware-workbench_<version>_amd64.deb
 |----|-----|------|
 | 二进制 | `/usr/lib/hardware-workbench/hardware-workbench-app` | `build-deb.sh:51` |
 | 命令 | `/usr/bin/hardware-workbench-app`（指向上述二进制的符号链接） | `build-deb.sh:67` |
-| 字体资源 | `/usr/lib/hardware-workbench/assets/JetBrainsMonoNerdFontMono-Regular.ttf`、`NotoSansSC-VF.ttf` | `build-deb.sh:53` |
+| 字体资源 | `/usr/lib/hardware-workbench/assets/JetBrainsMonoNerdFontMono-Regular.ttf`、`NotoSansSC-VF.ttf`、`FONT_LICENSES.md`、`OFL-1.1.txt` | `build-deb.sh` |
 | 图标 | `/usr/share/icons/hicolor/256x256/apps/hardware-workbench.png` | `build-deb.sh:57` |
 | 桌面项 | `/usr/share/applications/hardware-workbench.desktop` | `build-deb.sh:59` |
 | 文档/版权 | `/usr/share/doc/hardware-workbench/{copyright,README.md}` | `build-deb.sh:61` |
-| 运行时依赖 | `libgl1`、`libudev1`、`libx11-6`、`libxkbcommon0`、`libwayland-client0` | `installer/linux/control.in` |
+| 运行时依赖 | `libgl1`、`libudev1`、`libx11-6`、`libxcb1`、`libxkbcommon0`、`libxkbcommon-x11-0`、`libwayland-client0`、`libfontconfig1`、`libfreetype6`、`libvulkan1` | `installer/linux/control.in` |
 | 包名 / 段 | `hardware-workbench` / `electronics` | `control.in` |
 | 维护者 | `Tydwdh <tydwdh@users.noreply.github.com>` | `control.in` |
 
@@ -162,9 +161,9 @@ icon 就位，`ldd` 无缺失；`hardware-workbench-app --check-update-once` 成
 `~/.local/share/HardwareWorkbench/logs/workbench.log` 写入启动行（WSL 到
 `raw.githubusercontent.com` 的连接被重置，更新请求本身失败，与包无关）。
 
-完整 GUI 也在 Xvfb 下启动验证：清空失效的 `WAYLAND_DISPLAY`、强制 X11 与
-`LIBGL_ALWAYS_SOFTWARE=1` 后，应用在 `dbus-run-session` + Xvfb 中持续运行 8 秒，
-由 `timeout` 终止（退出码 124，非崩溃）；日志记录 eframe 选择 glow 渲染器。
+完整 GUI 在 Xvfb 下启动验证时，需要可用的 Vulkan 驱动（或兼容的软件 Vulkan 实现）；
+应用在 `dbus-run-session` + Xvfb 中持续运行 8 秒，由 `timeout` 终止（退出码 124，非崩溃）。
+CI 的 Linux 作业负责构建、clippy、测试、`.deb` 安装与资源布局冒烟。
 
 ### 串口权限
 
@@ -180,7 +179,7 @@ sudo usermod -aG dialout $USER
 ### 卸载行为
 
 `.deb` 不含 `prerm`/`postrm`/`conffiles`，因此 `dpkg -r` 与 `dpkg -P` 都**不会**删除用户数据：
-`~/.config/HardwareWorkbench`、`~/.local/share/HardwareWorkbench`，以及 eframe 的
+`~/.config/HardwareWorkbench`、`~/.local/share/HardwareWorkbench`，以及旧版 eframe 遗留的
 `~/.local/share/hardware-workbench` 都会保留。
 
 ## 版本号来源
@@ -198,15 +197,15 @@ sudo usermod -aG dialout $USER
 | 用途 | Windows（便携 / 安装器） | Ubuntu `.deb` | 依据 |
 |------|--------------------------|----------------|------|
 | 程序与只读资源 | 便携：解压目录；安装器：`%LOCALAPPDATA%\Programs\HardwareWorkbench` | `/usr/lib/hardware-workbench/` | `hardware-workbench-app.iss:16` |
-| 主配置 | `%APPDATA%\HardwareWorkbench\workspace.json` | `~/.config/HardwareWorkbench/workspace.json` | `crates/app/src/config.rs:238` |
-| 插件配置 | `%APPDATA%\HardwareWorkbench\plugin-config\` | `~/.config/HardwareWorkbench/plugin-config/` | `crates/extension/src/manager.rs:71` |
-| 用户数据根 | 安装目录（Windows 取 exe 所在目录） | `~/.local/share/HardwareWorkbench/` | `crates/app/src/bootstrap.rs:38` |
-| 插件 | 用户数据根 `plugins\` | 用户数据根 `plugins/` | `bootstrap.rs:54` |
-| 主题 | 用户数据根 `themes\` | 用户数据根 `themes/` | `bootstrap.rs:58` |
+| 主配置 | `%APPDATA%\HardwareWorkbench\gpui-workspace.json` | `~/.config/HardwareWorkbench/gpui-workspace.json` | `crates/app/src/layout.rs` |
+| 插件配置 | `%APPDATA%\HardwareWorkbench\plugin-config\` | `~/.config/HardwareWorkbench/plugin-config/` | `crates/app/src/config.rs` |
+| 用户数据根 | 安装目录（Windows 取 exe 所在目录） | `~/.local/share/HardwareWorkbench/` | `crates/app/src/config.rs` |
+| 插件 | 用户数据根 `plugins\` | 用户数据根 `plugins/` | `config.rs::user_plugins_dir` |
+| 主题 | 用户数据根 `themes\` | 用户数据根 `themes/` | `config.rs::user_themes_dir` |
 | 运行日志 | 用户数据根 `logs\workbench.log` | 用户数据根 `logs/workbench.log` | `crates/app/src/logging.rs` |
 | 更新下载与清单 | `%APPDATA%\HardwareWorkbench\update\` | `~/.config/HardwareWorkbench/update/` | `crates/updater/src/lib.rs:415` |
 | 更新 helper 日志 | `%APPDATA%\HardwareWorkbench\updater\` | `~/.config/HardwareWorkbench/updater/` | `crates/updater/src/lib.rs:437` |
-| eframe 窗口/记忆 | `%APPDATA%\hardware-workbench\` | `~/.local/share/hardware-workbench/` | `crates/app/src/main.rs:119` |
+| 旧版 eframe 窗口/记忆（仅遗留） | `%APPDATA%\hardware-workbench\` | `~/.local/share/hardware-workbench/` | 升级卸载兼容清理 |
 
 Windows 上便携版与安装版的用户数据根都落在程序所在目录，因此便携包可整体搬移；Ubuntu 上程序
 安装在只读的 `/usr/lib/hardware-workbench`，插件、主题与日志文件统一写入用户数据目录，无需 root。

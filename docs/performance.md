@@ -25,20 +25,19 @@
 
 ## 固定压力用例
 
-两条 `#[ignore]` 压力用例，从仓库根以 release 采集，将打印输出作为改动前后的记录：
+GPUI 迁移移除了旧 egui `tool-panels` 的变高虚拟列表压力用例；当前保留的事件总线压力用例：
 
 ```text
-cargo test -p tool-panels --release pressure_50k_rows_stays_indexed -- --ignored --nocapture
 cargo test -p tool-databus --release pressure_3mbps_rx_publish_and_drain -- --ignored --nocapture
 ```
 
 | 用例 | 位置 | 覆盖内容 |
 | --- | --- | --- |
-| `pressure_50k_rows_stays_indexed` | `crates/panels/src/virtual_list.rs:360` | 50k 变高行建立虚拟行索引，按视口 + overscan 查询可见区间，断言窗口覆盖视口 |
-| `pressure_3mbps_rx_publish_and_drain` | `crates/databus/src/lib.rs:754` | 向 `transport.serial.rx` 发布 1,000 条 375 字节事件，断言无损订阅收满并全部 drain |
+| `pressure_3mbps_rx_publish_and_drain` | `crates/databus/src/lib.rs` | 向 `transport.serial.rx` 发布 1,000 条 375 字节事件，断言无损订阅收满并全部 drain |
 
-两条用例的断言是结构性的（行索引保持完整、无损订阅不丢事件），不是计时，所以不受
-运行机器快慢影响。
+该用例的断言是结构性的（无损订阅不丢事件），不是计时，所以不受运行机器快慢影响。
+GPUI 列表虚拟化（`uniform_list`）与高吞吐渲染需在真机/发布包上按 UI 冒烟另行采集；
+旧 `egui` 时期的 50k 行 Fenwick 索引基线不再适用。
 
 ### 2026-11-28 release 基线
 
@@ -79,23 +78,16 @@ WSL Ubuntu + Xvfb + X11 + 软件 GL 下实跑 8 秒，文件 logger 捕获到两
 `.github/workflows/ci.yml` 的 `test` job 运行压力门禁：
 
 ```text
-cargo test -p tool-panels -p tool-databus -- --ignored
+cargo test -p tool-databus -- --ignored
 ```
 
-只选取这两个 crate，避免把 `crates/app` 中依赖安静调度、故意 `#[ignore]` 的计时测试
-拉进 CI。上面的 `--release --nocapture` 版本仍只用于采集 before / after 数值。
+只选取结构性压力用例，避免把依赖安静调度、故意 `#[ignore]` 的计时测试拉进 CI。
+上面的 `--release --nocapture` 版本仍只用于采集 before / after 数值。
 
 ## 手动计时测试
 
-`crates/app/src/runtime/timing.rs` 中的 5 个计时测试保持 `#[ignore]`
-（`timing.rs:101,112,123,134,145`），原因统一为「需要安静的本地机器，CI runner 的亚毫秒
-级调度不稳定」，只在本地安静机器上手动运行：
-
-```text
-cargo test -p hardware-workbench-app spin_wait -- --ignored --nocapture
-```
-
-2026-12-05 本机 Windows x64 运行结果：5 passed / 0 failed（10.00s）。
+旧 `egui` 壳的 `crates/app/src/runtime/timing.rs` 计时测试已随迁移删除；GPUI 版本的
+UI 帧与终端 ingest 采集通过日志行与真机冒烟进行，尚无固定性能门槛。
 
 ## 采集记录模板
 

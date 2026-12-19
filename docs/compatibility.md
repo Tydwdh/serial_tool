@@ -34,7 +34,7 @@
 | 原子写 + `.backup` | 保持 | 先临时文件再 rename；旧文件保留 `.backup`；`workspace_save_creates_backup_before_overwrite` 钉住。 |
 | 损坏隔离 | 保持 | 解析失败时隔离为 `.corrupt-*.backup`，不静默覆盖。 |
 | 未来版本只读 | 保持 | `schema_version` 高于当前程序时只读，不写回。 |
-| 配置路径 | 保持 | 平台配置目录下的 `HardwareWorkbench/workspace.json`；Linux 数据目录约定见 README。 |
+| 配置路径 | 保持 | 旧版 `HardwareWorkbench/workspace.json` 只读迁移；GPUI 主配置为 `HardwareWorkbench/gpui-workspace.json`。 |
 | 新增可选字段 | 允许变化 | 必须 `#[serde(default)]`，旧客户端忽略未知字段。 |
 | 删除/重命名字段 | 迁移 | 必须升 schema 版本并提供迁移；不得让旧版把新配置当损坏。 |
 | 布局/主题/发送历史 | 迁移 | 现有字段继续读取；布局版本迁移保留。 |
@@ -85,7 +85,7 @@
 |---|---|---|
 | `--check-update-once` | 保持 | 打印更新检查结果；失败非零退出。 |
 | `--apply-pending-update <exe>` | 保持 | Windows 更新 helper 入口。 |
-| eframe app_id | 保持 | `hardware-workbench`；持久化目录不迁移。 |
+| 旧版 eframe app_id | 迁移 | `hardware-workbench` 旧目录不再写入，Windows 卸载清理保留兼容。 |
 | Windows/Linux | 保持 | 两个平台都要构建、测试、打包；不支持 macOS。 |
 | 内部 crate API | 允许变化 | 不作为外部契约；插件与配置是唯一外部表面。 |
 
@@ -109,6 +109,6 @@
 | 插件 API/场景 | `cargo test -p tool-extension --test serial_scenario`、`cargo test -p tool-extension` |
 | 配置迁移 | `cargo test -p hardware-workbench-app config::` |
 | 发送路由/错误文案 | `cargo test -p tool-application --test headless` |
-| 架构边界 | `cargo test -p tool-application --test architecture`、`cargo test -p hardware-workbench-app --test architecture` |
-| 安装器 | `cargo test -p hardware-workbench-app --test installer_uninstall_scope` |
+| 架构边界 | `cargo test -p tool-application --test architecture` |
+| 发布资产/安装器 | `cargo test -p hardware-workbench-app --test release_assets` |
 | 发布/更新 | CI release 任务 + `--check-update-once` |

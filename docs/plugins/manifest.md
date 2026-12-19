@@ -110,7 +110,7 @@
 
 ### contributes.ui
 
-插件只声明控件与命令，不直接绘制 egui。
+插件只声明控件与命令，不直接绘制界面；GPUI 端由 `crates/app/src/dynamic` 消费声明并渲染。
 
 ```json
 {

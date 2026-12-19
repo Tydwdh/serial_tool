@@ -4,10 +4,10 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
-    Font, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ShapedLine, SharedString, UTF16Selection, Window, actions, div, point, prelude::*, px,
-    relative,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, EntityInputHandler, FocusHandle,
+    Focusable, Font, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Role, ShapedLine, SharedString, UTF16Selection, Window, actions, div, point,
+    prelude::*, px, relative,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -47,6 +47,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    a11y_label: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -79,6 +80,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: initial.into(),
             placeholder: placeholder.into(),
+            a11y_label: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -128,6 +130,11 @@ impl TextInput {
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.text_size = size;
         self.line_height = size + px(5.);
+        self
+    }
+
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y_label = Some(label.into());
         self
     }
 
@@ -664,7 +671,18 @@ impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme();
         let height = px((self.line_height.as_f32() * self.visible_line_count() as f32).ceil());
+        let focus_handle = self.focus_handle(cx);
+        let a11y_label = self
+            .a11y_label
+            .clone()
+            .unwrap_or_else(|| self.placeholder.clone());
+        let a11y_value = self.content.clone();
         div()
+            .id(ElementId::from(&focus_handle))
+            .role(Role::TextInput)
+            .aria_label(a11y_label)
+            .aria_value(a11y_value)
+            .aria_placeholder(self.placeholder.clone())
             .flex()
             .w_full()
             .h(height)
@@ -672,7 +690,7 @@ impl Render for TextInput {
             .min_h(px(0.))
             .overflow_hidden()
             .key_context("TextInput")
-            .track_focus(&self.focus_handle(cx))
+            .track_focus(&focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

@@ -381,7 +381,7 @@ ctx.ui.table_append_rows("my-plugin.samples", { { id = "42", time = "12:00", val
 ctx.ui.table_remove_rows("my-plugin.samples", { "42" })
 ```
 
-`create_form` 的字段由面板侧 `parse_fields` 解析（`crates/panels/src/dynamic/schema.rs:65`，kind 大小写不敏感）：
+`create_form` 的字段由面板侧 `parse_fields` 解析（`crates/app/src/dynamic/schema.rs`，kind 大小写不敏感）：
 
 | kind | 说明 |
 |---|---|
@@ -399,7 +399,7 @@ ctx.ui.table_remove_rows("my-plugin.samples", { "42" })
 | `serial` / `serial_port` / `comport` | 串口选择下拉（选项由宿主填充） |
 | `separator` | 分隔线（无 id，自动生成内部 id） |
 
-表单应用/自动应用后发布 `ui.form.changed`（`crates/panels/src/dynamic/form_render.rs:454`），payload 为 `{panel_id, values}`。按钮点击发布 `ui.form.action`，payload 含 `{panel_id, field_id, kind="button_clicked", action, values}`（`form_render.rs:107`）。
+表单应用/自动应用后发布 `ui.form.changed`（`crates/app/src/dynamic/mod.rs` 的 `publish_form_changed`），payload 为 `{panel_id, values}`。按钮点击发布 `ui.form.action`，payload 含 `{panel_id, field_id, kind="button_clicked", action, values}`（`dynamic/mod.rs` 的 `press_button`）。
 
 ```lua
 ctx.bus.on("ui.form.changed", function(event)
@@ -408,7 +408,7 @@ ctx.bus.on("ui.form.changed", function(event)
 end)
 ```
 
-仪表盘可由 `set_value` 覆盖：`set_value(panel, "value", 75.0)` 设数值，`set_value(panel, "status", "预热中")` 设状态文本（`crates/panels/src/dynamic/ingest.rs:203`）。`zones` 的 `color` 支持 `green/yellow/red/blue/cyan/purple|magenta/orange`（`crates/panels/src/gauge.rs:471`）。
+仪表盘可由 `set_value` 覆盖：`set_value(panel, "value", 75.0)` 设数值，`set_value(panel, "status", "预热中")` 设状态文本（`crates/app/src/dynamic/ingest.rs`）。`zones` 的 `color` 支持 `green/yellow/red/blue/cyan/purple|magenta/orange`（解析见 `dynamic/mod.rs::parse_zones`，状态映射见 `dynamic/render_widgets.rs::gauge_zone_status`）。
 
 ## ctx.timer —— 权限 `timer`
 

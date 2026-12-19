@@ -74,6 +74,9 @@ fn apply_pending_update_before_startup() -> bool {
 
 fn run_gpui() {
     application().run(|cx: &mut App| {
+        fonts::install(cx);
+        let saved = layout::load_layout_with_legacy();
+        let window_bounds = restore_window_bounds(saved.window.as_ref(), cx);
         cx.bind_keys([
             KeyBinding::new("backspace", Backspace, Some("TextInput")),
             KeyBinding::new("delete", Delete, Some("TextInput")),
@@ -93,15 +96,10 @@ fn run_gpui() {
             KeyBinding::new("ctrl-enter", Submit, Some("TextInput")),
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
         ]);
-        let bounds = Bounds::centered(
-            None,
-            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-            cx,
-        );
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1080.0), px(700.0))),
+                window_bounds: Some(window_bounds),
+                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("硬件调试工作台")),
                     appears_transparent: false,
@@ -109,9 +107,34 @@ fn run_gpui() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Showcase::new(window, cx)),
+            move |window, cx| cx.new(|cx| Showcase::new(window, saved, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+/// 优先恢复到与上次窗口重叠最多的显示器；全部断开时回到主显示器居中默认尺寸。
+fn restore_window_bounds(saved: Option<&WindowGeometry>, cx: &App) -> WindowBounds {
+    let default = || {
+        WindowBounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+            cx,
+        )
+    };
+    let Some(saved) = saved else {
+        return default();
+    };
+    let mut best: Option<Bounds<Pixels>> = None;
+    let mut best_area = 0.0;
+    for display in cx.displays() {
+        let visible = display.visible_bounds();
+        let area = saved.overlap_area(visible);
+        if area > best_area {
+            best_area = area;
+            best = Some(visible);
+        }
+    }
+    best.map_or_else(default, |visible| saved.fit_to_visible(visible))
 }

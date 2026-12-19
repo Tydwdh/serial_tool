@@ -83,7 +83,8 @@ crates/app ──────────> crates/ui ─────────
   回收僵尸。`TransportManager` 刻意无 `Drop`——唯一安全关闭点是 `Showcase::drop → shutdown_serial`。
 - 后台任务跑在 `TaskManager` 的 worker 线程；重活按端口键在 `spawn_ordered` 队列里串行。
 - 插件：每个插件一个线程 + mlua（§7）。
-- 主线程是 egui：UI 状态只在帧内读写，后台只能通过总线/任务回执交接。
+- 主线程是 GPUI：UI 状态只在 `Showcase::render` / `tick` 内按帧读写，后台只能通过总线、任务回执
+  和 GPUI 观察订阅交接；`Showcase::drop` 统一关闭串口 worker。
 
 ## 5. 传输层
 
@@ -176,7 +177,9 @@ crates/app ──────────> crates/ui ─────────
     安装器卸载范围等。
   - **场景**：虚拟串口 + 真实插件运行时（`crates/extension` 的 scenario runner；模板
     `plugins/template.serial-chart`）。
-  - **豁免清单**：`crates/app/tests/lint_exemptions.rs`（见 [known-gaps.md](known-gaps.md)）。
+  - **质量守卫**：`scripts/quality_metrics.rs` 强制生产文件/函数行数预算并禁止 `unwrap`/`expect`/
+    `panic!`/`TODO`/`#[allow]`；`crates/app/tests/release_assets.rs` 守护字体、许可证、安装器清理
+    与 Debian 运行库清单。
 - 两类判据纪律（都是踩过的坑）：
   - **先证明断言会红再交付**——放松一个判定，用例必须红在预期的那条上，不许留下恒绿判据。
   - **不要把「等待 N 毫秒后断言」当同步手段**——跨线程派发的实测最坏延迟可达数秒，

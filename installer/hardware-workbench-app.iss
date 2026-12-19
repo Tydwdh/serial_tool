@@ -56,9 +56,11 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 [UninstallDelete]
 Type: files; Name: "{userappdata}\HardwareWorkbench\workspace.json"
 Type: files; Name: "{userappdata}\HardwareWorkbench\workspace.json.backup"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.json"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.json.backup"
 Type: files; Name: "{userappdata}\HardwareWorkbench\*.tmp"
 ; 解析失败被隔离的配置副本，文件名形如 workspace.json.corrupt-1727….backup。
-; 上面三条精确/通配模式都匹配不到它，留着会让 HardwareWorkbench 目录非空、dirifempty 失效。
+; 上面精确/通配模式都匹配不到它，留着会让 HardwareWorkbench 目录非空、dirifempty 失效。
 Type: files; Name: "{userappdata}\HardwareWorkbench\*.corrupt-*.backup"
 Type: filesandordirs; Name: "{userappdata}\HardwareWorkbench\plugin-config"
 Type: filesandordirs; Name: "{userappdata}\HardwareWorkbench\update"
@@ -70,9 +72,8 @@ Type: filesandordirs; Name: "{userappdata}\HardwareWorkbench\themes"
 Type: files; Name: "{userappdata}\HardwareWorkbench\workspace-iced.json"
 Type: files; Name: "{userappdata}\HardwareWorkbench\workspace-iced.json.backup"
 Type: dirifempty; Name: "{userappdata}\HardwareWorkbench"
-; eframe 的窗口位置与 egui memory 持久化：目录名取自 main.rs 的
-; `ViewportBuilder::with_app_id("hardware-workbench")`（小写，且多一层 data\），
-; 与上面的 HardwareWorkbench 是两个不同目录，因此不会被上面任何一条顺带删掉。
+; 旧版 eframe 壳遗留的用户目录（小写、多一层 data\）。新版本不再写入，但升级用户卸载时
+; 仍需一并清理，避免旧配置残留；与上面的 HardwareWorkbench 是不同目录。
 Type: filesandordirs; Name: "{userappdata}\hardware-workbench"
 Type: files; Name: "{app}\workspace.json"
 Type: files; Name: "{app}\workspace.json.backup"

@@ -243,8 +243,8 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          # E1（docs/quality-scorecard.md）：Linux 辅助功能链的 quick-xml 0.39.4，
-          # 上游 zbus_xml 5.x 不允许 >=0.41。egui/accesskit 升级后删除这两条 ignore。
+          # E1（docs/quality-scorecard.md）：Linux gpui_platform 链的 quick-xml 0.39.4，
+          # 上游 zbus_xml / wayland-scanner 不允许 >=0.41。gpui_platform 升级后删除这两条 ignore。
           ignore: RUSTSEC-2026-0194,RUSTSEC-2026-0195
 
   release:
