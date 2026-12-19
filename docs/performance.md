@@ -36,8 +36,9 @@ cargo test -p tool-databus --release pressure_3mbps_rx_publish_and_drain -- --ig
 | `pressure_3mbps_rx_publish_and_drain` | `crates/databus/src/lib.rs` | 向 `transport.serial.rx` 发布 1,000 条 375 字节事件，断言无损订阅收满并全部 drain |
 
 该用例的断言是结构性的（无损订阅不丢事件），不是计时，所以不受运行机器快慢影响。
-GPUI 列表虚拟化（`uniform_list`）与高吞吐渲染需在真机/发布包上按 UI 冒烟另行采集；
-旧 `egui` 时期的 50k 行 Fenwick 索引基线不再适用。
+GPUI 列表虚拟化（接收区/日志使用变高 `ListState`，等行高动态面板使用 `uniform_list`）
+与高吞吐渲染需在真机/发布包上按 UI 冒烟另行采集；旧 `egui` 时期的 50k 行 Fenwick
+索引基线不再适用。
 
 ### 2026-11-28 release 基线
 

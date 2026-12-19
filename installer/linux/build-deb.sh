@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
@@ -42,10 +43,17 @@ if [[ ! -x "$RELEASE_BINARY" ]]; then
 fi
 
 DIST_DIR="$REPO_ROOT/dist"
-STAGE_DIR="$DIST_DIR/${PACKAGE_NAME}-deb-root"
+mkdir -p "$DIST_DIR"
 OUTPUT_PATH="$DIST_DIR/${PACKAGE_NAME}_${VERSION}_${DEB_ARCH}.deb"
+# Build the staging tree on the native Linux filesystem: dpkg-deb requires
+# control directory permissions <=0775, which 9p/drvfs mounts cannot preserve.
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/${PACKAGE_NAME}-deb.XXXXXX")"
+chmod 0755 "$STAGE_DIR"
+cleanup() {
+    rm -rf -- "${STAGE_DIR:-}"
+}
+trap cleanup EXIT
 
-rm -rf -- "$STAGE_DIR"
 rm -f -- "$OUTPUT_PATH"
 
 install -Dm755 "$RELEASE_BINARY" \
@@ -73,11 +81,11 @@ install -d "$STAGE_DIR/usr/bin"
 ln -s "/usr/lib/hardware-workbench/$APP_NAME" \
     "$STAGE_DIR/usr/bin/$APP_NAME"
 
-mkdir -p "$STAGE_DIR/DEBIAN"
+install -d -m 0755 "$STAGE_DIR/DEBIAN"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@ARCH@/$DEB_ARCH/g" \
     "$SCRIPT_DIR/control.in" > "$STAGE_DIR/DEBIAN/control"
+chmod 0644 "$STAGE_DIR/DEBIAN/control"
 
 dpkg-deb --build --root-owner-group "$STAGE_DIR" "$OUTPUT_PATH" >/dev/null
-rm -rf -- "$STAGE_DIR"
 
 echo "Debian package created: $OUTPUT_PATH"
