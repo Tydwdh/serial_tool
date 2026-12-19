@@ -179,18 +179,23 @@ impl Showcase {
             .find(|port| port.id.as_str() == name)
             .map(|port| port_display_name(port, &self.settings.port_aliases))
             .unwrap_or_else(|| name.clone());
+        let restored = self.switch_selected_port(&name);
+        let note = if restored.is_some() {
+            "，已恢复串口配置"
+        } else {
+            ""
+        };
         if let Some(current) = current.filter(|current| current != &name && !already_open) {
             let _ = self.workbench.dispatch(AppCommand::Disconnect {
                 port: PortId::new(current.clone()),
             });
-            self.status_message = format!("已断开 {current}，已选择 {display}，点击“连接”打开");
+            self.status_message =
+                format!("已断开 {current}，已选择 {display}，点击“连接”打开{note}");
         } else if already_open {
-            self.status_message = format!("当前端口：{display}");
+            self.status_message = format!("当前端口：{display}{note}");
         } else {
-            self.status_message = format!("已选择端口 {display}，点击“连接”打开");
+            self.status_message = format!("已选择端口 {display}，点击“连接”打开{note}");
         }
-        self.selected_port = Some(name);
-        self.persist();
         cx.notify();
     }
 }

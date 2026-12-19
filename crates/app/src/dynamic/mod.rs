@@ -2,14 +2,17 @@
 
 pub mod ingest;
 mod render;
+mod render_terminal;
 mod render_widgets;
 mod schema;
+mod terminal;
 
 use crate::Showcase;
 use gpui::{AppContext, Context, Entity, px};
 use schema::{DynamicField, DynamicFieldKind, compact_number, parse_fields};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use terminal::TerminalState;
 use tool_core::{Direction, Event, LogLevel, Payload, topics};
 use tool_databus::{DataBus, Subscription, TopicFilter};
 use tool_ui::TextInput;
@@ -70,6 +73,7 @@ pub enum DynamicKind {
     Attitude(AttitudeState),
     Gauge(GaugeState),
     Table(TableState),
+    Terminal(TerminalState),
 }
 
 pub struct ChartState {
@@ -80,6 +84,7 @@ pub struct ChartState {
 pub struct FormState {
     pub fields: Vec<DynamicField>,
     pub auto_apply: bool,
+    pub show_apply: bool,
     pub inputs: HashMap<String, Entity<TextInput>>,
     input_cache: HashMap<String, String>,
 }
@@ -160,6 +165,7 @@ impl DynamicPanels {
         self.ingest_ui_events(cx, &mut tick);
         tick.changed |= self.ingest_data();
         tick.changed |= self.sync_form_inputs(cx);
+        tick.changed |= self.sync_terminal_inputs(cx);
         tick
     }
 
@@ -214,6 +220,18 @@ impl DynamicPanels {
                     input.set_text_silent(value.to_string(), cx);
                 });
             }
+            if form.auto_apply {
+                publish_form_changed(&self.bus, &panel.key, &form.fields);
+            }
+        }
+    }
+
+    pub fn select_list_option(&mut self, id: u64, field_id: &str, value: String) {
+        if let Some(panel) = self.panels.get_mut(&id)
+            && let DynamicKind::Form(form) = &mut panel.kind
+            && let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id)
+        {
+            field.value = Value::String(value);
             if form.auto_apply {
                 publish_form_changed(&self.bus, &panel.key, &form.fields);
             }

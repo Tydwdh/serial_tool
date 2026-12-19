@@ -9,6 +9,7 @@ pub(crate) fn main() {
     if handle_update_helper_args() {
         return;
     }
+    #[cfg(not(target_os = "linux"))]
     if apply_pending_update_before_startup() {
         return;
     }
@@ -57,6 +58,7 @@ fn check_update_once() {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn apply_pending_update_before_startup() -> bool {
     let exe_path = std::env::current_exe().unwrap_or_default();
     match tool_updater::apply_pending_update(&exe_path) {
@@ -95,6 +97,7 @@ fn run_gpui() {
             KeyBinding::new("enter", Enter, Some("TextInput")),
             KeyBinding::new("ctrl-enter", Submit, Some("TextInput")),
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
+            KeyBinding::new("escape", Escape, Some("TextInput")),
         ]);
         cx.open_window(
             WindowOptions {

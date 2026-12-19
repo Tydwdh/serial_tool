@@ -63,17 +63,12 @@ impl Showcase {
     }
 
     fn history_entries(&self, cx: &Context<Self>) -> Vec<String> {
-        let query = self
-            .sender_history_search
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let query = search::SearchQuery::new(self.sender_history_search.read(cx).value(), false);
         self.settings
             .send_history
             .iter()
             .rev()
-            .filter(|item| query.is_empty() || item.to_lowercase().contains(&query))
+            .filter(|item| query.is_empty() || query.matches(item))
             .cloned()
             .collect()
     }

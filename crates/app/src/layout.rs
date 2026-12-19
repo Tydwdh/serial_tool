@@ -19,6 +19,9 @@ use crate::dock::DockTree;
 #[cfg(test)]
 use crate::dock::PanelKind;
 
+/// GPUI 工作区配置当前 schema 版本。
+pub const SCHEMA_VERSION: u32 = 1;
+
 /// 顶栏高度（px）。
 pub const TOP_BAR_HEIGHT: f32 = 56.0;
 /// 状态栏高度（px）。
@@ -121,6 +124,9 @@ impl WindowGeometry {
 /// 可持久化的布局快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutState {
+    /// 配置 schema 版本；写入时使用当前版本，读取未来版本时只读保护。
+    #[serde(default)]
+    pub schema_version: u32,
     /// 主区域占可用高度的比例，范围为 `MIN_MAIN_RATIO..=MAX_MAIN_RATIO`。
     #[serde(default = "default_ratio")]
     pub main_ratio: f32,
@@ -136,6 +142,9 @@ pub struct LayoutState {
     /// 上次窗口位置与尺寸；缺失时由平台居中打开默认尺寸。
     #[serde(default)]
     pub window: Option<WindowGeometry>,
+    /// 来自更高版本配置时为 true：本次以默认值运行，但绝不写回原文件。
+    #[serde(skip)]
+    pub read_only: bool,
 }
 
 fn default_ratio() -> f32 {
@@ -149,11 +158,13 @@ fn default_true() -> bool {
 impl Default for LayoutState {
     fn default() -> Self {
         Self {
+            schema_version: SCHEMA_VERSION,
             main_ratio: DEFAULT_MAIN_RATIO,
             sender_visible: true,
             dock: DockTree::default(),
             settings: AppSettings::default(),
             window: None,
+            read_only: false,
         }
     }
 }
@@ -166,6 +177,7 @@ impl LayoutState {
         } else {
             DEFAULT_MAIN_RATIO
         };
+        self.schema_version = SCHEMA_VERSION;
         self.main_ratio = ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO);
         self.dock = self.dock.sanitized();
         self.settings = self.settings.sanitized();
@@ -243,7 +255,18 @@ pub fn layout_path() -> PathBuf {
         .join("gpui-workspace.json")
 }
 
-/// 读取并清洗布局；文件不存在、JSON 损坏或权限失败都返回默认布局。
+fn quarantine_layout(path: &Path, reason: &str) {
+    match tool_core::config::quarantine_corrupt_file(path) {
+        Ok(Some(backup)) => {
+            log::warn!("GPUI 配置损坏（{reason}），已隔离到 {}", backup.display());
+        }
+        Ok(None) => {}
+        Err(error) => log::warn!("隔离损坏的 GPUI 配置失败：{error}"),
+    }
+}
+
+/// 读取并清洗布局；JSON 损坏时隔离为 `.corrupt-*.backup` 并回落默认。
+/// 更高 schema 版本的文件按只读处理，保留原文件不覆盖。
 /// 加载 GPUI 工作区；首次运行时从旧 `workspace.json` 迁移可识别字段与 Dock 布局。
 pub fn load_layout_with_legacy() -> LayoutState {
     let path = layout_path();
@@ -260,10 +283,13 @@ pub fn load_layout_with_legacy() -> LayoutState {
         settings: AppSettings::from_legacy_workspace(&legacy),
         ..LayoutState::default()
     };
-    if let Some((dock, sender_visible)) = DockTree::from_legacy_workspace(&legacy) {
+    if let Some((dock, sender_visible, main_ratio)) = DockTree::from_legacy_workspace(&legacy) {
         state.dock = dock;
         if let Some(visible) = sender_visible {
             state.sender_visible = visible;
+        }
+        if let Some(ratio) = main_ratio {
+            state.main_ratio = ratio;
         }
     }
     state.sanitized()
@@ -273,29 +299,50 @@ pub fn load_layout(path: &Path) -> LayoutState {
     let Ok(text) = fs::read_to_string(path) else {
         return LayoutState::default();
     };
-    match serde_json::from_str::<LayoutState>(&text) {
-        Ok(state) => state.sanitized(),
-        Err(_) => LayoutState::default(),
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        quarantine_layout(path, "JSON 解析失败");
+        return LayoutState::default();
+    };
+    let Some(object) = value.as_object() else {
+        quarantine_layout(path, "根节点不是 JSON 对象");
+        return LayoutState::default();
+    };
+    let version = tool_core::config::declared_schema_version(object).unwrap_or(0);
+    if version > SCHEMA_VERSION {
+        log::warn!(
+            "GPUI 配置版本 {version} 高于当前支持的 {SCHEMA_VERSION}，以只读模式使用默认布局：{}",
+            path.display()
+        );
+        return LayoutState {
+            read_only: true,
+            ..Default::default()
+        };
+    }
+    match serde_json::from_value::<LayoutState>(value) {
+        Ok(mut state) => {
+            state = state.sanitized();
+            state.dock = state.dock.without_plugin_panels();
+            state
+        }
+        Err(error) => {
+            quarantine_layout(path, &format!("配置字段无效：{error}"));
+            LayoutState::default()
+        }
     }
 }
 
-/// 原子写入布局：先写同目录临时文件，再替换目标文件。
+/// 原子写入布局：先写同目录临时文件，备份旧文件后替换目标文件。
 pub fn save_layout(path: &Path, state: &LayoutState) -> std::io::Result<()> {
+    if state.read_only {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "更高版本的配置文件为只读，拒绝覆盖",
+        ));
+    }
     let state = state.clone().sanitized();
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(&state)
+    let text = serde_json::to_string_pretty(&state)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    fs::write(&tmp, bytes)?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::copy(&tmp, path)?;
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(())
+    tool_core::config::atomic_write_text(path, &text).map_err(std::io::Error::other)
 }
 
 #[cfg(test)]
@@ -328,8 +375,6 @@ mod tests {
         let mut state = LayoutState {
             main_ratio: 0.58,
             sender_visible: true,
-            dock: DockTree::default(),
-            settings: AppSettings::default(),
             window: Some(WindowGeometry {
                 x: 120.0,
                 y: 80.0,
@@ -337,6 +382,7 @@ mod tests {
                 height: 900.0,
                 maximized: false,
             }),
+            ..Default::default()
         };
         state.dock.drop_tab(
             crate::dock::TabDrag {
@@ -356,10 +402,81 @@ mod tests {
         let missing = temp_path("missing");
         assert_eq!(load_layout(&missing), LayoutState::default());
 
-        let corrupt = temp_path("corrupt");
+        let corrupt = temp_path("corrupt-file.json");
         fs::write(&corrupt, b"{ not valid json").expect("fixture write");
         assert_eq!(load_layout(&corrupt), LayoutState::default());
-        let _ = fs::remove_file(corrupt);
+        assert!(!corrupt.exists(), "损坏文件必须被移走隔离");
+        let prefix = format!(
+            "{}.corrupt-",
+            corrupt.file_name().unwrap().to_string_lossy()
+        );
+        let backup = corrupt
+            .parent()
+            .unwrap()
+            .read_dir()
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            })
+            .expect("corrupt quarantine backup");
+        assert!(backup.to_string_lossy().ends_with(".backup"));
+        assert_eq!(
+            fs::read_to_string(&backup).unwrap(),
+            "{ not valid json",
+            "隔离副本必须保留原内容"
+        );
+        let _ = fs::remove_file(backup);
+    }
+
+    #[test]
+    fn save_creates_backup_before_overwriting() {
+        let path = temp_path("backup.json");
+        let first = LayoutState {
+            main_ratio: 0.51,
+            ..Default::default()
+        };
+        save_layout(&path, &first).expect("first save");
+        let backup = path.with_extension("json.backup");
+        assert!(!backup.exists(), "首次保存没有旧文件可备份");
+
+        let second = LayoutState {
+            main_ratio: 0.64,
+            ..Default::default()
+        };
+        save_layout(&path, &second).expect("second save");
+        let backup_text = fs::read_to_string(&backup).expect("backup written");
+        let backup_state: LayoutState = serde_json::from_str(&backup_text).expect("backup JSON");
+        assert_eq!(backup_state.main_ratio, 0.51);
+        assert_eq!(load_layout(&path).main_ratio, 0.64);
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(backup);
+    }
+
+    #[test]
+    fn future_schema_is_read_only_and_never_overwritten() {
+        let path = temp_path("future.json");
+        let original = r#"{"schema_version": 999, "main_ratio": 0.5, "future_data": true}"#;
+        fs::write(&path, original).expect("fixture write");
+        let state = load_layout(&path);
+        assert!(state.read_only);
+        assert_eq!(state.main_ratio, DEFAULT_MAIN_RATIO);
+        assert!(save_layout(&path, &state).is_err(), "只读布局必须拒绝写回");
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_version_key_is_accepted_as_schema() {
+        let path = temp_path("v0.json");
+        fs::write(&path, r#"{"version": 0, "main_ratio": 0.6}"#).expect("fixture write");
+        let state = load_layout(&path);
+        assert!(!state.read_only);
+        assert_eq!(state.schema_version, SCHEMA_VERSION);
+        assert_eq!(state.main_ratio, 0.6);
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -367,9 +484,7 @@ mod tests {
         let state = LayoutState {
             main_ratio: 99.0,
             sender_visible: false,
-            dock: DockTree::default(),
-            settings: AppSettings::default(),
-            window: None,
+            ..Default::default()
         }
         .sanitized();
         assert_eq!(state.main_ratio, MAX_MAIN_RATIO);
@@ -378,9 +493,7 @@ mod tests {
         let nan = LayoutState {
             main_ratio: f32::NAN,
             sender_visible: true,
-            dock: DockTree::default(),
-            settings: AppSettings::default(),
-            window: None,
+            ..Default::default()
         }
         .sanitized();
         assert_eq!(nan.main_ratio, DEFAULT_MAIN_RATIO);

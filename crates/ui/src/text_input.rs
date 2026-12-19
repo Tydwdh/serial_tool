@@ -14,8 +14,13 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::theme;
 
 mod element;
+mod helpers;
 mod scroll;
 use element::TextElement;
+use helpers::{
+    cursor_at_first_line, cursor_at_last_line, line_index_for_offset, line_ranges, normalize_paste,
+    scroll_line_for_cursor, visible_rows_for_height,
+};
 
 actions!(
     text_input,
@@ -37,6 +42,7 @@ actions!(
         Copy,
         Enter,
         Submit,
+        Escape,
     ]
 );
 
@@ -59,6 +65,7 @@ pub struct TextInput {
     is_selecting: bool,
     multiline: bool,
     max_lines: usize,
+    masked: bool,
     text_size: Pixels,
     line_height: Pixels,
     font: Font,
@@ -68,6 +75,11 @@ pub struct TextInput {
     selection_color: Hsla,
     scrollbar_color: Hsla,
     submit_count: u64,
+    submit_on_enter: bool,
+    history_navigation: bool,
+    history_up_count: u64,
+    history_down_count: u64,
+    escape_count: u64,
 }
 
 impl TextInput {
@@ -92,6 +104,7 @@ impl TextInput {
             is_selecting: false,
             multiline: false,
             max_lines: 1,
+            masked: false,
             text_size: px(12.),
             line_height: px(20.),
             font: theme::ui_font(FontWeight::NORMAL),
@@ -101,6 +114,11 @@ impl TextInput {
             selection_color: theme::accent_with_alpha(0.28).into(),
             scrollbar_color: theme::c(theme::TEXT_MUTED).into(),
             submit_count: 0,
+            submit_on_enter: false,
+            history_navigation: false,
+            history_up_count: 0,
+            history_down_count: 0,
+            escape_count: 0,
         }
     }
 
@@ -117,6 +135,12 @@ impl TextInput {
 
     pub fn max_lines(mut self, max_lines: usize) -> Self {
         self.max_lines = max_lines.max(1);
+        self
+    }
+
+    /// 以等字节宽度的圆点遮蔽显示，但保留真实内容供表单读取。
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
         self
     }
 
@@ -176,7 +200,32 @@ impl TextInput {
         self.submit_count
     }
 
+    /// 单行输入按 Enter 直接触发提交计数，而不是插入内容。
+    pub fn submit_on_enter(mut self) -> Self {
+        self.submit_on_enter = true;
+        self
+    }
+
+    /// Up/Down 不再移动单行光标，而是递增历史翻页计数供宿主轮询。
+    pub fn history_navigation(mut self) -> Self {
+        self.history_navigation = true;
+        self
+    }
+
+    pub fn history_up_count(&self) -> u64 {
+        self.history_up_count
+    }
+
+    pub fn history_down_count(&self) -> u64 {
+        self.history_down_count
+    }
+
     fn enter(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submit_on_enter && !self.multiline {
+            self.submit_count = self.submit_count.wrapping_add(1);
+            cx.notify();
+            return;
+        }
         if self.multiline {
             self.replace_text_in_range(None, "\n", window, cx);
         }
@@ -229,10 +278,24 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_navigation
+            && cursor_at_first_line(&self.content, self.cursor_offset(), self.multiline)
+        {
+            self.history_up_count = self.history_up_count.wrapping_add(1);
+            cx.notify();
+            return;
+        }
         self.move_vertical(-1, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_navigation
+            && cursor_at_last_line(&self.content, self.cursor_offset(), self.multiline)
+        {
+            self.history_down_count = self.history_down_count.wrapping_add(1);
+            cx.notify();
+            return;
+        }
         self.move_vertical(1, window, cx);
     }
 
@@ -709,6 +772,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::escape))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -725,56 +789,6 @@ impl Render for TextInput {
                     .child(TextElement { input: cx.entity() }),
             )
     }
-}
-
-fn normalize_paste(text: &str, multiline: bool) -> String {
-    if multiline {
-        text.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        text.replace("\r\n", " ").replace(['\n', '\r'], " ")
-    }
-}
-
-fn visible_rows_for_height(height: Pixels, line_height: Pixels) -> usize {
-    let line_height = line_height.as_f32();
-    if !line_height.is_finite() || line_height <= 0.0 {
-        return 1;
-    }
-    let ratio = height.as_f32() / line_height;
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return 1;
-    }
-    ((ratio + 0.001).floor() as usize).max(1)
-}
-
-fn scroll_line_for_cursor(cursor_line: usize, line_count: usize, visible_rows: usize) -> usize {
-    if visible_rows == 0 || line_count <= visible_rows {
-        return 0;
-    }
-    let max_scroll = line_count - visible_rows;
-    cursor_line.saturating_sub(visible_rows - 1).min(max_scroll)
-}
-
-fn line_ranges(content: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for (index, byte) in content.bytes().enumerate() {
-        if byte == b'\n' {
-            ranges.push(start..index);
-            start = index + 1;
-        }
-    }
-    ranges.push(start..content.len());
-    ranges
-}
-
-fn line_index_for_offset(ranges: &[Range<usize>], offset: usize) -> usize {
-    for (index, range) in ranges.iter().enumerate() {
-        if offset <= range.end {
-            return index;
-        }
-    }
-    ranges.len().saturating_sub(1)
 }
 
 impl Focusable for TextInput {

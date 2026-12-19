@@ -502,6 +502,9 @@ impl Showcase {
         let _ = self.workbench.dispatch(AppCommand::RemoveNetworkPort {
             port: PortId::new(remove_name.to_owned()),
         });
+        let _ = self.workbench.dispatch(AppCommand::Disconnect {
+            port: PortId::new(remove_name.to_owned()),
+        });
         let _ = self.workbench.dispatch(AppCommand::RefreshPorts);
         self.status_message = format!("已移除 {remove_name}");
         cx.notify();

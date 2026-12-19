@@ -49,6 +49,7 @@ pub enum DynamicFieldKind {
     Label,
     // ── v0.3 新增 ──
     Serial,
+    List,
 }
 
 #[derive(Debug, Clone)]
@@ -84,7 +85,8 @@ fn fallback_field_value(kind: DynamicFieldKind, options: &[FieldOption]) -> Valu
         DynamicFieldKind::Boolean
         | DynamicFieldKind::Button
         | DynamicFieldKind::Separator
-        | DynamicFieldKind::Label => Value::String(String::new()),
+        | DynamicFieldKind::Label
+        | DynamicFieldKind::List => Value::String(String::new()),
         // 其余类型（text/select/serial…）默认取第一个选项，没有选项时同样为空串
         _ => match options.first() {
             Some(option) => Value::String(option.value.clone()),
@@ -228,6 +230,7 @@ mod tests {
             {"id": "b", "kind": "checkbox"},
             {"id": "c", "kind": "dropdown"},
             {"id": "d", "kind": "comport"},
+            {"id": "f", "kind": "list"},
             {"id": "e", "kind": "unknown-kind"}
         ])))
         .unwrap();
@@ -235,8 +238,9 @@ mod tests {
         assert_eq!(fields[1].kind, DynamicFieldKind::Boolean);
         assert_eq!(fields[2].kind, DynamicFieldKind::Select);
         assert_eq!(fields[3].kind, DynamicFieldKind::Serial);
+        assert_eq!(fields[4].kind, DynamicFieldKind::List);
         // 未知 kind fallback 为 Text
-        assert_eq!(fields[4].kind, DynamicFieldKind::Text);
+        assert_eq!(fields[5].kind, DynamicFieldKind::Text);
     }
 
     #[test]

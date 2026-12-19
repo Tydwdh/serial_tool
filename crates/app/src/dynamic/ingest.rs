@@ -28,6 +28,15 @@ impl DynamicPanels {
             topics::UI_FORM_SET_VISIBLE => {
                 tick.changed |= self.apply_field_update(event, FieldOp::Visible, cx);
             }
+            topics::UI_FORM_SET_OPTIONS => {
+                tick.changed |= self.apply_options_update(event);
+            }
+            topics::UI_TERMINAL_WRITE => {
+                tick.changed |= self.apply_terminal_write(event);
+            }
+            topics::UI_TERMINAL_CLEAR => {
+                tick.changed |= self.apply_terminal_clear(event);
+            }
             topics::UI_FORM_FILE_SELECTED => {
                 tick.changed |= self.apply_file_selected(event);
             }
@@ -131,6 +140,7 @@ impl DynamicPanels {
             "attitude" | "attitude3d" => Ok(self.build_attitude_kind(object)),
             "gauge" => Ok(self.build_gauge_kind(object)),
             "table" => Ok(Self::build_table_kind(object)),
+            "terminal" => Ok(self.build_terminal_kind(object, cx)),
             other => Err(format!("不支持的动态面板类型 '{other}'")),
         }
     }
@@ -161,6 +171,10 @@ impl DynamicPanels {
             .get("auto_apply")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let show_apply = object
+            .get("show_apply")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         let mut inputs = HashMap::new();
         let mut cache = HashMap::new();
         for field in &fields {
@@ -186,9 +200,31 @@ impl DynamicPanels {
         Ok(DynamicKind::Form(FormState {
             fields,
             auto_apply,
+            show_apply,
             inputs,
             input_cache: cache,
         }))
+    }
+
+    fn build_terminal_kind(
+        &self,
+        object: &Map<String, Value>,
+        cx: &mut Context<Showcase>,
+    ) -> DynamicKind {
+        let prompt = object
+            .get("prompt")
+            .and_then(Value::as_str)
+            .filter(|prompt| !prompt.is_empty())
+            .unwrap_or("#")
+            .to_owned();
+        let input = cx.new(|cx| {
+            TextInput::new("输入命令，Enter 执行", "", cx)
+                .mono()
+                .font_size(px(12.))
+                .submit_on_enter()
+                .history_navigation()
+        });
+        DynamicKind::Terminal(TerminalState::new(prompt, input))
     }
 
     fn build_attitude_kind(&self, object: &Map<String, Value>) -> DynamicKind {
@@ -312,6 +348,12 @@ impl DynamicPanels {
                     result = true;
                 }
             }
+            (DynamicKind::Terminal(terminal), FieldOp::Set) if field_id == "prompt" => {
+                if let Some(prompt) = new_value.as_str().filter(|prompt| !prompt.is_empty()) {
+                    terminal.prompt = prompt.to_owned();
+                    result = true;
+                }
+            }
             _ => {}
         }
         result
@@ -362,8 +404,94 @@ impl DynamicPanels {
                 }
                 true
             }
+            DynamicKind::Terminal(terminal) => {
+                if let Some(prompt) = values
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .filter(|prompt| !prompt.is_empty())
+                {
+                    terminal.prompt = prompt.to_owned();
+                    true
+                } else {
+                    false
+                }
+            }
             _ => false,
         }
+    }
+
+    fn apply_options_update(&mut self, event: Event) -> bool {
+        let source = event.source.clone();
+        let Payload::Json(value) = event.payload else {
+            return false;
+        };
+        let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
+        let field_id = value.get("field_id").and_then(Value::as_str).unwrap_or("");
+        if !self.is_allowed(panel_id, &source) {
+            return false;
+        }
+        let options_value = value
+            .get("options")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+        let options = match super::schema::parse_options(Some(&options_value)) {
+            Ok(options) => options,
+            Err(error) => {
+                self.report_error(format!("更新选项失败：{error}"));
+                return false;
+            }
+        };
+        let id = panel_hash(panel_id);
+        let Some(panel) = self.panels.get_mut(&id) else {
+            return false;
+        };
+        let DynamicKind::Form(form) = &mut panel.kind else {
+            return false;
+        };
+        let Some(field) = form.fields.iter_mut().find(|field| field.id == field_id) else {
+            return false;
+        };
+        field.options = options;
+        true
+    }
+
+    fn terminal_panel_mut(&mut self, panel_id: &str, source: &str) -> Option<&mut TerminalState> {
+        if !self.is_allowed(panel_id, source) {
+            return None;
+        }
+        let id = panel_hash(panel_id);
+        let panel = self.panels.get_mut(&id)?;
+        let DynamicKind::Terminal(terminal) = &mut panel.kind else {
+            return None;
+        };
+        Some(terminal)
+    }
+
+    fn apply_terminal_write(&mut self, event: Event) -> bool {
+        let source = event.source.clone();
+        let Payload::Json(value) = event.payload else {
+            return false;
+        };
+        let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
+        let text = value.get("text").and_then(Value::as_str).unwrap_or("");
+        let Some(terminal) = self.terminal_panel_mut(panel_id, &source) else {
+            return false;
+        };
+        terminal.write(text);
+        true
+    }
+
+    fn apply_terminal_clear(&mut self, event: Event) -> bool {
+        let source = event.source.clone();
+        let Payload::Json(value) = event.payload else {
+            return false;
+        };
+        let panel_id = value.get("panel_id").and_then(Value::as_str).unwrap_or("");
+        let Some(terminal) = self.terminal_panel_mut(panel_id, &source) else {
+            return false;
+        };
+        terminal.clear();
+        true
     }
 
     fn apply_file_selected(&mut self, event: Event) -> bool {

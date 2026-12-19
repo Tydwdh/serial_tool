@@ -4,11 +4,97 @@ impl Showcase {
     pub(crate) fn sync_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         changed |= self.sync_sender_enter(cx);
+        changed |= self.sync_sender_history_keys(cx);
         changed |= self.sync_search_inputs(cx);
         changed |= self.sync_network_inputs(cx);
         changed |= self.sync_limits_and_exports();
         changed |= self.sync_plugin_setting_inputs(cx);
         changed
+    }
+
+    fn sync_sender_history_keys(&mut self, cx: &mut Context<Self>) -> bool {
+        let input = self.sender.input.clone();
+        let ups = input.read(cx).history_up_count();
+        let downs = input.read(cx).history_down_count();
+        let mut text = input.read(cx).value().to_owned();
+        if ups == self.sender.seen_history_up
+            && downs == self.sender.seen_history_down
+            && self
+                .sender
+                .history_recalled_text
+                .as_deref()
+                .is_some_and(|recalled| recalled != text)
+        {
+            self.sender.history_index = None;
+            self.sender.history_recalled_text = None;
+            self.sender.history_saved_input.clear();
+            return false;
+        }
+        let mut changed = false;
+        if ups != self.sender.seen_history_up {
+            let delta = ups.wrapping_sub(self.sender.seen_history_up).min(64);
+            self.sender.seen_history_up = ups;
+            for _ in 0..delta {
+                let Some(recalled) = self.recall_older_send(&text) else {
+                    break;
+                };
+                text = recalled;
+                changed = true;
+            }
+        }
+        if downs != self.sender.seen_history_down {
+            let delta = downs.wrapping_sub(self.sender.seen_history_down).min(64);
+            self.sender.seen_history_down = downs;
+            for _ in 0..delta {
+                let Some(recalled) = self.recall_newer_send() else {
+                    break;
+                };
+                text = recalled;
+                changed = true;
+            }
+        }
+        if changed {
+            self.sender.history_recalled_text = Some(text.clone());
+            input.update(cx, |input, cx| input.set_text_silent(text.clone(), cx));
+        }
+        if text != self.sender.last_input {
+            self.sender.last_input = text;
+            if self.sender_error.take().is_some() {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn recall_older_send(&mut self, current: &str) -> Option<String> {
+        let len = self.settings.send_history.len();
+        if len == 0 {
+            return None;
+        }
+        let index = match self.sender.history_index {
+            None => {
+                self.sender.history_saved_input = current.to_owned();
+                0
+            }
+            Some(index) => (index + 1).min(len - 1),
+        };
+        self.sender.history_index = Some(index);
+        self.settings.send_history.get(len - 1 - index).cloned()
+    }
+
+    fn recall_newer_send(&mut self) -> Option<String> {
+        let len = self.settings.send_history.len();
+        match self.sender.history_index.take()? {
+            0 => Some(std::mem::take(&mut self.sender.history_saved_input)),
+            index => {
+                let next = index.saturating_sub(1);
+                self.sender.history_index = Some(next);
+                self.settings
+                    .send_history
+                    .get(len.saturating_sub(1 + next))
+                    .cloned()
+            }
+        }
     }
 
     fn sync_sender_enter(&mut self, cx: &Context<Self>) -> bool {
@@ -22,8 +108,46 @@ impl Showcase {
         true
     }
 
-    fn sync_search_inputs(&mut self, cx: &Context<Self>) -> bool {
+    fn sync_search_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let term_escape = self.term_search.read(cx).escape_count();
+        if term_escape != self.terminal.search_escape_seen {
+            self.terminal.search_escape_seen = term_escape;
+            if !self.terminal.query.is_empty() {
+                self.terminal.query.clear();
+                self.terminal.invalid_regex = false;
+                self.terminal.dirty_visible = true;
+                changed = true;
+            }
+            self.term_search
+                .update(cx, |input, cx| input.set_text_silent("", cx));
+        }
+        if self.terminal.search_reset_pending {
+            self.terminal.search_reset_pending = false;
+            self.terminal.query.clear();
+            self.term_search
+                .update(cx, |input, cx| input.set_text_silent("", cx));
+            changed = true;
+        }
+        let log_escape = self.log_search.read(cx).escape_count();
+        if log_escape != self.logs.search_escape_seen {
+            self.logs.search_escape_seen = log_escape;
+            if !self.logs.query.is_empty() {
+                self.logs.query.clear();
+                self.logs.invalid_regex = false;
+                self.logs.dirty_visible = true;
+                changed = true;
+            }
+            self.log_search
+                .update(cx, |input, cx| input.set_text_silent("", cx));
+        }
+        let history_escape = self.sender_history_search.read(cx).escape_count();
+        if history_escape != self.sender.search_escape_seen {
+            self.sender.search_escape_seen = history_escape;
+            self.sender_history_search
+                .update(cx, |input, cx| input.set_text_silent("", cx));
+            changed = true;
+        }
         let term_query = self.term_search.read(cx).value().to_owned();
         if term_query != self.terminal.query {
             self.terminal.set_query(term_query);
@@ -324,15 +448,13 @@ impl Showcase {
         let Some(port) = self.connected_port() else {
             return Err("未连接端口，无法发送".to_owned());
         };
+        self.sender_validate_input(cx)?;
         let text = self.sender.input.read(cx).value().to_owned();
-        if text.trim().is_empty() {
-            return Err("发送内容为空".to_owned());
-        }
         let command = if self.sender.hex_mode {
             AppCommand::SendHex {
                 port: PortId::new(port),
                 hex: text.clone(),
-                strict: true,
+                strict: self.sender.hex_strict,
             }
         } else {
             AppCommand::SendText {
@@ -370,10 +492,13 @@ impl Showcase {
         }
         self.settings.send_history.retain(|entry| entry != &text);
         self.settings.send_history.push(text);
-        if self.settings.send_history.len() > MAX_SEND_HISTORY {
-            let excess = self.settings.send_history.len() - MAX_SEND_HISTORY;
+        if self.settings.send_history.len() > config::MAX_SEND_HISTORY {
+            let excess = self.settings.send_history.len() - config::MAX_SEND_HISTORY;
             self.settings.send_history.drain(0..excess);
         }
+        self.sender.history_index = None;
+        self.sender.history_recalled_text = None;
+        self.sender.history_saved_input.clear();
         self.persist();
     }
 

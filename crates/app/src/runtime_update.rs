@@ -268,18 +268,4 @@ impl Showcase {
         }
         std::process::exit(0);
     }
-
-    pub(crate) fn apply_theme_and_persist(&mut self, choice: &str) {
-        match apply_theme_choice(choice) {
-            Ok(()) => {
-                self.settings.theme_path = Some(choice.to_owned());
-                self.terminal_invalidate_text_metrics();
-                self.status_message = format!("已应用主题：{choice}");
-                self.persist();
-            }
-            Err(error) => {
-                self.status_message = format!("加载主题失败：{error}");
-            }
-        }
-    }
 }

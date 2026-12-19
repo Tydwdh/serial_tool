@@ -1,62 +1,116 @@
 use super::*;
+use gpui::{HighlightStyle, StyledText};
 
 const LOG_NAV_HIGHLIGHT_DURATION: f32 = 1.5;
 const LOG_NAV_HIGHLIGHT_FADE: f32 = 0.3;
 
+fn logs_metrics_canvas(
+    list_height: Rc<Cell<f32>>,
+    list_width: Rc<Cell<f32>>,
+    scroll: ListState,
+    weak: gpui::WeakEntity<Showcase>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let height = bounds.size.height.as_f32();
+            let width = bounds.size.width.as_f32();
+            let mut changed = false;
+            if (list_height.get() - height).abs() > 0.5 {
+                list_height.set(height);
+                changed = true;
+            }
+            if (list_width.get() - width).abs() > 0.5 {
+                list_width.set(width);
+                scroll.remeasure();
+                changed = true;
+            }
+            if changed {
+                let weak = weak.clone();
+                window.on_next_frame(move |_, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 impl Showcase {
     pub(crate) fn logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let list_area = self.logs_list_area(cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .child(self.logs_toolbar(cx))
+            .child(self.logs_header())
+            .child(list_area)
+            .when_some(self.logs.ctx_menu, |el, menu| {
+                el.child(self.logs_context_menu_popover(menu, cx))
+            })
+    }
+
+    fn logs_list_area(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.logs.visible.len();
         let list_height = self.logs.list_height.clone();
+        let list_width = self.logs.list_width.clone();
         let weak = cx.weak_entity();
         let mut list_area = div()
             .id("logs-list")
             .role(Role::List)
             .aria_label("系统日志")
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _, cx| {
+                    this.logs_mouse_up(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    if let Some(focus) = this.logs.focus.clone() {
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                    this.logs_right_click_blank(event.position, cx);
+                }),
+            )
             .relative()
             .flex()
             .flex_col()
             .flex_1()
             .w_full()
             .min_h(px(0.))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let height = bounds.size.height.as_f32();
-                        if (list_height.get() - height).abs() > 0.5 {
-                            list_height.set(height);
-                            let weak = weak.clone();
-                            window.on_next_frame(move |_, cx| {
-                                let _ = weak.update(cx, |_, cx| cx.notify());
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            );
+            .child(logs_metrics_canvas(
+                list_height,
+                list_width,
+                self.logs.scroll.clone(),
+                weak.clone(),
+            ));
         if count > 0 {
+            let weak = cx.weak_entity();
+            let scroll = self.logs.scroll.clone();
             list_area = list_area.child(
-                uniform_list(
-                    "hardware-log-list",
-                    count,
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        let mut rows = Vec::with_capacity(range.len().min(96));
-                        for index in range {
-                            let Some(row_index) = this.logs.visible.get(index).copied() else {
-                                break;
-                            };
-                            let Some(row) = this.logs.rows.get(row_index) else {
-                                break;
-                            };
-                            rows.push(this.logs_row(index, row, cx));
-                        }
-                        rows
-                    }),
-                )
-                .track_scroll(&self.logs.scroll)
-                .w_full()
-                .h(px(self.logs.list_height.get())),
+                list(scroll, move |index, _window, cx| {
+                    let weak_for_row = weak.clone();
+                    weak.read_with(cx, |this, _| {
+                        let Some(row_index) = this.logs.visible.get(index).copied() else {
+                            return div().into_any_element();
+                        };
+                        let Some(row) = this.logs.rows.get(row_index) else {
+                            return div().into_any_element();
+                        };
+                        this.logs_row(index, row, weak_for_row.clone())
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+                })
+                .flex_1()
+                .min_h(px(0.))
+                .w_full(),
             );
         } else {
             list_area = list_area.child(self.logs_empty_state());
@@ -67,20 +121,10 @@ impl Showcase {
                 .on_key_down(cx.listener(Self::logs_key_down))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.logs.selection.end_pointer();
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, _, cx| this.logs_mouse_up(cx)),
                 );
         }
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h(px(0.))
-            .child(self.logs_toolbar(cx))
-            .child(self.logs_header())
-            .child(list_area)
+        list_area
     }
 
     fn logs_empty_state(&self) -> Div {
@@ -92,8 +136,6 @@ impl Showcase {
     }
 
     fn logs_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let filter = self.logs.filter;
-        let selected_count = self.logs.selection.selected_count();
         div()
             .flex()
             .flex_wrap()
@@ -104,30 +146,65 @@ impl Showcase {
             .flex_shrink_0()
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .children(
-                [
-                    (LogFilter::All, "log-all", "全部"),
-                    (LogFilter::Info, "log-info", "INFO"),
-                    (LogFilter::Warn, "log-warn", "WARN"),
-                    (LogFilter::Error, "log-error", "ERROR"),
-                ]
-                .into_iter()
-                .map(|(option, id, label)| {
-                    chip(
-                        id,
-                        label,
-                        filter == option,
-                        cx.listener(move |this, _, _, cx| {
-                            this.logs.filter = option;
-                            this.logs.dirty_visible = true;
-                            this.logs.rebuild_visible();
-                            cx.notify();
-                        }),
-                    )
-                }),
-            )
+            .child(self.logs_level_filter(cx))
+            .child(self.logs_search_controls(cx))
+            .child(div().flex_1())
+            .child(self.logs_toolbar_actions(cx))
+    }
+
+    fn logs_level_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.logs.filter;
+        div().flex().items_center().gap(px(2.)).children(
+            [
+                (LogFilter::Trace, "log-trace", "TRACE"),
+                (LogFilter::Debug, "log-debug", "DEBUG"),
+                (LogFilter::Info, "log-info", "INFO"),
+                (LogFilter::Warn, "log-warn", "WARN"),
+                (LogFilter::Error, "log-error", "ERROR"),
+            ]
+            .into_iter()
+            .map(|(option, id, label)| {
+                chip(
+                    id,
+                    label,
+                    filter == option,
+                    cx.listener(move |this, _, _, cx| {
+                        this.logs.filter = option;
+                        this.logs.dirty_visible = true;
+                        this.logs.rebuild_visible();
+                        cx.notify();
+                    }),
+                )
+            }),
+        )
+    }
+
+    fn logs_search_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(self.logs_search_box(cx))
+            .child(chip(
+                "log-case",
+                "Aa",
+                self.logs.case_sensitive,
+                cx.listener(|this, _, _, cx| {
+                    this.logs.case_sensitive = !this.logs.case_sensitive;
+                    this.logs.dirty_visible = true;
+                    this.logs.rebuild_visible();
+                    cx.notify();
+                }),
+            ))
             .child(self.logs_source_toggle_chip(cx))
+            .when(self.logs.invalid_regex, |el| {
+                el.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(tool_ui::theme::c(AMBER))
+                        .child("正则无效，已按字面量"),
+                )
+            })
             .when(
                 !self.logs.query.is_empty() || self.logs.source_filter.is_some(),
                 |el| {
@@ -138,7 +215,14 @@ impl Showcase {
                     ))
                 },
             )
-            .child(div().flex_1())
+    }
+
+    fn logs_toolbar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected_count = self.logs.selection.selected_count();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(self.logs_follow_chip(cx))
             .child(self.logs_export_chip(cx))
             .when(self.log_export_menu, |el| {
@@ -197,7 +281,10 @@ impl Showcase {
 
     pub(crate) fn logs_clear_filters(&mut self, cx: &mut Context<Self>) {
         self.logs.query.clear();
+        self.logs.case_sensitive = false;
+        self.logs.invalid_regex = false;
         self.logs.source_filter = None;
+        self.logs.message_selection.clear();
         self.logs.dirty_visible = true;
         self.logs.rebuild_visible();
         self.logs.source_menu = false;
@@ -213,7 +300,9 @@ impl Showcase {
         self.logs.source_filter = None;
         self.logs.dirty_visible = true;
         self.logs.auto_follow = false;
+        self.logs.follow_paused_by_scroll = false;
         self.logs.selection.clear();
+        self.logs.message_selection.clear();
         self.logs.selection.end_pointer();
         self.logs.source_menu = false;
         self.log_export_menu = false;
@@ -228,9 +317,7 @@ impl Showcase {
                 .is_some_and(|row| row.id == row_id)
         });
         if let Some(position) = position {
-            self.logs
-                .scroll
-                .scroll_to_item_strict(position, gpui::ScrollStrategy::Center);
+            self.logs.scroll.scroll_to_reveal_item(position);
             self.logs.nav_highlight = Some((row_id, Instant::now()));
         } else {
             self.logs.nav_highlight = None;
@@ -286,14 +373,20 @@ impl Showcase {
         let control = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         match (event.keystroke.key.as_str(), control) {
             ("a", true) => {
+                self.logs.message_selection.clear();
                 self.logs.selection.select_all();
                 let count = self.logs.selection.selected_count();
                 self.status_message = format!("已选择 {count} 行系统日志");
                 cx.notify();
             }
-            ("c", true) => self.logs_copy_selection(cx),
+            ("c", true) => self.logs_copy_shortcut(cx),
             ("escape", _) => {
                 self.logs.selection.clear();
+                self.logs.message_selection.clear();
+                self.logs.clear_armed_at = None;
+                self.logs.source_menu = false;
+                self.log_export_menu = false;
+                self.logs.ctx_menu = None;
                 cx.notify();
             }
             _ => {}
@@ -325,7 +418,7 @@ impl Showcase {
         cx.notify();
     }
 
-    fn logs_selected_rows(&self) -> Vec<&LogRow> {
+    pub(crate) fn logs_selected_rows(&self) -> Vec<&LogRow> {
         let mut rows = Vec::new();
         for (position, key) in self.logs.selection.row_keys.iter().enumerate() {
             if !self.logs.selection.is_selected(*key) {
@@ -342,6 +435,10 @@ impl Showcase {
 
     fn logs_search_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("log-search-box")
+            .tooltip(tooltip_view(
+                search::SearchQuery::hover_hint(self.logs.invalid_regex).to_owned(),
+            ))
             .flex()
             .items_center()
             .w(px(196.))
@@ -418,6 +515,7 @@ impl Showcase {
                         this.logs.dirty_visible = true;
                         this.logs.rebuild_visible();
                         this.logs.source_menu = false;
+                        this.logs.ctx_menu = None;
                         cx.notify();
                     }),
                 )
@@ -431,8 +529,12 @@ impl Showcase {
             self.logs.auto_follow,
             cx.listener(|this, _, _, cx| {
                 this.logs.auto_follow = !this.logs.auto_follow;
+                this.logs.follow_paused_by_scroll = false;
                 if this.logs.auto_follow {
-                    this.logs.scroll.scroll_to_bottom();
+                    this.logs.scroll.set_follow_mode(FollowMode::Tail);
+                    this.logs.scroll.scroll_to_end();
+                } else {
+                    this.logs.scroll.set_follow_mode(FollowMode::Normal);
                 }
                 cx.notify();
             }),
@@ -498,13 +600,23 @@ impl Showcase {
             .child(div().flex_1().min_w(px(0.)).child("消息"))
     }
 
-    fn logs_row(&self, index: usize, row: &LogRow, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn logs_row(
+        &self,
+        index: usize,
+        row: &LogRow,
+        weak: gpui::WeakEntity<Showcase>,
+    ) -> Stateful<Div> {
         let (fg, bg) = level_style(row.level);
         let selected = self.logs.selection.is_selected(row.id);
         let focus_left = self.logs.focus.clone();
         let row_id = row.id;
+        let weak_left = weak.clone();
+        let weak_move = weak.clone();
+        let weak_up = weak.clone();
+        let weak_right = weak;
         div()
             .id(("log-row", row.id))
+            .relative()
             .role(Role::ListItem)
             .aria_label(format!(
                 "{} {} {} {}",
@@ -515,9 +627,9 @@ impl Showcase {
             ))
             .flex()
             .w_full()
-            .items_center()
+            .items_start()
             .gap(px(9.))
-            .h(px(self.settings.monospace_font_size + 15.0))
+            .py(px(7.))
             .flex_shrink_0()
             .px(px(14.))
             .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
@@ -527,40 +639,41 @@ impl Showcase {
             .when_some(self.logs_navigation_bg(row.id), |el, background| {
                 el.bg(background)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                let _ = weak_left.update(cx, |this, cx| {
                     if let Some(focus) = focus_left.as_ref() {
                         window.focus(focus, cx);
                     }
-                    if event.click_count >= 2 {
-                        this.logs_navigate_to_row(row_id, cx);
-                        return;
-                    }
-                    let ctrl = event.modifiers.control || event.modifiers.platform;
-                    let shift = event.modifiers.shift;
-                    this.logs.selection.begin_pointer(index, ctrl, shift);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left)
-                    && this.logs.selection.drag_to(index)
-                {
-                    cx.notify();
+                    this.logs_row_mouse_down(index, row_id, event, cx);
+                });
+            })
+            .on_mouse_move(move |event, _, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    return;
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.logs.selection.end_pointer();
-                    cx.notify();
-                }),
-            )
-            .children(self.logs_row_cells(row, fg, bg))
+                let _ = weak_move.update(cx, |this, cx| {
+                    if this.logs_row_pointer_move(index, row_id, event.position) {
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                let _ = weak_up.update(cx, |this, cx| this.logs_mouse_up(cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let _ = weak_right.update(cx, |this, cx| {
+                    if let Some(focus) = this.logs.focus.clone() {
+                        window.focus(&focus, cx);
+                    }
+                    cx.stop_propagation();
+                    this.logs_right_click_row(row_id, event.position, cx);
+                });
+            })
+            .child(record_row_bounds(row_id, self.logs.row_bounds.clone()))
+            .children(self.logs_row_cells(index, row, fg, bg))
     }
 
-    fn logs_row_cells(&self, row: &LogRow, fg: u32, bg: u32) -> Vec<Div> {
+    fn logs_row_cells(&self, index: usize, row: &LogRow, fg: u32, bg: u32) -> Vec<Div> {
         vec![
             div()
                 .w(px(86.))
@@ -582,19 +695,36 @@ impl Showcase {
                 .text_size(px(11.))
                 .text_color(tool_ui::theme::c(TEXT_MUTED))
                 .child(row.source.clone()),
-            div()
-                .flex_1()
-                .min_w(px(0.))
-                .truncate()
-                .text_size(px(self.settings.monospace_font_size))
-                .text_color(tool_ui::theme::c(if row.level == LogLevel::Error {
+            {
+                let color = if row.level == LogLevel::Error {
                     RED
                 } else if row.level == LogLevel::Warn {
                     AMBER
                 } else {
                     TEXT_PRIMARY
-                }))
-                .child(row.message.clone()),
+                };
+                let message = div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(self.settings.monospace_font_size))
+                    .text_color(tool_ui::theme::c(color));
+                match self.logs_text_range_for_row(index, row.id) {
+                    Some(range) => message.child(
+                        StyledText::new(row.message.clone())
+                            .with_highlights([(
+                                range,
+                                HighlightStyle {
+                                    background_color: Some(
+                                        tool_ui::theme::accent_with_alpha(0.30).into(),
+                                    ),
+                                    ..Default::default()
+                                },
+                            )])
+                            .into_any_element(),
+                    ),
+                    None => message.child(row.message.clone()),
+                }
+            },
         ]
     }
 }

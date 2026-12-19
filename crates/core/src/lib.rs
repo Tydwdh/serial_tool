@@ -124,6 +124,10 @@ pub mod topics {
     pub const UI_PANEL_SET_VALUES: &str = "ui.panel.set_values";
     pub const UI_FORM_SET_ENABLED: &str = "ui.form.set_enabled";
     pub const UI_FORM_SET_VISIBLE: &str = "ui.form.set_visible";
+    pub const UI_FORM_SET_OPTIONS: &str = "ui.form.set_options";
+    pub const UI_TERMINAL_WRITE: &str = "ui.terminal.write";
+    pub const UI_TERMINAL_CLEAR: &str = "ui.terminal.clear";
+    pub const UI_TERMINAL_INPUT: &str = "ui.terminal.input";
     pub const UI_FORM_FILE_BROWSE: &str = "ui.form.file_browse";
     pub const UI_FORM_FILE_SELECTED: &str = "ui.form.file_selected";
     pub const UI_TABLE_SET_ROWS: &str = "ui.table.set_rows";

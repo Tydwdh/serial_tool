@@ -134,17 +134,9 @@ impl Showcase {
     }
 
     fn top_port_label(&self) -> String {
-        let port_id = self.connected_port().or_else(|| self.selected_port.clone());
-        port_id
-            .as_deref()
-            .map(|id| {
-                self.view
-                    .ports
-                    .iter()
-                    .find(|port| port.id.as_str() == id)
-                    .map(|port| port_display_name(port, &self.settings.port_aliases))
-                    .unwrap_or_else(|| id.to_owned())
-            })
+        self.connected_port()
+            .or_else(|| self.selected_port.clone())
+            .map(|id| self.port_friendly_name(&id))
             .unwrap_or_else(|| "未选择端口".to_owned())
     }
 
@@ -267,14 +259,18 @@ impl Showcase {
         ghost_button(
             "top-reset-layout",
             None,
-            "重置布局",
+            if self.window_confirm_armed(WindowConfirm::ResetLayout) {
+                "确认重置布局"
+            } else {
+                "重置布局"
+            },
             cx.listener(|this, _, _, cx| {
-                this.dock.reset();
-                this.main_ratio = layout::DEFAULT_MAIN_RATIO;
-                this.sender_visible = true;
-                this.dragging_tab = None;
-                this.resize = None;
-                this.persist();
+                if this.arm_or_confirm_window_action(
+                    WindowConfirm::ResetLayout,
+                    "再次点击“确认重置布局”以重置面板位置",
+                ) {
+                    this.reset_workspace_layout();
+                }
                 cx.notify();
             }),
         )
@@ -587,10 +583,12 @@ impl Showcase {
     fn follow_activated_panel(&mut self, panel: PanelKind) {
         match panel {
             PanelKind::Terminal if self.terminal.auto_follow => {
-                self.terminal.scroll.scroll_to_bottom();
+                self.terminal.scroll.set_follow_mode(FollowMode::Tail);
+                self.terminal.scroll.scroll_to_end();
             }
             PanelKind::Logs if self.logs.auto_follow => {
-                self.logs.scroll.scroll_to_bottom();
+                self.logs.scroll.set_follow_mode(FollowMode::Tail);
+                self.logs.scroll.scroll_to_end();
             }
             _ => {}
         }

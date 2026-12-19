@@ -25,6 +25,7 @@ pub(crate) fn create_ui_api(
     register_table_row_apis(lua, &table, &bus, &source)?;
     register_get_panel_api(lua, &table, &bus)?;
     register_form_field_apis(lua, &table, &bus, &source)?;
+    register_terminal_apis(lua, &table, &bus, &source)?;
     register_contribution_value_api(lua, &table, &bus, &source)?;
     register_set_status_api(lua, &table, &bus, &source)?;
 
@@ -47,6 +48,7 @@ fn register_panel_create_apis(
         ("create_attitude", "attitude"),
         ("create_gauge", "gauge"),
         ("create_table", "table"),
+        ("create_terminal", "terminal"),
     ] {
         let bus = bus.clone();
         let source = source.to_owned();
@@ -260,6 +262,28 @@ fn register_form_field_apis(
         )?,
     )?;
 
+    let options_bus = bus.clone();
+    let options_source = source.to_owned();
+    ui.set(
+        "set_options",
+        lua.create_function(
+            move |_lua, (panel_id, field_id, options): (String, String, Value)| {
+                let options = lua_value_to_json(options).map_err(mlua::Error::external)?;
+                options_bus.publish(Event::new(
+                    topics::UI_FORM_SET_OPTIONS,
+                    options_source.clone(),
+                    Direction::Internal,
+                    Payload::Json(serde_json::json!({
+                        "panel_id": panel_id,
+                        "field_id": field_id,
+                        "options": options,
+                    })),
+                ));
+                Ok(())
+            },
+        )?,
+    )?;
+
     // ctx.ui.set_enabled / set_visible：只有 Lua 名与 topic 不同，参数与载荷形状一致。
     for (name, topic) in [
         ("set_enabled", topics::UI_FORM_SET_ENABLED),
@@ -287,6 +311,43 @@ fn register_form_field_apis(
         )?;
     }
 
+    Ok(())
+}
+
+/// ── 动态终端面板 ──：`terminal_write(panel_id, text)` 与 `terminal_clear(panel_id)`。
+fn register_terminal_apis(lua: &Lua, ui: &Table, bus: &DataBus, source: &str) -> mlua::Result<()> {
+    let write_bus = bus.clone();
+    let write_source = source.to_owned();
+    ui.set(
+        "terminal_write",
+        lua.create_function(move |_lua, (panel_id, text): (String, String)| {
+            write_bus.publish(Event::new(
+                topics::UI_TERMINAL_WRITE,
+                write_source.clone(),
+                Direction::Internal,
+                Payload::Json(serde_json::json!({
+                    "panel_id": panel_id,
+                    "text": text,
+                })),
+            ));
+            Ok(())
+        })?,
+    )?;
+
+    let clear_bus = bus.clone();
+    let clear_source = source.to_owned();
+    ui.set(
+        "terminal_clear",
+        lua.create_function(move |_lua, panel_id: String| {
+            clear_bus.publish(Event::new(
+                topics::UI_TERMINAL_CLEAR,
+                clear_source.clone(),
+                Direction::Internal,
+                Payload::Json(serde_json::json!({ "panel_id": panel_id })),
+            ));
+            Ok(())
+        })?,
+    )?;
     Ok(())
 }
 
@@ -403,6 +464,13 @@ pub(crate) fn ensure_panel_defaults(
         config.insert(
             "topic".to_owned(),
             serde_json::Value::String("protocol.gauge".to_owned()),
+        );
+    }
+
+    if fallback_kind == "terminal" && !config.contains_key("prompt") {
+        config.insert(
+            "prompt".to_owned(),
+            serde_json::Value::String("#".to_owned()),
         );
     }
 

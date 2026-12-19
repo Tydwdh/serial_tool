@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::TerminalMode;
+use crate::helpers::{format_raw_visible, format_terminal_text, strip_terminal_line_ending};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormat {
     Txt,
@@ -47,35 +50,42 @@ pub struct LogExportRow {
 }
 
 fn csv_cell(value: &str) -> String {
-    if value.contains([',', '"', '\n', '\r']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
-    } else {
-        value.to_owned()
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn terminal_content(row: &TerminalExportRow, mode: TerminalMode) -> String {
+    match mode {
+        TerminalMode::Hex => row.hex.clone(),
+        TerminalMode::Raw => format_raw_visible(&row.text),
+        TerminalMode::Text => format_terminal_text(strip_terminal_line_ending(&row.text)),
     }
 }
 
-pub fn export_terminal(rows: &[TerminalExportRow], format: ExportFormat, show_hex: bool) -> String {
+pub fn export_terminal(
+    rows: &[TerminalExportRow],
+    format: ExportFormat,
+    mode: TerminalMode,
+) -> String {
+    let key = mode.column_name();
     match format {
         ExportFormat::Txt => {
             let mut out = String::new();
             for row in rows {
-                let content = if show_hex { &row.hex } else { &row.text };
-                out.push_str(content);
+                out.push_str(&terminal_content(row, mode));
                 out.push('\n');
             }
             out
         }
         ExportFormat::Csv => {
-            let key = if show_hex { "hex" } else { "text" };
             let mut out = format!("time,port,direction,{key}\n");
             for row in rows {
-                let content = if show_hex { &row.hex } else { &row.text };
+                let content = terminal_content(row, mode);
                 out.push_str(
                     &[
                         csv_cell(&row.time),
                         csv_cell(&row.port),
                         csv_cell(row.direction),
-                        csv_cell(content),
+                        csv_cell(&content),
                     ]
                     .join(","),
                 );
@@ -84,18 +94,17 @@ pub fn export_terminal(rows: &[TerminalExportRow], format: ExportFormat, show_he
             out
         }
         ExportFormat::Json => {
-            let key = if show_hex { "hex" } else { "text" };
             let mut items = Vec::with_capacity(rows.len());
             for row in rows {
-                let content = if show_hex { &row.hex } else { &row.text };
+                let content = terminal_content(row, mode);
                 let mut object = serde_json::Map::new();
                 object.insert("time".into(), Value::String(row.time.clone()));
                 object.insert("port".into(), Value::String(row.port.clone()));
                 object.insert("direction".into(), Value::String(row.direction.to_owned()));
-                object.insert(key.into(), Value::String(content.clone()));
+                object.insert(key.into(), Value::String(content));
                 items.push(Value::Object(object));
             }
-            serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_owned())
+            serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
         }
     }
 }
@@ -140,7 +149,7 @@ pub fn export_logs(rows: &[LogExportRow], format: ExportFormat) -> String {
                     })
                 })
                 .collect();
-            serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_owned())
+            serde_json::to_string(&items).unwrap_or_else(|_| "[]".to_owned())
         }
     }
 }
@@ -198,11 +207,11 @@ mod tests {
     fn terminal_txt_and_hex_selection() {
         let rows = terminal_rows();
         assert_eq!(
-            export_terminal(&rows, ExportFormat::Txt, false),
+            export_terminal(&rows, ExportFormat::Txt, TerminalMode::Text),
             "hello\na,b\n"
         );
         assert_eq!(
-            export_terminal(&rows, ExportFormat::Txt, true),
+            export_terminal(&rows, ExportFormat::Txt, TerminalMode::Hex),
             "68 65 6C 6C 6F\n61 2C 62\n"
         );
     }
@@ -210,12 +219,12 @@ mod tests {
     #[test]
     fn terminal_csv_quotes_and_json_key_follow_mode() {
         let rows = terminal_rows();
-        let csv = export_terminal(&rows, ExportFormat::Csv, false);
+        let csv = export_terminal(&rows, ExportFormat::Csv, TerminalMode::Text);
         assert_eq!(
             csv,
-            "time,port,direction,text\n10:00:00.001,COM2,RX,hello\n10:00:01.000,COM2,TX,\"a,b\"\n"
+            "time,port,direction,text\n\"10:00:00.001\",\"COM2\",\"RX\",\"hello\"\n\"10:00:01.000\",\"COM2\",\"TX\",\"a,b\"\n"
         );
-        let json = export_terminal(&rows, ExportFormat::Json, true);
+        let json = export_terminal(&rows, ExportFormat::Json, TerminalMode::Hex);
         let parsed: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed[0]["hex"], "68 65 6C 6C 6F");
         assert!(parsed[0].get("text").is_none());
@@ -235,7 +244,7 @@ mod tests {
         );
         assert_eq!(
             export_logs(&rows, ExportFormat::Csv),
-            "time,level,source,message\n10:00:00.001,INFO,transport.serial,\"opened, \"\"COM2\"\"\"\n"
+            "time,level,source,message\n\"10:00:00.001\",\"INFO\",\"transport.serial\",\"opened, \"\"COM2\"\"\"\n"
         );
         let parsed: Value = serde_json::from_str(&export_logs(&rows, ExportFormat::Json)).unwrap();
         assert_eq!(parsed[0]["message"], "opened, \"COM2\"");

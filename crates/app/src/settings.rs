@@ -231,6 +231,48 @@ impl Showcase {
             ))
     }
 
+    pub(crate) fn window_confirm_armed(&self, action: WindowConfirm) -> bool {
+        self.window_state
+            .confirm
+            .is_some_and(|(armed, at)| armed == action && at.elapsed() < Duration::from_secs(3))
+    }
+
+    pub(crate) fn arm_or_confirm_window_action(
+        &mut self,
+        action: WindowConfirm,
+        pending_message: &'static str,
+    ) -> bool {
+        if self.window_confirm_armed(action) {
+            self.window_state.confirm = None;
+            true
+        } else {
+            self.window_state.confirm = Some((action, Instant::now()));
+            self.status_message = pending_message.to_owned();
+            false
+        }
+    }
+
+    pub(crate) fn tick_window_confirm(&mut self) -> bool {
+        let expired = self
+            .window_state
+            .confirm
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3));
+        if expired {
+            self.window_state.confirm = None;
+        }
+        expired
+    }
+
+    pub(crate) fn reset_workspace_layout(&mut self) {
+        self.dock.reset();
+        self.main_ratio = layout::DEFAULT_MAIN_RATIO;
+        self.sender_visible = true;
+        self.dragging_tab = None;
+        self.resize = None;
+        self.persist();
+        self.status_message = "已恢复默认布局".to_owned();
+    }
+
     pub(crate) fn settings_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = config::legacy_workspace_path().unwrap_or_default();
         let gpui_path = layout::layout_path();
@@ -252,15 +294,18 @@ impl Showcase {
                     .child(ghost_button(
                         "settings-reset-layout",
                         None,
-                        "恢复默认布局",
+                        if self.window_confirm_armed(WindowConfirm::ResetLayout) {
+                            "确认恢复默认布局"
+                        } else {
+                            "恢复默认布局"
+                        },
                         cx.listener(|this, _, _, cx| {
-                            this.dock.reset();
-                            this.main_ratio = layout::DEFAULT_MAIN_RATIO;
-                            this.sender_visible = true;
-                            this.dragging_tab = None;
-                            this.resize = None;
-                            this.persist();
-                            this.status_message = "已恢复默认布局".to_owned();
+                            if this.arm_or_confirm_window_action(
+                                WindowConfirm::ResetLayout,
+                                "再次点击“确认恢复默认布局”以重置面板位置",
+                            ) {
+                                this.reset_workspace_layout();
+                            }
                             cx.notify();
                         }),
                     ))
@@ -399,6 +444,20 @@ impl Showcase {
                     cx.notify();
                 }),
             ))
+    }
+
+    pub(crate) fn apply_theme_and_persist(&mut self, choice: &str) {
+        match apply_theme_choice(choice) {
+            Ok(()) => {
+                self.settings.theme_path = Some(choice.to_owned());
+                self.terminal_invalidate_text_metrics();
+                self.status_message = format!("已应用主题：{choice}");
+                self.persist();
+            }
+            Err(error) => {
+                self.status_message = format!("加载主题失败：{error}");
+            }
+        }
     }
 
     pub(crate) fn set_font_size(&mut self, size: f32) {

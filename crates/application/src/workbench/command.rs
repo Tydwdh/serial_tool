@@ -170,6 +170,13 @@ impl Workbench {
         cancel_deregistered_task(previous, |task_id| {
             self.tasks.cancel(task_id);
         });
+        // 自动重连在退避结束时会派发普通 Connect 任务；取消时若只摘掉
+        // reconnect_tasks，仍在进行中的那次连接尝试仍会完成后台并占用端口。
+        for kind in [TaskKind::ConnectSerial, TaskKind::ConnectNetwork] {
+            if let Some(task_id) = self.tasks.active_task_id(kind.as_str()) {
+                self.tasks.cancel(task_id);
+            }
+        }
         // 网络连接中也通过统一任务模型关闭，避免 CancelReconnect 在 UI 线程
         // 直接触碰 transport 生命周期。
         if self.transport.status_port(&port_name).connecting {

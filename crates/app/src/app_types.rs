@@ -1,0 +1,192 @@
+//! 跨模块共享的界面枚举与变高列表同步规则。
+
+use super::*;
+
+pub(crate) fn new_follow_list() -> ListState {
+    let state = ListState::new(0, ListAlignment::Top, px(400.));
+    state.set_follow_mode(FollowMode::Tail);
+    state
+}
+
+pub(crate) fn sync_variable_list(
+    scroll: &ListState,
+    old_keys: &[u64],
+    new_keys: &[u64],
+    auto_follow: bool,
+) {
+    if old_keys == new_keys {
+        return;
+    }
+    let old_len = old_keys.len();
+    let new_len = new_keys.len();
+    if new_len >= old_len && new_keys.starts_with(old_keys) {
+        scroll.splice(old_len..old_len, new_len - old_len);
+        return;
+    }
+    if old_len > 0 && new_len > 0 {
+        for removed in 1..=old_len {
+            let common = old_len - removed;
+            if new_len >= common && new_keys[..common] == old_keys[removed..] {
+                scroll.splice(0..removed, 0);
+                if new_len > common {
+                    scroll.splice(common..common, new_len - common);
+                }
+                return;
+            }
+        }
+    }
+    scroll.reset(new_len);
+    scroll.set_follow_mode(if auto_follow {
+        FollowMode::Tail
+    } else {
+        FollowMode::Normal
+    });
+}
+
+pub(crate) fn record_row_bounds(
+    row_id: u64,
+    bounds_map: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            bounds_map.borrow_mut().insert(row_id, bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminalMode {
+    Text,
+    Hex,
+    Raw,
+}
+
+impl TerminalMode {
+    pub(crate) fn content<'a>(self, row: &'a TermRow) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        match self {
+            Self::Hex => Cow::Borrowed(&row.hex),
+            Self::Raw => Cow::Owned(format_raw_visible(&row.text)),
+            Self::Text => Cow::Owned(format_terminal_text(strip_terminal_line_ending(&row.text))),
+        }
+    }
+
+    pub(crate) fn column_name(self) -> &'static str {
+        match self {
+            Self::Hex => "hex",
+            Self::Raw => "raw",
+            Self::Text => "text",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TermFilter {
+    All,
+    Rx,
+    Tx,
+}
+
+impl TermFilter {
+    pub(crate) fn accepts(self, direction: Direction) -> bool {
+        match self {
+            Self::All => true,
+            Self::Rx => direction == Direction::Rx,
+            Self::Tx => direction == Direction::Tx,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Rx => "RX",
+            Self::Tx => "TX",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogFilter {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogFilter {
+    pub(crate) fn min_level(self) -> LogLevel {
+        match self {
+            Self::Trace => LogLevel::Trace,
+            Self::Debug => LogLevel::Debug,
+            Self::Info => LogLevel::Info,
+            Self::Warn => LogLevel::Warn,
+            Self::Error => LogLevel::Error,
+        }
+    }
+
+    pub(crate) fn accepts(self, level: LogLevel) -> bool {
+        level >= self.min_level()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverlayPage {
+    Settings,
+    Plugins,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SettingsCategory {
+    Workspace,
+    Appearance,
+    Network,
+    Data,
+    Plugins,
+    About,
+}
+
+impl SettingsCategory {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Workspace,
+        Self::Appearance,
+        Self::Network,
+        Self::Data,
+        Self::Plugins,
+        Self::About,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Workspace => "工作区",
+            Self::Appearance => "外观",
+            Self::Network => "网络",
+            Self::Data => "数据",
+            Self::Plugins => "插件",
+            Self::About => "关于",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_list_syncs_append_eviction_and_filter_changes() {
+        let list = new_follow_list();
+        sync_variable_list(&list, &[], &[1, 2], true);
+        assert_eq!(list.item_count(), 2);
+        sync_variable_list(&list, &[1, 2], &[1, 2, 3, 4], true);
+        assert_eq!(list.item_count(), 4);
+        sync_variable_list(&list, &[1, 2, 3, 4], &[2, 3, 4, 5], true);
+        assert_eq!(list.item_count(), 4);
+        sync_variable_list(&list, &[2, 3, 4, 5], &[3], false);
+        assert_eq!(list.item_count(), 1);
+        sync_variable_list(&list, &[3], &[], false);
+        assert_eq!(list.item_count(), 0);
+    }
+}

@@ -46,8 +46,8 @@ impl Showcase {
             stop_bits: settings.stop_bits.clone(),
             parity: settings.parity.clone(),
             auto_reconnect: settings.auto_reconnect,
-            dtr: false,
-            rts: false,
+            dtr: true,
+            rts: true,
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
         let sender_focus = inputs.sender.focus_handle(cx);
@@ -127,6 +127,10 @@ impl Showcase {
         let mut workbench = Workbench::new(bus.clone()).with_config(config);
         let _ = workbench.dispatch(AppCommand::RefreshPorts);
         let plugin_dir = config::user_plugins_dir();
+        if let Err(error) = std::fs::create_dir_all(&plugin_dir) {
+            log::warn!("创建插件目录失败 {}：{error}", plugin_dir.display());
+        }
+        tool_marketplace::retire_old_plugin_dirs(&plugin_dir);
         let _ = workbench.dispatch(AppCommand::DiscoverPlugins {
             roots: vec![plugin_dir],
         });
@@ -159,6 +163,7 @@ impl Showcase {
                 .font_size(px(12.))
                 .multiline()
                 .max_lines(usize::MAX)
+                .history_navigation()
         });
         let sender_history_search =
             cx.new(|cx| TextInput::new("搜索发送历史", "", cx).font_size(px(13.)));
@@ -185,7 +190,11 @@ impl Showcase {
                 .mono()
                 .font_size(px(11.5))
         });
-        let net_key = cx.new(|cx| TextInput::new("API Key（可选）", "", cx).font_size(px(11.5)));
+        let net_key = cx.new(|cx| {
+            TextInput::new("API Key（可选）", "", cx)
+                .font_size(px(11.5))
+                .masked()
+        });
         InitialInputs {
             sender,
             sender_history_search,
@@ -203,12 +212,20 @@ impl Showcase {
         SenderState {
             input,
             hex_mode: settings.sender_hex,
+            hex_strict: true,
             line_ending: settings.line_ending,
             periodic_enabled: false,
             periodic_count: 0,
             periodic_next: None,
             show_history: false,
             last_submit_count: 0,
+            last_input: String::new(),
+            history_index: None,
+            history_saved_input: String::new(),
+            history_recalled_text: None,
+            seen_history_up: 0,
+            seen_history_down: 0,
+            search_escape_seen: 0,
         }
     }
 
@@ -221,12 +238,10 @@ impl Showcase {
         status_message: String,
     ) -> Self {
         let (workbench, bus, rx, tx, system_logs, ui_events, view) = handles.into_parts();
-        let dynamic = dynamic::DynamicPanels::new(&bus);
         let ((export_tx, export_rx), (file_dialog_tx, file_dialog_rx)) = Self::dialog_channels();
         let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
         Self {
             workbench,
-            _bus: bus,
             rx,
             tx,
             system_logs,
@@ -258,11 +273,12 @@ impl Showcase {
             last_refresh: Instant::now(),
             rx_bytes: 0,
             tx_bytes: 0,
+            notification_ui: NotificationUi::new(&status_message),
             status_message,
             sender_error: None,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
-            window_state: WindowUiState::new(saved.window),
+            window_state: WindowUiState::new(saved.window, saved.read_only),
             resize: None,
             dock: saved.dock,
             dragging_tab: None,
@@ -271,7 +287,7 @@ impl Showcase {
             settings_category: SettingsCategory::Workspace,
             plugins_tab: 0,
             market: MarketplaceRuntime::default(),
-            update: UpdateRuntime::default(),
+            update: UpdateRuntime::initial(),
             term_export_menu: false,
             log_export_menu: false,
             port_menu_open: false,
@@ -288,7 +304,8 @@ impl Showcase {
             force_close_confirm: None,
             export_tx,
             export_rx,
-            dynamic,
+            dynamic: dynamic::DynamicPanels::new(&bus),
+            _bus: bus,
             file_dialog: FileDialogState::new(file_dialog_tx, file_dialog_rx),
         }
     }
@@ -352,23 +369,19 @@ impl Showcase {
         changed |= self.tick_terminal_clear_confirm();
         changed |= self.tick_logs_clear_confirm();
         changed |= self.tick_force_close_confirm();
+        changed |= self.tick_window_confirm();
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;
         terminal_rows |= idle_rows;
         changed |= self.sync_transport_view();
         changed |= self.tick_reconnect();
+        self.push_data_loss_notifications();
+        self.sync_status_notification();
+        if self.notification_ui.center.tick() {
+            changed = true;
+        }
 
-        if terminal_rows
-            && self.terminal.auto_follow
-            && self.dock.active_contains(PanelKind::Terminal)
-        {
-            self.terminal.scroll.scroll_to_bottom();
-            changed = true;
-        }
-        if log_rows && self.logs.auto_follow && self.dock.active_contains(PanelKind::Logs) {
-            self.logs.scroll.scroll_to_bottom();
-            changed = true;
-        }
+        changed |= self.tick_auto_follow(terminal_rows, log_rows);
         if changed && self.terminal.dirty_visible {
             self.terminal.rebuild_visible();
         }
@@ -443,10 +456,48 @@ impl Showcase {
             changed = true;
         }
         for event in self.ui_events.drain_status(16) {
+            let source = event.source.clone();
             if let Payload::Json(payload) = event.payload
                 && let Some(message) = payload.get("message").and_then(|value| value.as_str())
             {
-                self.status_message = message.to_owned();
+                self.notify(
+                    &source,
+                    notifications::StatusLevel::Info,
+                    message.to_owned(),
+                );
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn tick_auto_follow(&mut self, _terminal_rows: bool, _log_rows: bool) -> bool {
+        let mut changed = false;
+        if self.dock.active_contains(PanelKind::Terminal) {
+            let following = self.terminal.scroll.is_following_tail();
+            if self.terminal.follow_paused_by_scroll {
+                if following {
+                    self.terminal.auto_follow = true;
+                    self.terminal.follow_paused_by_scroll = false;
+                    changed = true;
+                }
+            } else if self.terminal.auto_follow && !following {
+                self.terminal.auto_follow = false;
+                self.terminal.follow_paused_by_scroll = true;
+                changed = true;
+            }
+        }
+        if self.dock.active_contains(PanelKind::Logs) {
+            let following = self.logs.scroll.is_following_tail();
+            if self.logs.follow_paused_by_scroll {
+                if following {
+                    self.logs.auto_follow = true;
+                    self.logs.follow_paused_by_scroll = false;
+                    changed = true;
+                }
+            } else if self.logs.auto_follow && !following {
+                self.logs.auto_follow = false;
+                self.logs.follow_paused_by_scroll = true;
                 changed = true;
             }
         }
@@ -465,9 +516,9 @@ impl Showcase {
                 || self
                     .workbench
                     .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
-            if view.connected != self.view.connected {
-                self.serial.dtr = false;
-                self.serial.rts = false;
+            if view.connected != self.view.connected && view.connected.is_some() {
+                self.serial.dtr = true;
+                self.serial.rts = true;
             }
             if let Some(port) = view.connected.as_ref() {
                 let port = port.as_str().to_owned();
@@ -616,14 +667,19 @@ impl Showcase {
     }
 
     pub(crate) fn persist(&self) {
+        if self.window_state.layout_read_only {
+            return;
+        }
         let mut settings = self.settings.clone();
         settings.selected_port = self.selected_port.clone();
         let state = layout::LayoutState {
+            schema_version: layout::SCHEMA_VERSION,
             main_ratio: self.main_ratio,
             sender_visible: self.sender_visible,
-            dock: self.dock.clone(),
+            dock: self.dock.without_plugin_panels(),
             settings,
             window: self.window_state.geometry.clone(),
+            read_only: false,
         };
         if let Err(error) = layout::save_layout(&layout::layout_path(), &state) {
             eprintln!("保存 GPUI 布局失败：{error}");
@@ -667,92 +723,6 @@ impl Showcase {
                     .find(|port| self.port_is_open(port))
                     .cloned()
             })
-    }
-
-    pub(crate) fn is_network_port(&self, name: &str) -> bool {
-        self.view
-            .ports
-            .iter()
-            .any(|port| port.label == name && port.kind == tool_platform::PortKind::Network)
-    }
-
-    pub(crate) fn active_port_is_network(&self) -> bool {
-        self.connected_port()
-            .or_else(|| self.selected_port.clone())
-            .is_some_and(|name| self.is_network_port(&name))
-    }
-
-    pub(crate) fn selected_or_first_port(&self) -> Option<String> {
-        self.selected_port
-            .clone()
-            .filter(|port| {
-                self.view
-                    .ports
-                    .iter()
-                    .any(|candidate| candidate.label == *port)
-            })
-            .or_else(|| self.view.ports.first().map(|port| port.label.clone()))
-    }
-
-    pub(crate) fn connect_port(&mut self, port_name: String) {
-        if self
-            .workbench
-            .has_active_task_kind(TaskKind::ConnectSerial.as_str())
-            || self
-                .workbench
-                .has_active_task_kind(TaskKind::ConnectNetwork.as_str())
-        {
-            self.status_message = "正在连接，请稍候…".to_owned();
-            return;
-        }
-        if let Some(previous) = self.reconnect.take() {
-            let _ = self.workbench.dispatch(AppCommand::CancelReconnect {
-                port: PortId::new(previous.port),
-            });
-        }
-        self.selected_port = Some(port_name.clone());
-        let settings = self.serial_settings();
-        let _ = self
-            .workbench
-            .dispatch(AppCommand::SetSerialSettings { settings });
-        match self.workbench.dispatch(AppCommand::Connect {
-            port: PortId::new(port_name.clone()),
-            settings,
-        }) {
-            Ok(_) => {
-                self.pending_connect_port = Some(port_name.clone());
-                self.status_message = format!("正在连接 {port_name}…");
-            }
-            Err(error) => {
-                self.pending_connect_port = None;
-                self.status_message = error.to_string();
-            }
-        }
-    }
-
-    pub(crate) fn disconnect_current(&mut self) {
-        self.reconnect = None;
-        self.pending_connect_port = None;
-        let Some(port) = self.connected_port() else {
-            self.status_message = "当前没有已打开的端口".to_owned();
-            return;
-        };
-        match self.workbench.dispatch(AppCommand::Disconnect {
-            port: PortId::new(port.clone()),
-        }) {
-            Ok(_) => self.status_message = format!("已请求断开 {port}"),
-            Err(error) => self.status_message = error.to_string(),
-        }
-    }
-
-    pub(crate) fn apply_serial_settings(&mut self) {
-        let settings = self.serial_settings();
-        if let Err(error) = self
-            .workbench
-            .dispatch(AppCommand::SetSerialSettings { settings })
-        {
-            self.status_message = error.to_string();
-        }
     }
 }
 

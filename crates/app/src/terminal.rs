@@ -22,8 +22,10 @@ impl Showcase {
 
     fn terminal_geometry_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let list_height = self.terminal.list_height.clone();
+        let list_width = self.terminal.list_width.clone();
         let list_left = self.terminal.list_left.clone();
         let char_width = self.terminal.char_width.clone();
+        let scroll = self.terminal.scroll.clone();
         let weak = cx.weak_entity();
         let mono_size = self.settings.monospace_font_size;
         canvas(
@@ -33,6 +35,12 @@ impl Showcase {
                 let mut refresh = false;
                 if (list_height.get() - height).abs() > 0.5 {
                     list_height.set(height);
+                    refresh = true;
+                }
+                let width = bounds.size.width.as_f32();
+                if (list_width.get() - width).abs() > 0.5 {
+                    list_width.set(width);
+                    scroll.remeasure();
                     refresh = true;
                 }
                 if char_width.get() <= 0.0 {
@@ -96,27 +104,26 @@ impl Showcase {
             .w_full()
             .min_h(px(0.));
         if count > 0 {
+            let weak = cx.weak_entity();
+            let scroll = self.terminal.scroll.clone();
             list_area = list_area.child(
-                uniform_list(
-                    "hardware-terminal-list",
-                    count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        let mut rows = Vec::with_capacity(range.len().min(96));
-                        for index in range {
-                            let Some(row_index) = this.terminal.visible.get(index).copied() else {
-                                break;
-                            };
-                            let Some(row) = this.terminal.rows.get(row_index) else {
-                                break;
-                            };
-                            rows.push(this.terminal_row(index, row, text_bounds, cx));
-                        }
-                        rows
-                    }),
-                )
-                .track_scroll(&self.terminal.scroll)
-                .w_full()
-                .h(px(self.terminal.list_height.get())),
+                list(scroll, move |index, _window, cx| {
+                    let weak_for_row = weak.clone();
+                    weak.read_with(cx, |this, _| {
+                        let Some(row_index) = this.terminal.visible.get(index).copied() else {
+                            return div().into_any_element();
+                        };
+                        let Some(row) = this.terminal.rows.get(row_index) else {
+                            return div().into_any_element();
+                        };
+                        this.terminal_row(index, row, text_bounds, weak_for_row.clone())
+                            .into_any_element()
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+                })
+                .flex_1()
+                .min_h(px(0.))
+                .w_full(),
             );
         } else {
             list_area = list_area.child(self.terminal_empty_state());
@@ -154,10 +161,6 @@ impl Showcase {
     }
 
     fn terminal_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let filter = self.terminal.filter;
-        let show_hex = self.terminal.show_hex;
-        let auto_follow = self.terminal.auto_follow;
-        let total = self.terminal.rows.len();
         div()
             .flex()
             .flex_wrap()
@@ -168,44 +171,132 @@ impl Showcase {
             .flex_shrink_0()
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .child(self.terminal_view_chips(cx))
+            .child(self.terminal_search_controls(cx))
+            .child(self.terminal_count_labels())
+            .child(div().flex_1())
+            .child(self.terminal_toolbar_actions(cx))
+    }
+
+    fn terminal_view_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.terminal.filter;
+        let mode = self.terminal.view_mode;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(self.terminal_filter_tabs(filter, cx))
             .child(chip(
                 "term-hex",
                 "HEX",
-                show_hex,
+                mode == TerminalMode::Hex,
                 cx.listener(|this, _, _, cx| {
-                    this.terminal.show_hex = !this.terminal.show_hex;
+                    this.terminal.view_mode = if this.terminal.view_mode == TerminalMode::Hex {
+                        TerminalMode::Text
+                    } else {
+                        TerminalMode::Hex
+                    };
                     this.terminal.text_selection.clear();
+                    this.terminal.scroll.remeasure();
                     cx.notify();
                 }),
             ))
+            .child(chip(
+                "term-raw",
+                "原始",
+                mode == TerminalMode::Raw,
+                cx.listener(|this, _, _, cx| {
+                    this.terminal.view_mode = if this.terminal.view_mode == TerminalMode::Raw {
+                        TerminalMode::Text
+                    } else {
+                        TerminalMode::Raw
+                    };
+                    this.terminal.text_selection.clear();
+                    this.terminal.scroll.remeasure();
+                    cx.notify();
+                }),
+            ))
+    }
+
+    fn terminal_search_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.terminal.filter;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(self.terminal_search_box(cx))
+            .child(chip(
+                "term-case",
+                "Aa",
+                self.terminal.case_sensitive,
+                cx.listener(|this, _, _, cx| {
+                    this.terminal.case_sensitive = !this.terminal.case_sensitive;
+                    this.terminal.dirty_visible = true;
+                    this.terminal.rebuild_visible();
+                    cx.notify();
+                }),
+            ))
+            .when(
+                !self.terminal.query.is_empty() || filter != TermFilter::All,
+                |el| {
+                    el.child(link_button(
+                        "term-clear-filters",
+                        "清除筛选",
+                        cx.listener(|this, _, _, cx| this.terminal_clear_filters(cx)),
+                    ))
+                },
+            )
+            .when(self.terminal.invalid_regex, |el| {
+                el.child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(tool_ui::theme::c(AMBER))
+                        .child("正则无效，已按字面量"),
+                )
+            })
+    }
+
+    fn terminal_count_labels(&self) -> impl IntoElement {
+        let total = self.terminal.rows.len();
+        let selected = self.terminal.selection.selected_count();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
                     .child(format!("{} 行 / 上限 {}", total, self.terminal.max_rows)),
             )
-            .when(self.terminal.selection.selected_count() > 0, |el| {
+            .when(selected > 0, |el| {
                 el.child(
                     div()
                         .text_size(px(10.5))
                         .text_color(tool_ui::theme::c(CYAN))
-                        .child(format!(
-                            "已选 {} 行",
-                            self.terminal.selection.selected_count()
-                        )),
+                        .child(format!("已选 {selected} 行")),
                 )
             })
-            .child(div().flex_1())
+    }
+
+    fn terminal_toolbar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let auto_follow = self.terminal.auto_follow;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
             .child(chip(
                 "term-follow",
                 "跟随尾部",
                 auto_follow,
                 cx.listener(|this, _, _, cx| {
                     this.terminal.auto_follow = !this.terminal.auto_follow;
+                    this.terminal.follow_paused_by_scroll = false;
                     if this.terminal.auto_follow {
-                        this.terminal.scroll.scroll_to_bottom();
+                        this.terminal.scroll.set_follow_mode(FollowMode::Tail);
+                        this.terminal.scroll.scroll_to_end();
+                    } else {
+                        this.terminal.scroll.set_follow_mode(FollowMode::Normal);
                     }
                     cx.notify();
                 }),
@@ -223,6 +314,19 @@ impl Showcase {
                 el.child(Self::terminal_export_menu_chips(cx))
             })
             .child(self.terminal_clear_button(cx))
+    }
+
+    pub(crate) fn terminal_clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.terminal.query.clear();
+        self.terminal.case_sensitive = false;
+        self.terminal.filter = TermFilter::All;
+        self.terminal.invalid_regex = false;
+        self.terminal.text_selection.clear();
+        self.terminal.dirty_visible = true;
+        self.terminal.rebuild_visible();
+        self.term_search
+            .update(cx, |input, cx| input.set_text_silent("", cx));
+        cx.notify();
     }
 
     fn terminal_clear_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -275,6 +379,10 @@ impl Showcase {
 
     fn terminal_search_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("term-search-box")
+            .tooltip(tooltip_view(
+                search::SearchQuery::hover_hint(self.terminal.invalid_regex).to_owned(),
+            ))
             .flex()
             .items_center()
             .w(px(196.))
@@ -320,6 +428,7 @@ impl Showcase {
     }
 
     fn terminal_header(&self) -> impl IntoElement {
+        let hex_mode = self.terminal.view_mode == TerminalMode::Hex;
         div()
             .flex()
             .items_center()
@@ -336,7 +445,13 @@ impl Showcase {
             .child(div().w(px(86.)).child("时间"))
             .child(div().w(px(54.)).child("端口"))
             .child(div().w(px(38.)).child("方向"))
-            .child(div().flex_1().min_w(px(0.)).child("内容"))
+            .when(hex_mode, |el| {
+                el.child(div().flex_1().min_w(px(0.)).child("HEX 内容"))
+                    .child(div().w(px(140.)).flex_shrink_0().child("UTF-8 预览"))
+            })
+            .when(!hex_mode, |el| {
+                el.child(div().flex_1().min_w(px(0.)).child("内容"))
+            })
     }
 
     fn terminal_row(
@@ -344,7 +459,7 @@ impl Showcase {
         index: usize,
         row: &TermRow,
         text_bounds: Option<TerminalTextBounds>,
-        cx: &mut Context<Self>,
+        weak: gpui::WeakEntity<Showcase>,
     ) -> Div {
         let (fg, bg, body_color) = match row.direction {
             Direction::Tx => (ACCENT_SOFT, ACCENT_SOFT_BG, ACCENT_SOFT),
@@ -356,24 +471,26 @@ impl Showcase {
             Direction::Tx => "TX",
             Direction::Internal => "SYS",
         };
-        let body = if self.terminal.show_hex {
-            row.hex.clone()
-        } else {
-            row.text.clone()
-        };
+        let body = self.terminal.view_mode.content(row).into_owned();
+        let preview = (self.terminal.view_mode == TerminalMode::Hex)
+            .then(|| format_terminal_text(strip_terminal_line_ending(&row.text)));
         let selected = self.terminal.selection.is_selected(row.id);
         let nav_bg = self.terminal_navigation_bg(row.id);
         let text_range = self.terminal_text_range_for_row(text_bounds, index, row.id);
         let focus = self.terminal.focus.clone();
         let focus_left = focus.clone();
-        let focus_right = focus;
+        let focus_right = focus.clone();
         let row_id = row.id;
+        let weak_left = weak.clone();
+        let weak_move = weak.clone();
+        let weak_right = weak;
         div()
+            .relative()
             .flex()
             .w_full()
-            .items_center()
+            .items_start()
             .gap(px(9.))
-            .h(px(self.settings.monospace_font_size + 15.0))
+            .py(px(7.))
             .flex_shrink_0()
             .px(px(14.))
             .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
@@ -381,37 +498,38 @@ impl Showcase {
                 el.bg(tool_ui::theme::accent_with_alpha(0.16))
             })
             .when_some(nav_bg, |el, bg| el.bg(bg))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                let _ = weak_left.update(cx, |this, cx| {
                     if let Some(focus) = focus_left.as_ref() {
                         window.focus(focus, cx);
                     }
                     this.terminal_row_mouse_down(index, row_id, event, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                });
+            })
+            .on_mouse_move(move |event, _, cx| {
                 if event.pressed_button != Some(MouseButton::Left) {
                     return;
                 }
-                if this.terminal_row_pointer_move(index, row_id, event.position) {
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                let _ = weak_move.update(cx, |this, cx| {
+                    if this.terminal_row_pointer_move(index, row_id, event.position) {
+                        cx.notify();
+                    }
+                });
+            })
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                let _ = weak_right.update(cx, |this, cx| {
                     if let Some(focus) = focus_right.as_ref() {
                         window.focus(focus, cx);
                     }
                     cx.stop_propagation();
                     this.terminal_right_click(row_id, event.position, cx);
-                }),
-            )
+                });
+            })
+            .child(record_row_bounds(row_id, self.terminal.row_bounds.clone()))
             .child(self.terminal_time_cell(&row.timestamp))
             .child(self.terminal_port_cell(&row.port))
             .child(self.terminal_direction_cell(dir_label, fg, bg))
-            .child(self.terminal_body_cell(body, body_color, text_range))
+            .child(self.terminal_body_cell(body, body_color, text_range, preview))
     }
 
     fn terminal_time_cell(&self, timestamp: &str) -> Div {
@@ -433,7 +551,7 @@ impl Showcase {
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.))
             .text_color(tool_ui::theme::c(TEXT_MUTED))
-            .child(short_port(port))
+            .child(short_port_display(port, &self.settings.port_aliases))
     }
 
     pub(crate) fn terminal_invalidate_text_metrics(&self) {
@@ -449,29 +567,49 @@ impl Showcase {
         body: String,
         body_color: u32,
         text_range: Option<std::ops::Range<usize>>,
+        preview: Option<String>,
     ) -> Div {
-        let cell = div()
+        let text = if let Some(range) = text_range {
+            StyledText::new(body)
+                .with_highlights([(
+                    range,
+                    HighlightStyle {
+                        background_color: Some(tool_ui::theme::accent_with_alpha(0.30).into()),
+                        ..Default::default()
+                    },
+                )])
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
+        let body_cell = div()
             .flex_1()
             .min_w(px(0.))
-            .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(self.settings.monospace_font_size))
-            .text_color(tool_ui::theme::c(body_color));
-        if let Some(range) = text_range {
-            cell.child(
-                StyledText::new(body)
-                    .with_highlights([(
-                        range,
-                        HighlightStyle {
-                            background_color: Some(tool_ui::theme::accent_with_alpha(0.30).into()),
-                            ..Default::default()
-                        },
-                    )])
-                    .into_any_element(),
+            .text_color(tool_ui::theme::c(body_color))
+            .child(text);
+        let Some(preview) = preview else {
+            return body_cell;
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_start()
+            .gap(px(10.))
+            .child(body_cell)
+            .child(
+                div()
+                    .w(px(140.))
+                    .flex_shrink_0()
+                    .truncate()
+                    .pt(px(0.))
+                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                    .text_size(px(self.settings.monospace_font_size))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child(preview),
             )
-        } else {
-            cell.child(body)
-        }
     }
 
     pub(crate) fn spawn_export(
@@ -514,7 +652,7 @@ impl Showcase {
                 hex: row.hex.clone(),
             })
             .collect();
-        let content = export::export_terminal(&rows, format, self.terminal.show_hex);
+        let content = export::export_terminal(&rows, format, self.terminal.view_mode);
         self.spawn_export(
             "导出接收数据为",
             "serial-export",

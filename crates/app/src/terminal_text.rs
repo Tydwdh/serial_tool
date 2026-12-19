@@ -8,16 +8,16 @@ const NAV_HIGHLIGHT_FADE: f32 = 0.3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextPoint {
-    row_id: u64,
-    offset: usize,
+    pub(crate) row_id: u64,
+    pub(crate) offset: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TerminalTextBounds {
-    start_pos: usize,
-    start: TextPoint,
-    end_pos: usize,
-    end: TextPoint,
+    pub(crate) start_pos: usize,
+    pub(crate) start: TextPoint,
+    pub(crate) end_pos: usize,
+    pub(crate) end: TextPoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl TerminalTextSelection {
         row_id
     }
 
-    fn points(&self) -> Option<(TextPoint, TextPoint)> {
+    pub(crate) fn points(&self) -> Option<(TextPoint, TextPoint)> {
         Some((self.anchor?, self.focus?))
     }
 }
@@ -123,25 +123,21 @@ fn char_is_wide(ch: char) -> bool {
     )
 }
 
-fn text_total_width(text: &str, char_width: f32) -> f32 {
-    text.chars()
+pub(crate) fn offset_for_cells(text: &str, target_cell: f32, clamp: bool) -> Option<usize> {
+    let total_cells: f32 = text
+        .chars()
         .map(|ch| if char_is_wide(ch) { 2.0 } else { 1.0 })
-        .sum::<f32>()
-        * char_width
-}
-
-fn offset_for_x(text: &str, x: f32, char_width: f32, clamp: bool) -> Option<usize> {
-    let total = text_total_width(text, char_width);
-    if !clamp && (total <= 0.0 || x < 0.0 || x > total) {
+        .sum();
+    if !clamp && (total_cells <= 0.0 || target_cell < 0.0 || target_cell > total_cells) {
         return None;
     }
-    let x = x.clamp(0.0, total);
+    let target_cell = target_cell.clamp(0.0, total_cells);
     let mut cursor = 0.0;
     let mut byte = 0;
     for ch in text.chars() {
-        let width = if char_is_wide(ch) { 2.0 } else { 1.0 } * char_width;
-        if x < cursor + width {
-            return Some(if x < cursor + width * 0.5 {
+        let width = if char_is_wide(ch) { 2.0 } else { 1.0 };
+        if target_cell < cursor + width {
+            return Some(if target_cell < cursor + width * 0.5 {
                 byte
             } else {
                 byte + ch.len_utf8()
@@ -167,7 +163,7 @@ fn clamp_char_boundary(text: &str, offset: usize, round_up: bool) -> usize {
     offset
 }
 
-fn selection_range_for_row(
+pub(crate) fn selection_range_for_row(
     text: &str,
     row_pos: usize,
     bounds: TerminalTextBounds,
@@ -191,7 +187,7 @@ fn selection_range_for_row(
     }
 }
 
-fn join_selected_parts(parts: Vec<String>, single_row: bool) -> Option<String> {
+pub(crate) fn join_selected_parts(parts: Vec<String>, single_row: bool) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
@@ -219,15 +215,51 @@ impl Showcase {
         clamp: bool,
     ) -> Option<TextPoint> {
         let row = self.terminal_row_by_id(row_id)?;
-        let text = terminal_content(row, self.terminal.show_hex);
+        let text = terminal_content(row, self.terminal.view_mode);
         let char_width = self.terminal.char_width.get();
         let char_width = if char_width > 0.0 {
             char_width
         } else {
             self.settings.monospace_font_size * 0.6
         };
-        let x = position.x.as_f32() - (self.terminal.list_left.get() + BODY_X_OFFSET);
-        let offset = offset_for_x(text, x, char_width, clamp)?;
+        let visible_pos = self.terminal.visible.iter().position(|index| {
+            self.terminal
+                .rows
+                .get(*index)
+                .is_some_and(|candidate| candidate.id == row_id)
+        })?;
+        let bounds = self
+            .terminal
+            .row_bounds
+            .borrow()
+            .get(&row_id)
+            .copied()
+            .or_else(|| self.terminal.scroll.bounds_for_item(visible_pos));
+        let (row_left, row_top, row_width) = match bounds {
+            Some(bounds) => (
+                bounds.origin.x.as_f32(),
+                bounds.origin.y.as_f32(),
+                bounds.size.width.as_f32(),
+            ),
+            None => (
+                self.terminal.list_left.get(),
+                position.y.as_f32() - 7.0,
+                self.terminal.list_width.get(),
+            ),
+        };
+        let preview_extra = if self.terminal.view_mode == TerminalMode::Hex {
+            150.0
+        } else {
+            0.0
+        };
+        let body_width = (row_width - BODY_X_OFFSET - preview_extra).max(char_width);
+        let columns = (body_width / char_width).floor().max(1.0);
+        let line_height = self.settings.monospace_font_size * 1.618;
+        let relative_y = (position.y.as_f32() - row_top - 7.0).max(0.0);
+        let line = (relative_y / line_height).floor();
+        let body_left = row_left + BODY_X_OFFSET;
+        let column = ((position.x.as_f32() - body_left) / char_width).max(0.0);
+        let offset = offset_for_cells(&text, line * columns + column, clamp)?;
         Some(TextPoint { row_id, offset })
     }
 
@@ -267,8 +299,8 @@ impl Showcase {
             return None;
         }
         let row = self.terminal_row_by_id(row_id)?;
-        let text = terminal_content(row, self.terminal.show_hex);
-        let range = selection_range_for_row(text, row_pos, bounds);
+        let text = terminal_content(row, self.terminal.view_mode);
+        let range = selection_range_for_row(&text, row_pos, bounds);
         if range.is_empty() { None } else { Some(range) }
     }
 
@@ -284,8 +316,8 @@ impl Showcase {
                 parts.push(String::new());
                 continue;
             };
-            let text = terminal_content(row, self.terminal.show_hex);
-            let range = selection_range_for_row(text, position, bounds);
+            let text = terminal_content(row, self.terminal.view_mode);
+            let range = selection_range_for_row(&text, position, bounds);
             parts.push(text[range].to_owned());
         }
         join_selected_parts(parts, bounds.start_pos == bounds.end_pos)
@@ -357,6 +389,7 @@ impl Showcase {
         self.terminal.filter = TermFilter::All;
         self.terminal.dirty_visible = true;
         self.terminal.auto_follow = false;
+        self.terminal.follow_paused_by_scroll = false;
         self.terminal.ctx_menu = None;
         self.terminal.text_selection.clear();
         self.term_search.update(cx, |input, cx| {
@@ -370,9 +403,7 @@ impl Showcase {
                 .is_some_and(|row| row.id == row_id)
         });
         if let Some(position) = position {
-            self.terminal
-                .scroll
-                .scroll_to_item_strict(position, gpui::ScrollStrategy::Center);
+            self.terminal.scroll.scroll_to_reveal_item(position);
             self.terminal.nav_highlight = Some((row_id, Instant::now()));
         } else {
             self.terminal.nav_highlight = None;
@@ -411,7 +442,7 @@ impl Showcase {
     pub(crate) fn terminal_copy_shortcut(&mut self, cx: &mut Context<Self>) {
         if self.terminal.selection.selected_count() > 0 {
             let rows = self.terminal_selected_rows();
-            let text = terminal_full_text(&rows, self.terminal.show_hex);
+            let text = terminal_full_text(&rows, self.terminal.view_mode);
             let count = rows.len();
             self.copy_terminal_clipboard(
                 text,
@@ -432,14 +463,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn offset_for_x_maps_ascii_wide_and_clamped_offsets() {
-        assert_eq!(offset_for_x("ABC", 0.0, 10.0, false), Some(0));
-        assert_eq!(offset_for_x("ABC", 4.0, 10.0, false), Some(0));
-        assert_eq!(offset_for_x("ABC", 6.0, 10.0, false), Some(1));
-        assert_eq!(offset_for_x("ABC", 30.0, 10.0, false), Some(3));
-        assert_eq!(offset_for_x("ABC", 99.0, 10.0, false), None);
-        assert_eq!(offset_for_x("中A", 15.0, 10.0, false), Some(3));
-        assert_eq!(offset_for_x("A", 99.0, 10.0, true), Some(1));
+    fn offset_for_cells_maps_ascii_wide_and_clamped_offsets() {
+        assert_eq!(offset_for_cells("ABC", 0.0, false), Some(0));
+        assert_eq!(offset_for_cells("ABC", 0.4, false), Some(0));
+        assert_eq!(offset_for_cells("ABC", 0.6, false), Some(1));
+        assert_eq!(offset_for_cells("ABC", 3.0, false), Some(3));
+        assert_eq!(offset_for_cells("ABC", 9.9, false), None);
+        assert_eq!(offset_for_cells("中A", 1.5, false), Some(3));
+        assert_eq!(offset_for_cells("A", 9.9, true), Some(1));
     }
 
     #[test]

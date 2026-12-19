@@ -137,8 +137,13 @@ impl DockTree {
     ///
     /// 返回 `(DockTree, sender_visible)`；旧文件没有 `dock` 字段时返回 `None`。
     /// 中心标签页映射到主窗格；若旧右侧栏可见且包含设备面板，则映射为水平拆分。
-    pub fn from_legacy_workspace(value: &serde_json::Value) -> Option<(Self, Option<bool>)> {
+    pub fn from_legacy_workspace(
+        value: &serde_json::Value,
+    ) -> Option<(Self, Option<bool>, Option<f32>)> {
         let panels = value.get("panels").unwrap_or(value);
+        if let Some(migrated) = crate::dock_legacy::migrate_tiles(panels) {
+            return Some(migrated);
+        }
         let dock = panels.get("dock")?;
         let mut center_tabs = legacy_tabs(dock, "/center/tabs");
         if center_tabs.is_empty() {
@@ -193,7 +198,7 @@ impl DockTree {
         let sender_visible = dock
             .get("bottom_visible")
             .and_then(serde_json::Value::as_bool);
-        Some((Self { root, next_id }.sanitized(), sender_visible))
+        Some((Self { root, next_id }.sanitized(), sender_visible, None))
     }
 
     /// 清洗反序列化结果：去重面板、删除空窗格、折叠单子拆分、修正 next_id。
@@ -392,6 +397,31 @@ impl DockTree {
             fresh.open_plugin_panel(id);
         }
         *self = fresh;
+    }
+
+    /// 动态插件标签只在运行期存在；持久化/加载时剔除，避免卸载或禁用的插件留下孤儿标签。
+    pub fn without_plugin_panels(&self) -> Self {
+        let mut tree = self.clone();
+        for pane in tree.root.panes_mut() {
+            let active_panel = pane.active_panel();
+            let has_plugin = pane
+                .tabs
+                .iter()
+                .any(|tab| matches!(tab, PanelKind::Plugin(_)));
+            if !has_plugin {
+                continue;
+            }
+            pane.tabs.retain(|tab| !matches!(tab, PanelKind::Plugin(_)));
+            if pane.tabs.is_empty() {
+                pane.active = 0;
+                continue;
+            }
+            pane.active = active_panel
+                .and_then(|panel| pane.tabs.iter().position(|tab| *tab == panel))
+                .unwrap_or_else(|| pane.active.min(pane.tabs.len().saturating_sub(1)));
+        }
+        tree.collapse();
+        tree.sanitized()
     }
 
     fn plugin_panel_ids(&self) -> Vec<u64> {
@@ -908,7 +938,7 @@ mod tests {
                 }
             }
         });
-        let (tree, sender_visible) =
+        let (tree, sender_visible, _) =
             DockTree::from_legacy_workspace(&value).expect("legacy dock should migrate");
         assert_eq!(sender_visible, Some(false));
         let DockNode::Split(split) = &tree.root else {
@@ -935,6 +965,23 @@ mod tests {
         assert!(tree.activate(1, PanelKind::Terminal));
         assert!(tree.open_plugin_panel(7));
         assert!(tree.active_contains(PanelKind::Plugin(7)));
+    }
+
+    #[test]
+    fn without_plugin_panels_drops_dynamic_tabs_and_keeps_builtin_selection() {
+        let mut tree = DockTree::default();
+        tree.open_plugin_panel(7);
+        assert!(tree.active_contains(PanelKind::Plugin(7)));
+        let stripped = tree.without_plugin_panels();
+        assert!(!stripped.active_contains(PanelKind::Plugin(7)));
+        assert!(stripped.contains(PanelKind::Terminal));
+        let DockNode::Tabs(pane) = &stripped.root else {
+            panic!("plugin-only pane should collapse");
+        };
+        assert_eq!(
+            pane.tabs,
+            vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
+        );
     }
 
     #[test]
@@ -967,6 +1014,99 @@ mod tests {
     }
 
     #[test]
+    fn legacy_tiles_layout_migrates_tabs_sender_visibility_and_ratio() {
+        let value = serde_json::json!({
+            "panels": {
+                "layout_version": 1,
+                "tiles": {
+                    "tree": {
+                        "id": 99,
+                        "root": 7,
+                        "tiles": {
+                            "next_tile_id": 8,
+                            "tiles": {
+                                "1": {"Pane": "terminal"},
+                                "2": {"Pane": "logs"},
+                                "3": {"Pane": "devices"},
+                                "4": {"Pane": "sender"},
+                                "5": {"Container": {"Tabs": {"children": [1, 2, 3], "active": 2}}},
+                                "6": {"Container": {"Tabs": {"children": [4], "active": 4}}},
+                                "7": {"Container": {"Linear": {
+                                    "children": [5, 6],
+                                    "dir": "Vertical",
+                                    "shares": {"shares": {"5": 0.72, "6": 0.28}}
+                                }}}
+                            },
+                            "invisible": []
+                        },
+                        "height": null,
+                        "width": null
+                    },
+                    "main_tabs": 5,
+                    "bottom_tabs": 6
+                }
+            }
+        });
+        let (tree, sender_visible, main_ratio) =
+            DockTree::from_legacy_workspace(&value).expect("tiles layout should migrate");
+        assert_eq!(sender_visible, Some(true));
+        assert!((main_ratio.expect("ratio") - 0.72).abs() < 0.001);
+        let DockNode::Tabs(pane) = &tree.root else {
+            panic!("sender-only bottom region must collapse into the main tabs");
+        };
+        assert_eq!(
+            pane.tabs,
+            vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
+        );
+        assert_eq!(pane.active_panel(), Some(PanelKind::Logs));
+    }
+
+    #[test]
+    fn legacy_tiles_hidden_bottom_hides_sender_and_preserves_split_ratio() {
+        let value = serde_json::json!({
+            "panels": {
+                "layout_version": 1,
+                "tiles": {
+                    "tree": {
+                        "root": 9,
+                        "tiles": {
+                            "tiles": {
+                                "1": {"Pane": "terminal"},
+                                "2": {"Pane": "logs"},
+                                "3": {"Pane": "devices"},
+                                "4": {"Pane": "sender"},
+                                "5": {"Container": {"Tabs": {"children": [1, 2], "active": 1}}},
+                                "6": {"Container": {"Tabs": {"children": [4], "active": 4}}},
+                                "7": {"Container": {"Linear": {
+                                    "children": [5, 6],
+                                    "dir": "Vertical",
+                                    "shares": {"shares": {"5": 0.6, "6": 0.4}}
+                                }}},
+                                "8": {"Container": {"Tabs": {"children": [3], "active": 3}}},
+                                "9": {"Container": {"Linear": {
+                                    "children": [7, 8],
+                                    "dir": "Horizontal",
+                                    "shares": {"shares": {"7": 0.4, "8": 0.6}}
+                                }}}
+                            },
+                            "invisible": [6]
+                        }
+                    }
+                }
+            }
+        });
+        let (tree, sender_visible, main_ratio) =
+            DockTree::from_legacy_workspace(&value).expect("tiles layout should migrate");
+        assert_eq!(sender_visible, Some(false));
+        assert!((main_ratio.expect("ratio") - 0.6).abs() < 0.001);
+        let DockNode::Split(split) = &tree.root else {
+            panic!("root horizontal split should remain");
+        };
+        assert_eq!(split.axis, Axis::Horizontal);
+        assert!((split.ratio - 0.4).abs() < 0.001);
+    }
+
+    #[test]
     fn legacy_layout_with_hidden_right_still_exposes_devices_tab() {
         let value = serde_json::json!({
             "panels": {
@@ -978,7 +1118,7 @@ mod tests {
                 }
             }
         });
-        let (tree, sender_visible) = DockTree::from_legacy_workspace(&value).unwrap();
+        let (tree, sender_visible, _) = DockTree::from_legacy_workspace(&value).unwrap();
         assert_eq!(sender_visible, Some(true));
         let DockNode::Tabs(pane) = &tree.root else {
             panic!("expected one pane");

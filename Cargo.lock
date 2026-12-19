@@ -2315,6 +2315,7 @@ dependencies = [
  "gpui_platform",
  "log",
  "open",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

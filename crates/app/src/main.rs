@@ -6,10 +6,12 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod app_types;
 mod config;
 mod contributions;
 mod devices;
 mod dock;
+mod dock_legacy;
 mod dock_view;
 mod dynamic;
 mod entry;
@@ -19,13 +21,19 @@ mod helpers;
 mod layout;
 mod logging;
 mod logs;
+mod logs_menu;
+mod logs_text;
+mod notifications;
 mod plugins_overlay;
 mod plugins_settings;
 mod port_menu;
 mod render;
 mod runtime;
 mod runtime_inputs;
+mod runtime_serial;
+#[cfg(not(target_os = "linux"))]
 mod runtime_update;
+mod search;
 mod sender;
 mod serial_controls;
 mod serial_ingest;
@@ -34,6 +42,10 @@ mod terminal;
 mod terminal_selection;
 mod terminal_text;
 
+use app_types::{
+    LogFilter, OverlayPage, SettingsCategory, TermFilter, TerminalMode, new_follow_list,
+    record_row_bounds, sync_variable_list,
+};
 use helpers::*;
 use serial_controls::SerialParam;
 use terminal_selection::{TerminalContextMenu, TerminalSelection};
@@ -54,16 +66,18 @@ use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
 use export::ExportFormat;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, Role, SharedString, Stateful, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
-    linear_gradient, prelude::*, px, relative, size, uniform_list,
+    FollowMode, FontWeight, KeyBinding, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, SharedString,
+    Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
+    linear_gradient, list, prelude::*, px, relative, size,
 };
 use gpui_platform::application;
 use layout::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
     WindowGeometry,
 };
+use logs_menu::LogContextMenu;
+use notifications::NotificationUi;
 use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
 use tool_application::query::{PluginStateView, PluginSummaryView, PortStatusView};
 use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, Workbench};
@@ -80,7 +94,7 @@ use tool_ui::components::{
 use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::text_input::{
-    Backspace, Copy, Cut, Delete, Down, End, Enter, Home, Left, Paste, Right, SelectAll,
+    Backspace, Copy, Cut, Delete, Down, End, Enter, Escape, Home, Left, Paste, Right, SelectAll,
     SelectLeft, SelectRight, ShowCharacterPalette, Submit, Up,
 };
 use tool_ui::theme::{
@@ -92,91 +106,8 @@ use tool_ui::theme::{
 const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
-const MAX_SEND_HISTORY: usize = 100;
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
 pub(crate) const MAX_PENDING_SERIAL_BYTES: usize = 4096;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TermFilter {
-    All,
-    Rx,
-    Tx,
-}
-
-impl TermFilter {
-    fn accepts(self, direction: Direction) -> bool {
-        match self {
-            Self::All => true,
-            Self::Rx => direction == Direction::Rx,
-            Self::Tx => direction == Direction::Tx,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::Rx => "RX",
-            Self::Tx => "TX",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LogFilter {
-    All,
-    Info,
-    Warn,
-    Error,
-}
-
-impl LogFilter {
-    fn accepts(self, level: LogLevel) -> bool {
-        match self {
-            Self::All => true,
-            Self::Info => level == LogLevel::Info,
-            Self::Warn => level == LogLevel::Warn,
-            Self::Error => level == LogLevel::Error,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum OverlayPage {
-    Settings,
-    Plugins,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SettingsCategory {
-    Workspace,
-    Appearance,
-    Network,
-    Data,
-    Plugins,
-    About,
-}
-
-impl SettingsCategory {
-    const ALL: [Self; 6] = [
-        Self::Workspace,
-        Self::Appearance,
-        Self::Network,
-        Self::Data,
-        Self::Plugins,
-        Self::About,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Workspace => "工作区",
-            Self::Appearance => "外观",
-            Self::Network => "网络",
-            Self::Data => "数据",
-            Self::Plugins => "插件",
-            Self::About => "关于",
-        }
-    }
-}
 
 struct TermRow {
     id: u64,
@@ -200,21 +131,30 @@ struct TerminalState {
     visible: Vec<usize>,
     next_id: u64,
     filter: TermFilter,
-    show_hex: bool,
+    view_mode: TerminalMode,
     auto_follow: bool,
-    scroll: UniformListScrollHandle,
+    follow_paused_by_scroll: bool,
+    search_reset_pending: bool,
+    scroll: ListState,
     dirty_visible: bool,
     max_rows: usize,
     query: String,
+    case_sensitive: bool,
+    invalid_regex: bool,
+    search_escape_seen: u64,
     list_height: Rc<Cell<f32>>,
+    list_width: Rc<Cell<f32>>,
     list_left: Rc<Cell<f32>>,
     char_width: Rc<Cell<f32>>,
+    row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     selection: TerminalSelection,
     text_selection: TerminalTextSelection,
     ctx_menu: Option<TerminalContextMenu>,
     nav_highlight: Option<(u64, Instant)>,
     focus: Option<FocusHandle>,
     clear_armed_at: Option<Instant>,
+    truncated_pending: bool,
+    limit_episode_reported: bool,
 }
 
 impl Default for TerminalState {
@@ -224,21 +164,30 @@ impl Default for TerminalState {
             visible: Vec::new(),
             next_id: 1,
             filter: TermFilter::All,
-            show_hex: false,
+            view_mode: TerminalMode::Text,
             auto_follow: true,
-            scroll: UniformListScrollHandle::default(),
+            follow_paused_by_scroll: false,
+            search_reset_pending: false,
+            scroll: new_follow_list(),
             dirty_visible: true,
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
+            case_sensitive: false,
+            invalid_regex: false,
+            search_escape_seen: 0,
             list_height: Rc::new(Cell::new(0.0)),
+            list_width: Rc::new(Cell::new(0.0)),
             list_left: Rc::new(Cell::new(0.0)),
             char_width: Rc::new(Cell::new(0.0)),
+            row_bounds: Rc::new(RefCell::new(HashMap::new())),
             selection: TerminalSelection::default(),
             text_selection: TerminalTextSelection::default(),
             ctx_menu: None,
             nav_highlight: None,
             focus: None,
             clear_armed_at: None,
+            truncated_pending: false,
+            limit_episode_reported: false,
         }
     }
 }
@@ -247,20 +196,40 @@ impl TerminalState {
     fn push(&mut self, mut row: TermRow) -> bool {
         row.id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
+        let mut removed = 0;
         while self.rows.len() >= self.max_rows.max(1) {
             self.rows.pop_front();
+            removed += 1;
         }
         self.rows.push_back(row);
+        self.note_trimmed(removed);
         self.dirty_visible = true;
         true
+    }
+
+    fn note_trimmed(&mut self, removed: usize) {
+        if removed > 0 && !self.limit_episode_reported {
+            self.limit_episode_reported = true;
+            self.truncated_pending = true;
+        }
+        if self.rows.len() < self.max_rows {
+            self.limit_episode_reported = false;
+        }
+    }
+
+    fn take_truncated(&mut self) -> bool {
+        std::mem::take(&mut self.truncated_pending)
     }
 
     fn set_limits(&mut self, max_rows: usize) {
         if self.max_rows != max_rows {
             self.max_rows = max_rows.max(1);
+            let mut removed = 0;
             while self.rows.len() > self.max_rows {
                 self.rows.pop_front();
+                removed += 1;
             }
+            self.note_trimmed(removed);
             self.dirty_visible = true;
         }
     }
@@ -276,17 +245,19 @@ impl TerminalState {
         if !self.dirty_visible {
             return;
         }
+        let old_keys = self.selection.row_keys.clone();
         self.visible.clear();
-        let needle = normalized_needle(&self.query);
+        let query = search::SearchQuery::new(&self.query, self.case_sensitive);
+        self.invalid_regex = query.used_invalid_regex_fallback();
         for (index, row) in self.rows.iter().enumerate() {
             if !self.filter.accepts(row.direction) {
                 continue;
             }
-            if !needle.is_empty()
-                && !contains_query(&row.text, &needle)
-                && !contains_query(&row.hex, &needle)
-                && !contains_query(&row.port, &needle)
-                && !contains_query(&row.timestamp, &needle)
+            if !query.is_empty()
+                && !query.matches(&row.text)
+                && !query.matches(&row.hex)
+                && !query.matches(&row.port)
+                && !query.matches(&row.timestamp)
             {
                 continue;
             }
@@ -297,6 +268,7 @@ impl TerminalState {
             .iter()
             .filter_map(|index| self.rows.get(*index).map(|row| row.id))
             .collect();
+        sync_variable_list(&self.scroll, &old_keys, &keys, self.auto_follow);
         self.selection.sync_rows(keys.clone());
         self.text_selection.sync_rows(&keys);
         self.dirty_visible = false;
@@ -304,12 +276,27 @@ impl TerminalState {
 
     fn clear(&mut self) {
         self.rows.clear();
+        self.scroll.reset(0);
+        self.scroll.set_follow_mode(FollowMode::Tail);
+        self.follow_paused_by_scroll = false;
         self.visible.clear();
         self.selection.clear();
         self.selection.sync_rows(Vec::new());
         self.text_selection.clear();
+        self.row_bounds.borrow_mut().clear();
         self.ctx_menu = None;
         self.nav_highlight = None;
+        self.truncated_pending = false;
+        self.limit_episode_reported = false;
+        self.query.clear();
+        self.case_sensitive = false;
+        self.invalid_regex = false;
+        self.filter = TermFilter::All;
+        self.view_mode = TerminalMode::Text;
+        self.auto_follow = true;
+        self.follow_paused_by_scroll = false;
+        self.search_reset_pending = true;
+        self.clear_armed_at = None;
         self.dirty_visible = false;
     }
 }
@@ -320,18 +307,28 @@ struct LogState {
     next_id: u64,
     filter: LogFilter,
     auto_follow: bool,
-    scroll: UniformListScrollHandle,
+    follow_paused_by_scroll: bool,
+    scroll: ListState,
     dirty_visible: bool,
     max_rows: usize,
     query: String,
+    case_sensitive: bool,
+    invalid_regex: bool,
+    search_escape_seen: u64,
     source_filter: Option<String>,
     source_menu: bool,
     source_menu_names: Vec<String>,
     nav_highlight: Option<(u64, Instant)>,
     list_height: Rc<Cell<f32>>,
+    list_width: Rc<Cell<f32>>,
     clear_armed_at: Option<Instant>,
+    row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     selection: TerminalSelection,
+    message_selection: TerminalTextSelection,
     focus: Option<FocusHandle>,
+    ctx_menu: Option<LogContextMenu>,
+    truncated_pending: bool,
+    limit_episode_reported: bool,
 }
 
 impl Default for LogState {
@@ -340,20 +337,30 @@ impl Default for LogState {
             rows: VecDeque::new(),
             visible: Vec::new(),
             next_id: 1,
-            filter: LogFilter::All,
+            filter: LogFilter::Info,
             auto_follow: true,
-            scroll: UniformListScrollHandle::default(),
+            follow_paused_by_scroll: false,
+            scroll: new_follow_list(),
             dirty_visible: true,
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
+            case_sensitive: false,
+            invalid_regex: false,
+            search_escape_seen: 0,
             source_filter: None,
             source_menu: false,
             source_menu_names: Vec::new(),
             nav_highlight: None,
             list_height: Rc::new(Cell::new(0.0)),
+            list_width: Rc::new(Cell::new(0.0)),
             clear_armed_at: None,
+            row_bounds: Rc::new(RefCell::new(HashMap::new())),
             selection: TerminalSelection::default(),
+            message_selection: TerminalTextSelection::default(),
             focus: None,
+            ctx_menu: None,
+            truncated_pending: false,
+            limit_episode_reported: false,
         }
     }
 }
@@ -362,20 +369,40 @@ impl LogState {
     fn push(&mut self, mut row: LogRow) -> bool {
         row.id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
+        let mut removed = 0;
         while self.rows.len() >= self.max_rows.max(1) {
             self.rows.pop_front();
+            removed += 1;
         }
         self.rows.push_back(row);
+        self.note_trimmed(removed);
         self.dirty_visible = true;
         true
+    }
+
+    fn note_trimmed(&mut self, removed: usize) {
+        if removed > 0 && !self.limit_episode_reported {
+            self.limit_episode_reported = true;
+            self.truncated_pending = true;
+        }
+        if self.rows.len() < self.max_rows {
+            self.limit_episode_reported = false;
+        }
+    }
+
+    fn take_truncated(&mut self) -> bool {
+        std::mem::take(&mut self.truncated_pending)
     }
 
     fn set_limits(&mut self, max_rows: usize) {
         if self.max_rows != max_rows {
             self.max_rows = max_rows.max(1);
+            let mut removed = 0;
             while self.rows.len() > self.max_rows {
                 self.rows.pop_front();
+                removed += 1;
             }
+            self.note_trimmed(removed);
             self.dirty_visible = true;
         }
     }
@@ -398,8 +425,10 @@ impl LogState {
         if !self.dirty_visible {
             return;
         }
+        let old_keys = self.selection.row_keys.clone();
         self.visible.clear();
-        let needle = normalized_needle(&self.query);
+        let query = search::SearchQuery::new(&self.query, self.case_sensitive);
+        self.invalid_regex = query.used_invalid_regex_fallback();
         for (index, row) in self.rows.iter().enumerate() {
             if !self.filter.accepts(row.level) {
                 continue;
@@ -411,10 +440,10 @@ impl LogState {
             {
                 continue;
             }
-            if !needle.is_empty()
-                && !contains_query(&row.message, &needle)
-                && !contains_query(&row.source, &needle)
-                && !contains_query(&row.timestamp, &needle)
+            if !query.is_empty()
+                && !query.matches(&row.message)
+                && !query.matches(&row.source)
+                && !query.matches(&row.timestamp)
             {
                 continue;
             }
@@ -425,18 +454,31 @@ impl LogState {
             .iter()
             .filter_map(|index| self.rows.get(*index).map(|row| row.id))
             .collect();
+        sync_variable_list(&self.scroll, &old_keys, &keys, self.auto_follow);
+        self.message_selection.sync_rows(&keys);
         self.selection.sync_rows(keys);
         self.dirty_visible = false;
     }
 
     fn clear(&mut self) {
+        self.scroll.reset(0);
+        self.scroll.set_follow_mode(FollowMode::Tail);
         self.rows.clear();
         self.visible.clear();
         self.selection.clear();
+        self.message_selection.clear();
+        self.row_bounds.borrow_mut().clear();
         self.selection.sync_rows(Vec::new());
         self.query.clear();
+        self.case_sensitive = false;
+        self.invalid_regex = false;
         self.source_filter = None;
         self.nav_highlight = None;
+        self.ctx_menu = None;
+        self.truncated_pending = false;
+        self.limit_episode_reported = false;
+        self.auto_follow = true;
+        self.follow_paused_by_scroll = false;
         self.clear_armed_at = None;
         self.dirty_visible = false;
     }
@@ -445,12 +487,20 @@ impl LogState {
 struct SenderState {
     input: Entity<TextInput>,
     hex_mode: bool,
+    hex_strict: bool,
     line_ending: LineEnding,
     periodic_enabled: bool,
     periodic_count: u64,
     periodic_next: Option<Instant>,
     show_history: bool,
     last_submit_count: u64,
+    last_input: String,
+    history_index: Option<usize>,
+    history_saved_input: String,
+    history_recalled_text: Option<String>,
+    seen_history_up: u64,
+    seen_history_down: u64,
+    search_escape_seen: u64,
 }
 
 struct MarketplaceInstallJob {
@@ -481,6 +531,7 @@ struct ResolvedContribution {
     record_send_input: bool,
     default: serde_json::Value,
     permissions: Vec<String>,
+    tooltip: Option<String>,
 }
 
 #[derive(Default)]
@@ -496,6 +547,7 @@ struct MarketplaceRuntime {
     url: Option<String>,
 }
 
+#[cfg(not(target_os = "linux"))]
 struct UpdateCheckResult {
     version: String,
     download_url: String,
@@ -504,6 +556,7 @@ struct UpdateCheckResult {
     cached: bool,
 }
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 struct UpdateRuntime {
     latest_version: Option<String>,
@@ -524,11 +577,34 @@ struct UpdateRuntime {
     auto_checked: bool,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl UpdateRuntime {
+    fn initial() -> Self {
+        Self::default()
+    }
+
     fn pinned_sha256(&self) -> Option<&str> {
         self.expected_sha256
             .as_deref()
             .filter(|pin| tool_updater::update_info::is_pinned_sha256(pin))
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct UpdateRuntime;
+
+#[cfg(target_os = "linux")]
+impl UpdateRuntime {
+    fn initial() -> Self {
+        Self
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Showcase {
+    pub(crate) fn tick_update(&mut self, _cx: &mut Context<Self>) -> bool {
+        false
     }
 }
 
@@ -562,18 +638,28 @@ struct ReconnectState {
     display_tenths: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowConfirm {
+    ResetLayout,
+    RestoreDefaults,
+}
+
 struct WindowUiState {
     geometry: Option<WindowGeometry>,
     dirty: bool,
     last_persist: Instant,
+    confirm: Option<(WindowConfirm, Instant)>,
+    layout_read_only: bool,
 }
 
 impl WindowUiState {
-    fn new(geometry: Option<WindowGeometry>) -> Self {
+    fn new(geometry: Option<WindowGeometry>, layout_read_only: bool) -> Self {
         Self {
             geometry,
             dirty: false,
             last_persist: Instant::now(),
+            confirm: None,
+            layout_read_only,
         }
     }
 }
@@ -632,6 +718,7 @@ struct Showcase {
     rx_bytes: u64,
     tx_bytes: u64,
     status_message: String,
+    notification_ui: NotificationUi,
     sender_error: Option<String>,
     main_ratio: f32,
     sender_visible: bool,
@@ -701,6 +788,25 @@ mod tests {
     }
 
     #[test]
+    fn send_history_limit_keeps_the_newest_200_entries() {
+        let history: Vec<String> = (0..250).map(|index| format!("cmd-{index}")).collect();
+        let settings = AppSettings {
+            send_history: history,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(settings.send_history.len(), 200);
+        assert_eq!(
+            settings.send_history.first().map(String::as_str),
+            Some("cmd-50")
+        );
+        assert_eq!(
+            settings.send_history.last().map(String::as_str),
+            Some("cmd-249")
+        );
+    }
+
+    #[test]
     fn log_source_filter_narrows_visible_rows_and_clear_resets_filters() {
         let mut logs = LogState::default();
         let row = |source: &str, message: &str| LogRow {
@@ -740,6 +846,7 @@ mod tests {
         assert_eq!(logs.source_names(), Vec::<String>::new());
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn cached_update_check_requires_pinned_sha256_and_respects_force() {
         let pin = "a".repeat(64);

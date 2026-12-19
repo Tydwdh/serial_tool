@@ -90,6 +90,7 @@ fn parse_field_kind(object: &Map<String, Value>) -> DynamicFieldKind {
         "separator" => DynamicFieldKind::Separator,
         "label" => DynamicFieldKind::Label,
         "serial" | "serial_port" | "comport" => DynamicFieldKind::Serial,
+        "list" => DynamicFieldKind::List,
         _ => DynamicFieldKind::Text,
     }
 }

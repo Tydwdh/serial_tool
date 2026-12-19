@@ -1,5 +1,41 @@
 use super::*;
 
+fn progress_state(
+    item: &ResolvedContribution,
+    state: Option<&serde_json::Value>,
+) -> Option<(f32, String)> {
+    if state
+        .and_then(|value| value.get("visible"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+    {
+        return None;
+    }
+    let raw = state
+        .and_then(|value| {
+            value
+                .get("value")
+                .and_then(serde_json::Value::as_f64)
+                .or_else(|| value.as_f64())
+        })
+        .or_else(|| {
+            item.default
+                .get("value")
+                .and_then(serde_json::Value::as_f64)
+                .or_else(|| item.default.as_f64())
+        })
+        .unwrap_or(0.0);
+    let text = state
+        .and_then(|value| value.get("text").and_then(serde_json::Value::as_str))
+        .or_else(|| item.default.get("text").and_then(serde_json::Value::as_str))
+        .unwrap_or("")
+        .to_owned();
+    if raw == 0.0 && text.is_empty() {
+        return None;
+    }
+    Some(((raw.clamp(0.0, 1.0)) as f32, text))
+}
+
 impl Showcase {
     pub(crate) fn resolved_contributions(&self, slot: &str) -> Vec<ResolvedContribution> {
         let mut items = Vec::new();
@@ -41,6 +77,7 @@ impl Showcase {
                     record_send_input: contribution.record_send_input,
                     default: contribution.default.clone(),
                     permissions: summary.permissions.clone(),
+                    tooltip: contribution.tooltip.clone(),
                 });
             }
         }
@@ -65,6 +102,7 @@ impl Showcase {
                 "target_port": self.connected_port(),
                 "target_port_open": self.connected_port().is_some(),
                 "hex_mode": self.sender.hex_mode,
+                "hex_strict": self.sender.hex_strict,
                 "line_ending": {
                     "label": self.sender.line_ending.label(),
                     "suffix": self.sender.line_ending.suffix(),
@@ -181,9 +219,12 @@ impl Showcase {
             .and_then(|value| value.as_str())
             .map(str::to_owned)
             .unwrap_or_else(|| item.title.clone());
+        let tooltip = item.tooltip.clone();
         div()
+            .id(format!("contrib-status:{}:{}", item.plugin_id, item.id))
             .text_size(px(10.5))
             .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+            .when_some(tooltip, |el, text| el.tooltip(tooltip_view(text)))
             .child(text)
             .into_any_element()
     }
@@ -193,24 +234,16 @@ impl Showcase {
         item: &ResolvedContribution,
         state: Option<&serde_json::Value>,
     ) -> AnyElement {
-        let raw = state
-            .and_then(|value| {
-                value
-                    .get("value")
-                    .and_then(|v| v.as_f64())
-                    .or_else(|| value.as_f64())
-            })
-            .or_else(|| item.default.as_f64())
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0) as f32;
-        let text = state
-            .and_then(|value| value.get("text").and_then(|v| v.as_str()))
-            .unwrap_or("")
-            .to_owned();
+        let Some((raw, text)) = progress_state(item, state) else {
+            return div().into_any_element();
+        };
+        let tooltip = item.tooltip.clone();
         div()
+            .id(format!("contrib-progress:{}:{}", item.plugin_id, item.id))
             .flex()
             .items_center()
             .gap(px(5.))
+            .when_some(tooltip, |el, text| el.tooltip(tooltip_view(text)))
             .child(
                 div()
                     .w(px(46.))
@@ -237,6 +270,7 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let enabled = item.enabled;
+        let tooltip = item.tooltip.clone();
         let current = state
             .and_then(|value| value.as_bool())
             .unwrap_or_else(|| item.default.as_bool().unwrap_or(false));
@@ -292,6 +326,7 @@ impl Showcase {
                     cx.notify();
                 }))
             })
+            .when_some(tooltip, |el, text| el.tooltip(tooltip_view(text)))
             .child(item.title.clone())
             .into_any_element()
     }
@@ -304,6 +339,7 @@ impl Showcase {
     ) -> AnyElement {
         let title = item.title.clone();
         let enabled = item.enabled;
+        let tooltip = item.tooltip.clone();
         div()
             .id(format!("contrib-button:{}", state_key))
             .flex()
@@ -332,6 +368,7 @@ impl Showcase {
                     cx.notify();
                 }))
             })
+            .when_some(tooltip, |el, text| el.tooltip(tooltip_view(text)))
             .child(title)
             .into_any_element()
     }

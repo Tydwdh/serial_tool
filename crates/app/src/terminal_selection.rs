@@ -182,38 +182,38 @@ fn direction_export_label(direction: Direction) -> &'static str {
     }
 }
 
-pub(crate) fn terminal_content(row: &TermRow, show_hex: bool) -> &str {
-    if show_hex { &row.hex } else { &row.text }
+pub(crate) fn terminal_content(row: &TermRow, mode: TerminalMode) -> String {
+    mode.content(row).into_owned()
 }
 
-fn terminal_full_line(row: &TermRow, show_hex: bool) -> String {
+fn terminal_full_line(row: &TermRow, mode: TerminalMode) -> String {
     format!(
         "{} {} {} {}",
         row.timestamp,
         row.port,
         direction_ui_label(row.direction),
-        terminal_content(row, show_hex)
+        terminal_content(row, mode)
     )
 }
 
-pub(crate) fn terminal_full_text(rows: &[&TermRow], show_hex: bool) -> String {
+pub(crate) fn terminal_full_text(rows: &[&TermRow], mode: TerminalMode) -> String {
     rows.iter()
-        .map(|row| terminal_full_line(row, show_hex))
+        .map(|row| terminal_full_line(row, mode))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn terminal_data_text(rows: &[&TermRow], show_hex: bool) -> String {
+fn terminal_data_text(rows: &[&TermRow], mode: TerminalMode) -> String {
     rows.iter()
-        .map(|row| terminal_content(row, show_hex).to_owned())
+        .map(|row| terminal_content(row, mode))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn terminal_csv_text(rows: &[&TermRow], show_hex: bool) -> String {
+fn terminal_csv_text(rows: &[&TermRow], mode: TerminalMode) -> String {
     let mut out = String::from("time,port,direction,content\n");
     for row in rows {
-        let content = terminal_content(row, show_hex).replace('\n', " ");
+        let content = terminal_content(row, mode).replace('\n', " ");
         let cells = [
             row.timestamp.clone(),
             row.port.clone(),
@@ -231,8 +231,8 @@ fn terminal_csv_text(rows: &[&TermRow], show_hex: bool) -> String {
     out
 }
 
-fn terminal_jsonl_text(rows: &[&TermRow], show_hex: bool) -> String {
-    let key = if show_hex { "hex" } else { "text" };
+fn terminal_jsonl_text(rows: &[&TermRow], mode: TerminalMode) -> String {
+    let key = mode.column_name();
     let mut out = String::new();
     for row in rows {
         let mut object = serde_json::Map::new();
@@ -247,7 +247,7 @@ fn terminal_jsonl_text(rows: &[&TermRow], show_hex: bool) -> String {
         );
         object.insert(
             key.into(),
-            serde_json::Value::String(terminal_content(row, show_hex).to_owned()),
+            serde_json::Value::String(terminal_content(row, mode)),
         );
         if let Ok(line) = serde_json::to_string(&serde_json::Value::Object(object)) {
             out.push_str(&line);
@@ -334,6 +334,7 @@ impl Showcase {
                 self.terminal.selection.clear();
                 self.terminal.text_selection.clear();
                 self.terminal.ctx_menu = None;
+                self.terminal.clear_armed_at = None;
                 cx.notify();
             }
             _ => {}
@@ -428,28 +429,28 @@ impl Showcase {
         let target = self.terminal_target_rows(self.terminal.ctx_menu);
         let visible_count = rows.len();
         let target_count = target.len();
-        let show_hex = self.terminal.show_hex;
+        let mode = self.terminal.view_mode;
         let (text, feedback) = match action {
             TerminalMenuAction::SelectedFull if target_count > 0 => (
-                terminal_full_text(&target, show_hex),
+                terminal_full_text(&target, mode),
                 format!("已复制 {target_count} 行（含时间、端口和方向）"),
             ),
             TerminalMenuAction::SelectedFull => return,
             TerminalMenuAction::SelectedData if target_count > 0 => (
-                terminal_data_text(&target, show_hex),
+                terminal_data_text(&target, mode),
                 format!("已复制 {target_count} 行数据"),
             ),
             TerminalMenuAction::SelectedData => return,
             TerminalMenuAction::AllContent => (
-                terminal_data_text(&rows, show_hex),
+                terminal_data_text(&rows, mode),
                 format!("已复制全部可见内容（{visible_count} 行）"),
             ),
             TerminalMenuAction::AllCsv => (
-                terminal_csv_text(&rows, show_hex),
+                terminal_csv_text(&rows, mode),
                 format!("已复制 CSV（{visible_count} 行）"),
             ),
             TerminalMenuAction::AllJsonl => (
-                terminal_jsonl_text(&rows, show_hex),
+                terminal_jsonl_text(&rows, mode),
                 format!("已复制 JSONL（{visible_count} 行）"),
             ),
         };
@@ -643,17 +644,22 @@ mod tests {
         ];
         let refs: Vec<&TermRow> = rows.iter().collect();
         assert_eq!(
-            terminal_full_text(&refs, false),
+            terminal_full_text(&refs, TerminalMode::Text),
             "10:00:00.001 COM2 RX hello\n10:00:00.001 COM2 TX a,b"
         );
-        assert_eq!(terminal_data_text(&refs, false), "hello\na,b");
+        assert_eq!(terminal_data_text(&refs, TerminalMode::Text), "hello\na,b");
         assert_eq!(
-            terminal_csv_text(&refs, false),
+            terminal_csv_text(&refs, TerminalMode::Text),
             "time,port,direction,content\n\"10:00:00.001\",\"COM2\",\"RX\",\"hello\"\n\"10:00:00.001\",\"COM2\",\"TX\",\"a,b\"\n"
         );
-        let jsonl = terminal_jsonl_text(&refs, false);
+        let jsonl = terminal_jsonl_text(&refs, TerminalMode::Text);
         assert!(jsonl.ends_with('\n'));
         assert!(jsonl.contains("\"port\":\"COM2\""));
-        assert_eq!(terminal_data_text(&refs, true), "68 65 6C 6C 6F\n61 2C 62");
+        assert_eq!(
+            terminal_data_text(&refs, TerminalMode::Hex),
+            "68 65 6C 6C 6F\n61 2C 62"
+        );
+        let raw_row = row(3, Direction::Rx, "a\tb\n", "");
+        assert_eq!(terminal_content(&raw_row, TerminalMode::Raw), "a\\tb\\n");
     }
 }

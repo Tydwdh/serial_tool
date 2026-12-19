@@ -20,6 +20,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
 open.workspace = true
+regex = "1"
 rfd = "0.17.2"
 serde.workspace = true
 serde_json.workspace = true

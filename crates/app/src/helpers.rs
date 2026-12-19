@@ -1,5 +1,30 @@
 use super::*;
 
+struct TextTooltip {
+    text: String,
+}
+
+impl Render for TextTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
+            .border_1()
+            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
+            .text_size(px(11.))
+            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
+            .child(self.text.clone())
+    }
+}
+
+pub(crate) fn tooltip_view(
+    text: String,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| cx.new(|_| TextTooltip { text: text.clone() }).into()
+}
+
 pub(crate) fn value_label(text: String) -> Div {
     div()
         .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
@@ -240,11 +265,28 @@ pub(crate) fn port_display_name(
     }
 }
 
-pub(crate) fn short_port(port: &str) -> String {
+pub(crate) fn short_port_display(
+    port: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> String {
     if port.is_empty() {
-        "—".to_owned()
-    } else if port.chars().count() > 10 {
-        format!("{}…", port.chars().take(9).collect::<String>())
+        return "—".to_owned();
+    }
+    if let Some(alias) = aliases
+        .get(port)
+        .map(|alias| alias.trim())
+        .filter(|alias| !alias.is_empty())
+    {
+        return alias.to_owned();
+    }
+    let host = port.rsplit_once(':').map_or(port, |(host, _)| host);
+    let segments: Vec<&str> = host.split('.').collect();
+    if segments.len() == 4
+        && segments
+            .iter()
+            .all(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_ascii_digit()))
+    {
+        format!("{}.{}", segments[2], segments[3])
     } else {
         port.to_owned()
     }
@@ -270,7 +312,7 @@ pub(crate) fn level_style(level: LogLevel) -> (u32, u32) {
 }
 
 /// 取出换行符结尾的完整行；`\r\n` 只算一个分隔符。未结束的尾部保留在缓冲。
-pub(crate) fn drain_complete_lines(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
+pub(crate) fn drain_complete_lines(buffer: &mut Vec<u8>) -> Vec<(Vec<u8>, &'static str)> {
     let Some(last) = buffer.iter().rposition(|byte| *byte == b'\n') else {
         return Vec::new();
     };
@@ -278,23 +320,25 @@ pub(crate) fn drain_complete_lines(buffer: &mut Vec<u8>) -> Vec<Vec<u8>> {
     split_line_bytes(&chunk)
 }
 
-/// 把一段字节按 CR/LF/CRLF 切成行；结尾分隔符不再产生额外空行。
-pub(crate) fn split_line_bytes(bytes: &[u8]) -> Vec<Vec<u8>> {
+/// 把一段字节按 CR/LF/CRLF 切成行，并保留原始行结束符。
+pub(crate) fn split_line_bytes(bytes: &[u8]) -> Vec<(Vec<u8>, &'static str)> {
     let mut lines = Vec::new();
     let mut current = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         match bytes[index] {
             b'\r' => {
-                lines.push(std::mem::take(&mut current));
-                index += if bytes.get(index + 1) == Some(&b'\n') {
-                    2
+                let ending = if bytes.get(index + 1) == Some(&b'\n') {
+                    index += 2;
+                    "\r\n"
                 } else {
-                    1
+                    index += 1;
+                    "\r"
                 };
+                lines.push((std::mem::take(&mut current), ending));
             }
             b'\n' => {
-                lines.push(std::mem::take(&mut current));
+                lines.push((std::mem::take(&mut current), "\n"));
                 index += 1;
             }
             byte => {
@@ -304,32 +348,47 @@ pub(crate) fn split_line_bytes(bytes: &[u8]) -> Vec<Vec<u8>> {
         }
     }
     if !current.is_empty() {
-        lines.push(current);
+        lines.push((current, ""));
     }
     lines
 }
 
-pub(crate) fn normalized_needle(query: &str) -> String {
-    if query.is_ascii() {
-        query.to_owned()
-    } else {
-        query.to_lowercase()
-    }
+pub(crate) fn strip_terminal_line_ending(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .or_else(|| text.strip_suffix('\r'))
+        .unwrap_or(text)
 }
 
-/// 不分配小写副本的 ASCII 大小写不敏感包含判断；非 ASCII 退回到 Unicode lower。
-pub(crate) fn contains_query(haystack: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
+/// 普通显示：跳过独立回车，控制字符显示为中点，保留制表符。
+pub(crate) fn format_terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\r' => {}
+            '\t' => output.push('\t'),
+            ch if ch.is_control() && ch != '\n' => output.push('\u{00B7}'),
+            ch => output.push(ch),
+        }
     }
-    if query.is_ascii() {
-        haystack
-            .as_bytes()
-            .windows(query.len())
-            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
-    } else {
-        haystack.to_lowercase().contains(query)
+    output
+}
+
+/// 原始模式：把所有控制字符转义为可见字面。
+pub(crate) fn format_raw_visible(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            '\\' => output.push_str("\\\\"),
+            '\0' => output.push_str("\\0"),
+            ch if ch.is_control() => output.push_str(&format!("\\x{:02x}", ch as u32)),
+            ch => output.push(ch),
+        }
     }
+    output
 }
 
 pub(crate) fn apply_theme_choice(choice: &str) -> Result<(), String> {
@@ -356,6 +415,7 @@ pub(crate) fn apply_theme_choice(choice: &str) -> Result<(), String> {
     Err(format!("主题不存在：{choice}"))
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn cached_check_result(
     read_cache: impl FnOnce() -> Option<tool_updater::CheckCache>,
     force: bool,
@@ -386,7 +446,10 @@ mod line_tests {
         assert!(drain_complete_lines(&mut pending).is_empty());
         pending.extend_from_slice(b"\nworld\r\n");
         let lines = drain_complete_lines(&mut pending);
-        assert_eq!(lines, vec![b"hello".to_vec(), b"world".to_vec()]);
+        assert_eq!(
+            lines,
+            vec![(b"hello".to_vec(), "\r\n"), (b"world".to_vec(), "\r\n")]
+        );
         assert!(pending.is_empty());
     }
 
@@ -397,15 +460,11 @@ mod line_tests {
         assert_eq!(pending, b"abc");
         assert_eq!(
             split_line_bytes(b"a\rb\r\nc\n"),
-            vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]
+            vec![
+                (b"a".to_vec(), "\r"),
+                (b"b".to_vec(), "\r\n"),
+                (b"c".to_vec(), "\n")
+            ]
         );
-    }
-
-    #[test]
-    fn query_matching_is_case_insensitive_and_unicode_safe() {
-        assert!(contains_query("Hello 世界", "hello"));
-        assert!(contains_query("Hello 世界", "世界"));
-        assert!(!contains_query("Hello", "world"));
-        assert!(contains_query("anything", ""));
     }
 }

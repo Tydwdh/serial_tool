@@ -2,6 +2,9 @@ use super::*;
 
 impl Drop for Showcase {
     fn drop(&mut self) {
+        if self.window_state.dirty {
+            self.persist();
+        }
         self.workbench.shutdown_serial();
     }
 }
@@ -73,6 +76,12 @@ impl Render for Showcase {
             .child(self.status_bar(cx))
             .when_some(self.resize, |el, target| {
                 el.child(Self::resize_overlay(target, cx))
+            })
+            .when(self.notification_ui.overflow_open, |el| {
+                el.child(self.notification_list_panel(cx))
+            })
+            .when(!self.notification_ui.center.toasts().is_empty(), |el| {
+                el.child(self.toast_overlay(cx))
             })
             .when_some(overlay, |el, overlay| el.child(overlay))
     }

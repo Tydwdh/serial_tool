@@ -335,10 +335,42 @@ impl Showcase {
             .gap(px(10.))
             .child(section_title("关于"))
             .child(self.settings_about_repo_row(cx))
-            .child(section_title("自动更新"))
-            .child(self.settings_about_update_card(cx))
+            .child(self.settings_about_update_section(cx))
             .child(section_title("恢复默认"))
             .child(self.settings_about_restore_row(cx))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn settings_about_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("自动更新"))
+            .child(self.settings_about_update_card(cx))
+            .into_any_element()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn settings_about_update_section(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let _ = &self.update;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(section_title("自动更新"))
+            .child(
+                div()
+                    .p(px(12.))
+                    .rounded(px(9.))
+                    .bg(tool_ui::theme::a(0xFFFFFF04))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
+                    .child("自动更新仅用于 Windows 便携版；Ubuntu 版本请使用 apt / dpkg 升级。"),
+            )
+            .into_any_element()
     }
 
     fn settings_about_repo_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -370,6 +402,7 @@ impl Showcase {
             ))
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn update_status_text(&self) -> String {
         let update = &self.update;
         let latest = update.latest_version.clone();
@@ -390,6 +423,7 @@ impl Showcase {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn settings_about_update_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let update = &self.update;
         let downloaded = update.downloaded;
@@ -458,6 +492,7 @@ impl Showcase {
     }
 
     fn settings_about_restore_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let armed = self.window_confirm_armed(WindowConfirm::RestoreDefaults);
         div()
             .flex()
             .items_center()
@@ -465,17 +500,30 @@ impl Showcase {
             .child(ghost_button(
                 "restore-defaults",
                 None,
-                "恢复默认设置",
+                if armed {
+                    "确认恢复默认设置"
+                } else {
+                    "恢复默认设置"
+                },
                 cx.listener(|this, _, window, cx| {
-                    this.restore_defaults(window, cx);
+                    if this.arm_or_confirm_window_action(
+                        WindowConfirm::RestoreDefaults,
+                        "再次点击“确认恢复默认设置”以重置（3 秒内有效）",
+                    ) {
+                        this.restore_defaults(window, cx);
+                    }
                     cx.notify();
                 }),
             ))
             .child(
                 div()
                     .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child("重置串口参数、发送设置、数据上限、字体与主题"),
+                    .text_color(tool_ui::theme::c(if armed { RED } else { TEXT_FAINT }))
+                    .child(if armed {
+                        "再次点击确认；将重置串口参数、发送设置、布局、数据上限、字体与主题"
+                    } else {
+                        "重置串口参数、发送设置、布局、数据上限、字体与主题"
+                    }),
             )
     }
 
@@ -487,13 +535,25 @@ impl Showcase {
             ..AppSettings::default()
         };
         self.settings = defaults.clone();
+        self.window_state.confirm = None;
+        self.dock.reset();
+        self.main_ratio = layout::DEFAULT_MAIN_RATIO;
+        self.sender_visible = true;
+        self.dragging_tab = None;
+        self.resize = None;
         self.reconnect = None;
         self.serial.baud_rate = defaults.baud_rate.clone();
         self.serial.data_bits = defaults.data_bits.clone();
         self.serial.stop_bits = defaults.stop_bits.clone();
         self.serial.parity = defaults.parity.clone();
         self.serial.auto_reconnect = defaults.auto_reconnect;
+        self.serial.dtr = true;
+        self.serial.rts = true;
         self.sender.hex_mode = defaults.sender_hex;
+        self.sender.hex_strict = true;
+        self.sender.history_index = None;
+        self.sender.history_recalled_text = None;
+        self.sender.history_saved_input.clear();
         self.sender.line_ending = defaults.line_ending;
         self.sender.periodic_enabled = false;
         self.sender.periodic_next = None;

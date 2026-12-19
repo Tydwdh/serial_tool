@@ -1,7 +1,7 @@
 //! 动态面板的 GPUI 渲染：表单、图表、仪表盘、姿态与表格。
 
 use super::schema::{DynamicField, DynamicFieldKind};
-use super::{DynamicKind, DynamicPanels, value_text};
+use super::{DynamicKind, DynamicPanels, FormState, value_text};
 use crate::Showcase;
 use gpui::{
     AnyElement, Context, Entity, Focusable, InteractiveElement, IntoElement, SharedString, Styled,
@@ -12,6 +12,7 @@ use tool_ui::components::{checkbox, ghost_button, mini_button, primary_button};
 use tool_ui::icons;
 use tool_ui::theme;
 
+use super::render_terminal::terminal_body;
 use super::render_widgets::*;
 
 impl DynamicPanels {
@@ -55,18 +56,11 @@ impl DynamicPanels {
         }
         let body = match &panel.kind {
             DynamicKind::Chart(chart) => chart_body(chart),
-            DynamicKind::Form(form) => form_body(
-                self,
-                id,
-                &form.fields,
-                form.auto_apply,
-                &form.inputs,
-                ports,
-                cx,
-            ),
+            DynamicKind::Form(form) => form_body(self, id, form, ports, cx),
             DynamicKind::Attitude(attitude) => attitude_body(attitude),
             DynamicKind::Gauge(gauge) => gauge_body(gauge),
             DynamicKind::Table(table) => table_body(table),
+            DynamicKind::Terminal(terminal) => terminal_body(id, terminal, cx),
         };
         root.child(body).into_any_element()
     }
@@ -87,15 +81,13 @@ fn div_missing() -> AnyElement {
 fn form_body(
     panels: &DynamicPanels,
     id: u64,
-    fields: &[DynamicField],
-    auto_apply: bool,
-    inputs: &std::collections::HashMap<String, Entity<TextInput>>,
+    form: &FormState,
     ports: &[String],
     cx: &mut Context<Showcase>,
 ) -> AnyElement {
     let mut rows = Vec::new();
-    for field in fields.iter().filter(|field| field.visible) {
-        rows.push(form_field_row(panels, id, field, inputs, ports, cx));
+    for field in form.fields.iter().filter(|field| field.visible) {
+        rows.push(form_field_row(panels, id, field, &form.inputs, ports, cx));
     }
     let mut body = gpui::div()
         .id(SharedString::from(format!("dyn-form-{id}")))
@@ -107,14 +99,14 @@ fn form_body(
         .p(px(14.))
         .overflow_y_scroll()
         .children(rows);
-    if auto_apply {
+    if form.auto_apply {
         body = body.child(
             gpui::div()
                 .text_size(px(10.))
                 .text_color(theme::c(theme::TEXT_FAINT))
                 .child("修改后自动应用"),
         );
-    } else {
+    } else if form.show_apply {
         body = body.child(primary_button(
             format!("dyn-apply-{id}"),
             icons::PLAY,
@@ -187,8 +179,101 @@ fn form_field_row(
         DynamicFieldKind::Slider | DynamicFieldKind::Number => {
             number_row(id, field, inputs, cx, label)
         }
+        DynamicFieldKind::List => list_row(id, field, cx, label),
         DynamicFieldKind::Text | DynamicFieldKind::TextArea => text_row(id, field, inputs, label),
     }
+}
+
+fn list_row(
+    id: u64,
+    field: &DynamicField,
+    cx: &mut Context<Showcase>,
+    label: gpui::Div,
+) -> AnyElement {
+    let rows = field.rows.unwrap_or(6).clamp(2, 12);
+    let items: Vec<AnyElement> = field
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| list_option_row(id, field, index, option, cx))
+        .collect();
+    let list = gpui::div()
+        .id(SharedString::from(format!(
+            "dyn-list-scroll-{id}-{}",
+            field.id
+        )))
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .w_full()
+        .h(px(rows as f32 * 22.0 + 8.0))
+        .overflow_y_scroll()
+        .p(px(4.))
+        .rounded(px(6.))
+        .bg(theme::c(theme::BG_INPUT))
+        .border_1()
+        .border_color(theme::c(theme::BORDER_SUBTLE))
+        .when(items.is_empty(), |el| {
+            el.child(
+                gpui::div()
+                    .px(px(6.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::c(theme::TEXT_FAINT))
+                    .child("（暂无选项）"),
+            )
+        })
+        .children(items);
+    gpui::div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .when(!field.enabled, |el| el.opacity(0.55))
+        .child(label)
+        .child(gpui::div().flex_1().min_w(px(0.)).child(list))
+        .into_any_element()
+}
+
+fn list_option_row(
+    id: u64,
+    field: &DynamicField,
+    index: usize,
+    option: &super::schema::FieldOption,
+    cx: &mut Context<Showcase>,
+) -> AnyElement {
+    let selected = option.value == value_text(&field.value);
+    let value = option.value.clone();
+    let field_id = field.id.clone();
+    gpui::div()
+        .id(SharedString::from(format!(
+            "dyn-list-{id}-{}-{index}",
+            field.id
+        )))
+        .flex()
+        .items_center()
+        .flex_shrink_0()
+        .h(px(22.))
+        .px(px(7.))
+        .rounded(px(4.))
+        .text_size(px(11.))
+        .cursor_pointer()
+        .when(selected, |el| {
+            el.bg(theme::accent_with_alpha(0.16))
+                .text_color(theme::c(theme::TEXT_PRIMARY))
+        })
+        .when(!selected, |el| {
+            el.text_color(theme::c(theme::TEXT_SECONDARY))
+        })
+        .hover(|style| style.bg(theme::c(theme::BG_HOVER)))
+        .when(field.enabled, |el| {
+            el.on_click(cx.listener(move |this, _, _, cx| {
+                this.dynamic
+                    .select_list_option(id, &field_id, value.clone());
+                cx.notify();
+            }))
+        })
+        .child(option.label.clone())
+        .into_any_element()
 }
 
 fn progress_row(field: &DynamicField) -> AnyElement {

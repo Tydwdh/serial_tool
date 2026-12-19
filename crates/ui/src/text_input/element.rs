@@ -137,11 +137,16 @@ fn shape_lines(input: &TextInput, window: &Window) -> Vec<ShapedLine> {
             None,
         )];
     }
-    let ranges = line_ranges(&input.content);
+    let content: SharedString = if input.masked {
+        mask_bytes(&input.content).into()
+    } else {
+        input.content.clone()
+    };
+    let ranges = line_ranges(&content);
     ranges
         .iter()
         .map(|range| {
-            let raw: SharedString = input.content[range.clone()].to_owned().into();
+            let raw: SharedString = content[range.clone()].to_owned().into();
             let display = if raw.is_empty() {
                 SharedString::from(" ")
             } else {
@@ -151,6 +156,16 @@ fn shape_lines(input: &TextInput, window: &Window) -> Vec<ShapedLine> {
             shape_one(&display, range, input, &style, font_size, window, marked)
         })
         .collect()
+}
+
+fn mask_bytes(content: &str) -> String {
+    let mut masked = String::with_capacity(content.len());
+    for ch in content.chars() {
+        for _ in 0..ch.len_utf8() {
+            masked.push('•');
+        }
+    }
+    masked
 }
 
 fn shape_one(

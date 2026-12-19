@@ -16,6 +16,7 @@ pub const MIN_FONT_SIZE: f32 = 10.0;
 pub const MAX_FONT_SIZE: f32 = 24.0;
 pub const MIN_ENTRIES: usize = 500;
 pub const MAX_ENTRIES: usize = 200_000;
+pub const MAX_SEND_HISTORY: usize = 200;
 pub const MIN_MERGE_WINDOW_MS: u64 = 0;
 pub const MAX_MERGE_WINDOW_MS: u64 = 100;
 
@@ -47,6 +48,55 @@ fn default_periodic_interval() -> String {
     "1000".to_owned()
 }
 
+/// 单个串口端口的串口线路参数档案，切换端口时保存/恢复。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SerialProfile {
+    pub baud_rate: String,
+    pub data_bits: String,
+    pub stop_bits: String,
+    pub parity: String,
+}
+
+impl Default for SerialProfile {
+    fn default() -> Self {
+        Self {
+            baud_rate: default_baud(),
+            data_bits: default_data_bits(),
+            stop_bits: default_stop_bits(),
+            parity: default_parity(),
+        }
+    }
+}
+
+impl SerialProfile {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            baud_rate: settings.baud_rate.clone(),
+            data_bits: settings.data_bits.clone(),
+            stop_bits: settings.stop_bits.clone(),
+            parity: settings.parity.clone(),
+        }
+    }
+
+    fn sanitized(self) -> Self {
+        let settings = AppSettings {
+            baud_rate: self.baud_rate,
+            data_bits: self.data_bits,
+            stop_bits: self.stop_bits,
+            parity: self.parity,
+            ..Default::default()
+        }
+        .sanitized();
+        Self {
+            baud_rate: settings.baud_rate,
+            data_bits: settings.data_bits,
+            stop_bits: settings.stop_bits,
+            parity: settings.parity,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -75,6 +125,7 @@ pub struct AppSettings {
     pub log_max_entries: usize,
     pub port_aliases: BTreeMap<String, String>,
     pub port_groups: BTreeMap<String, String>,
+    pub port_profiles: BTreeMap<String, SerialProfile>,
 }
 
 impl Default for AppSettings {
@@ -88,7 +139,7 @@ impl Default for AppSettings {
             stop_bits: default_stop_bits(),
             parity: default_parity(),
             send_history: Vec::new(),
-            line_ending: LineEnding::Crlf,
+            line_ending: LineEnding::None,
             sender_hex: false,
             periodic_interval_ms: default_periodic_interval(),
             auto_reconnect: true,
@@ -100,6 +151,7 @@ impl Default for AppSettings {
             log_max_entries: DEFAULT_MAX_ENTRIES,
             port_aliases: BTreeMap::new(),
             port_groups: BTreeMap::new(),
+            port_profiles: BTreeMap::new(),
         }
     }
 }
@@ -151,11 +203,32 @@ impl AppSettings {
         if self.periodic_interval_ms.trim().is_empty() {
             self.periodic_interval_ms = default_periodic_interval();
         }
-        if self.send_history.len() > 100 {
-            let excess = self.send_history.len() - 100;
+        if self.send_history.len() > MAX_SEND_HISTORY {
+            let excess = self.send_history.len() - MAX_SEND_HISTORY;
             self.send_history.drain(0..excess);
         }
+        self.port_profiles = std::mem::take(&mut self.port_profiles)
+            .into_iter()
+            .filter(|(port, _)| !port.trim().is_empty())
+            .map(|(port, profile)| (port, profile.sanitized()))
+            .collect();
         self
+    }
+
+    /// 切换端口时保存旧端口的线路参数，并恢复新端口的档案（存在时）。
+    pub fn switch_port_profile(&mut self, old: Option<&str>, new: &str) -> Option<SerialProfile> {
+        if let Some(old) = old.filter(|old| *old != new) {
+            self.port_profiles
+                .insert(old.to_owned(), SerialProfile::from_settings(self));
+        }
+        let restored = self.port_profiles.get(new).cloned();
+        if let Some(profile) = &restored {
+            self.baud_rate = profile.baud_rate.clone();
+            self.data_bits = profile.data_bits.clone();
+            self.stop_bits = profile.stop_bits.clone();
+            self.parity = profile.parity.clone();
+        }
+        restored
     }
 
     /// 从旧 `workspace.json` 读取可迁移字段（缺失字段保留当前默认值）。
@@ -226,18 +299,18 @@ impl AppSettings {
         if let Some(v) = value.get("log_max_entries").and_then(|v| v.as_u64()) {
             settings.log_max_entries = v as usize;
         }
-        if let Ok(aliases) = serde_json::from_value::<BTreeMap<String, String>>(
-            value.get("port_aliases").cloned().unwrap_or_default(),
-        ) {
-            settings.port_aliases = aliases;
-        }
-        if let Ok(groups) = serde_json::from_value::<BTreeMap<String, String>>(
-            value.get("port_groups").cloned().unwrap_or_default(),
-        ) {
-            settings.port_groups = groups;
-        }
+        settings.port_aliases = legacy_field(value, "port_aliases");
+        settings.port_groups = legacy_field(value, "port_groups");
+        settings.port_profiles = legacy_field(value, "port_profiles");
         settings.sanitized()
     }
+}
+
+fn legacy_field<T: serde::de::DeserializeOwned + Default>(
+    value: &serde_json::Value,
+    key: &str,
+) -> T {
+    serde_json::from_value(value.get(key).cloned().unwrap_or_default()).unwrap_or_default()
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -299,6 +372,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_line_ending_matches_legacy_none() {
+        assert_eq!(AppSettings::default().line_ending, LineEnding::None);
+    }
+
+    #[test]
     fn legacy_workspace_fields_are_migrated_and_sanitized() {
         let value = serde_json::json!({
             "baud_rate": "230400",
@@ -311,6 +389,10 @@ mod tests {
             "send_history": ["a", "b"],
             "port_aliases": {"COM2": "主控板"},
             "port_groups": {"COM2": "主板"},
+            "port_profiles": {
+                "COM2": {"baud_rate": "921600", "data_bits": "7", "stop_bits": "2", "parity": "odd"},
+                "COM9": {"baud_rate": "bad", "data_bits": "9", "stop_bits": "3", "parity": "mark"}
+            },
             "theme_path": "themes/linear.json"
         });
         let settings = AppSettings::from_legacy_workspace(&value);
@@ -331,7 +413,51 @@ mod tests {
             settings.port_groups.get("COM2").map(String::as_str),
             Some("主板")
         );
+        let profile = settings.port_profiles.get("COM2").expect("legacy profile");
+        assert_eq!(profile.baud_rate, "921600");
+        assert_eq!(profile.data_bits, "7");
+        assert_eq!(profile.stop_bits, "2");
+        assert_eq!(profile.parity, "odd");
+        let invalid = settings
+            .port_profiles
+            .get("COM9")
+            .expect("sanitized profile");
+        assert_eq!(invalid.baud_rate, DEFAULT_BAUD);
+        assert_eq!(invalid.data_bits, "8");
+        assert_eq!(invalid.stop_bits, "1");
+        assert_eq!(invalid.parity, "none");
         assert_eq!(settings.theme_path.as_deref(), Some("themes/linear.json"));
+    }
+
+    #[test]
+    fn switching_ports_saves_old_profile_and_restores_new_one() {
+        let mut settings = AppSettings {
+            baud_rate: "230400".into(),
+            data_bits: "7".into(),
+            stop_bits: "2".into(),
+            parity: "even".into(),
+            ..Default::default()
+        };
+        assert!(settings.switch_port_profile(Some("COM2"), "COM1").is_none());
+        let saved = settings
+            .port_profiles
+            .get("COM2")
+            .expect("old profile saved");
+        assert_eq!(saved.baud_rate, "230400");
+        assert_eq!(saved.parity, "even");
+
+        settings.baud_rate = "9600".into();
+        settings.data_bits = "8".into();
+        settings.stop_bits = "1".into();
+        settings.parity = "none".into();
+        let restored = settings
+            .switch_port_profile(Some("COM1"), "COM2")
+            .expect("COM2 profile restored");
+        assert_eq!(restored.baud_rate, "230400");
+        assert_eq!(settings.baud_rate, "230400");
+        assert_eq!(settings.data_bits, "7");
+        assert_eq!(settings.stop_bits, "2");
+        assert_eq!(settings.parity, "even");
     }
 
     #[test]

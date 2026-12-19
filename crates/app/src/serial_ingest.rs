@@ -44,12 +44,14 @@ impl Showcase {
             (complete, leftover, pending.timestamp.clone(), ends_cr)
         };
         let mut changed = false;
-        for line in complete {
-            changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
+        for (line, ending) in complete {
+            changed |=
+                self.push_terminal_bytes(&pending_timestamp, &port, direction, &line, ending);
         }
         if !leftover.is_empty() {
-            for line in split_line_bytes(&leftover) {
-                changed |= self.push_terminal_bytes(&pending_timestamp, &port, direction, &line);
+            for (line, ending) in split_line_bytes(&leftover) {
+                changed |=
+                    self.push_terminal_bytes(&pending_timestamp, &port, direction, &line, ending);
             }
             if leftover_ends_cr && let Some(pending) = self.serial_lines.get_mut(&key) {
                 pending.skip_leading_lf = true;
@@ -71,14 +73,20 @@ impl Showcase {
         port: &str,
         direction: Direction,
         bytes: &[u8],
+        ending: &str,
     ) -> bool {
+        let mut text = String::from_utf8_lossy(bytes).into_owned();
+        text.push_str(ending);
+        let mut with_ending = Vec::with_capacity(bytes.len() + ending.len());
+        with_ending.extend_from_slice(bytes);
+        with_ending.extend_from_slice(ending.as_bytes());
         self.terminal.push(TermRow {
             id: 0,
             timestamp: timestamp.to_owned(),
             port: port.to_owned(),
             direction,
-            text: String::from_utf8_lossy(bytes).into_owned(),
-            hex: format_hex(bytes),
+            text,
+            hex: format_hex(&with_ending),
         })
     }
 
@@ -103,8 +111,9 @@ impl Showcase {
             }
             let ends_cr = pending.bytes.last() == Some(&b'\r');
             let direction = if key.1 { Direction::Rx } else { Direction::Tx };
-            for line in split_line_bytes(&pending.bytes) {
-                changed |= self.push_terminal_bytes(&pending.timestamp, &key.0, direction, &line);
+            for (line, ending) in split_line_bytes(&pending.bytes) {
+                changed |=
+                    self.push_terminal_bytes(&pending.timestamp, &key.0, direction, &line, ending);
             }
             if ends_cr {
                 self.serial_lines.insert(
