@@ -1,10 +1,9 @@
-//! 发送历史悬浮菜单：标题、过滤框、可滚动条目、单条删除与两步清空。
+//! 发送历史悬浮菜单：Apple 风格的分组浮层、过滤框、可滚动条目与两步清空。
 
 use crate::*;
 
-const HISTORY_POPUP_WIDTH: f32 = 396.0;
-const HISTORY_ROW_HEIGHT: f32 = 32.0;
-const HISTORY_ROW_GAP: f32 = 2.0;
+const HISTORY_POPUP_WIDTH: f32 = 384.0;
+const HISTORY_ROW_HEIGHT: f32 = 34.0;
 const HISTORY_LIST_PADDING: f32 = 4.0;
 const HISTORY_SCROLLBAR_WIDTH: f32 = 3.0;
 const HISTORY_POPUP_CHROME: f32 = 144.0;
@@ -33,7 +32,7 @@ impl Showcase {
         let card_top =
             viewport_height - layout::STATUS_BAR_HEIGHT - layout::DOCK_V_PADDING - sender_height;
         let above = card_top - (layout::TOP_BAR_HEIGHT + layout::DOCK_V_PADDING);
-        let list_max_height = (above - HISTORY_POPUP_CHROME).clamp(68.0, 320.0);
+        let list_max_height = (above - HISTORY_POPUP_CHROME).clamp(76.0, 320.0);
         div()
             .occlude()
             .absolute()
@@ -44,12 +43,13 @@ impl Showcase {
             .flex_col()
             .rounded(px(tool_ui::theme::RADIUS_LG))
             .border_1()
-            .border_color(tool_ui::theme::c(BORDER))
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
             .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x00000080).into())
-                    .blur_radius(px(30.)),
+                gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x00000099).into())
+                    .blur_radius(px(36.)),
             ])
+            .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if this.sender.show_history {
                     this.close_sender_history(cx);
@@ -87,10 +87,8 @@ impl Showcase {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(40.))
-            .px(px(12.))
-            .border_b_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .h(px(44.))
+            .px(px(14.))
             .child(
                 div()
                     .flex()
@@ -99,13 +97,13 @@ impl Showcase {
                     .child(
                         div()
                             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                            .text_size(px(12.))
+                            .text_size(px(13.))
                             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                             .child("发送历史"),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(px(11.))
                             .text_color(tool_ui::theme::c(TEXT_MUTED))
                             .child(count_label),
                     ),
@@ -116,11 +114,11 @@ impl Showcase {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.))
-                    .rounded(px(6.))
+                    .size(px(26.))
+                    .rounded_full()
                     .cursor_pointer()
                     .hover(|style| style.bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER)))
-                    .child(icon(icons::CLOSE, 12.0, tool_ui::theme::c(TEXT_MUTED)))
+                    .child(icon(icons::CLOSE, 11.0, tool_ui::theme::c(TEXT_SECONDARY)))
                     .on_click(cx.listener(|this, _, _, cx| this.close_sender_history(cx))),
             )
     }
@@ -130,24 +128,32 @@ impl Showcase {
             .sender_history_search
             .focus_handle(cx)
             .is_focused(window);
-        let mut focus_line = tool_ui::theme::c(ACCENT);
-        focus_line.a = 0.55;
-        div().px(px(12.)).py(px(8.)).child(
+        div().px(px(12.)).pb(px(10.)).child(
             div()
                 .id("send-history-search")
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(px(30.))
-                .px(px(9.))
-                .rounded(px(6.))
+                .gap(px(7.))
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(if focused {
-                    focus_line
+                    tool_ui::theme::c(ACCENT)
                 } else {
-                    tool_ui::theme::c(BORDER_SUBTLE)
+                    tool_ui::theme::a(0xFFFFFF00)
                 })
-                .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
+                .when(focused, |el| {
+                    el.shadow(vec![
+                        gpui::BoxShadow::new(
+                            px(0.),
+                            px(0.),
+                            tool_ui::theme::accent_with_alpha(0.30).into(),
+                        )
+                        .blur_radius(px(7.)),
+                    ])
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -174,18 +180,22 @@ impl Showcase {
     ) -> AnyElement {
         if entries.is_empty() {
             return div()
-                .h(px(72.))
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.5))
-                .text_color(tool_ui::theme::c(TEXT_MUTED))
-                .child("没有匹配的发送历史")
+                .gap(px(6.))
+                .h(px(86.))
+                .child(icon(icons::SEARCH, 18.0, tool_ui::theme::c(TEXT_FAINT)))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(tool_ui::theme::c(TEXT_MUTED))
+                        .child("没有匹配的发送历史"),
+                )
                 .into_any_element();
         }
-        let pitch = HISTORY_ROW_HEIGHT + HISTORY_ROW_GAP;
-        let visible_rows = (((list_max_height - HISTORY_LIST_PADDING * 2.0 + HISTORY_ROW_GAP)
-            / pitch)
+        let visible_rows = (((list_max_height - HISTORY_LIST_PADDING * 2.0) / HISTORY_ROW_HEIGHT)
             .floor() as usize)
             .max(1);
         let total = entries.len();
@@ -198,26 +208,26 @@ impl Showcase {
             .take(visible_rows)
             .collect::<Vec<_>>();
         let shown = visible.len();
-        let content_height = shown as f32 * HISTORY_ROW_HEIGHT
-            + shown.saturating_sub(1) as f32 * HISTORY_ROW_GAP
-            + HISTORY_LIST_PADDING * 2.0;
+        let content_height = shown as f32 * HISTORY_ROW_HEIGHT + HISTORY_LIST_PADDING * 2.0;
+        let last_index = shown.saturating_sub(1);
         let rows = visible
             .into_iter()
-            .map(|(index, item)| self.history_row(item, index, cx).into_any_element())
+            .enumerate()
+            .map(|(slot, (index, item))| {
+                self.history_row(item, index, slot == last_index, cx)
+                    .into_any_element()
+            })
             .collect::<Vec<_>>();
         let mut list = div()
             .id("sender-history-scroll")
             .relative()
             .flex()
             .flex_col()
-            .gap(px(HISTORY_ROW_GAP))
             .py(px(HISTORY_LIST_PADDING))
-            .pl(px(HISTORY_LIST_PADDING))
-            .pr(px(10.))
             .max_h(px(list_max_height))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
-                let step = history_scroll_step(event, pitch);
+                let step = history_scroll_step(event, HISTORY_ROW_HEIGHT);
                 if step == 0 {
                     return;
                 }
@@ -241,28 +251,45 @@ impl Showcase {
         list.into_any_element()
     }
 
-    fn history_row(&self, item: String, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn history_row(
+        &self,
+        item: String,
+        index: usize,
+        is_last: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let pick_value = item.clone();
         let display = item.lines().next().unwrap_or_default().to_owned();
         let extra_lines = item.lines().count().saturating_sub(1);
         div()
             .id(("send-history-row", index))
+            .relative()
             .flex()
             .items_center()
             .h(px(HISTORY_ROW_HEIGHT))
             .flex_shrink_0()
-            .rounded(px(6.))
-            .hover(|style| style.bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER)))
+            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0A)))
+            .when(!is_last, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(12.))
+                        .right(px(12.))
+                        .bottom(px(0.))
+                        .h(px(1.))
+                        .bg(tool_ui::theme::c(BORDER_SUBTLE)),
+                )
+            })
             .child(
                 div()
                     .id(("send-history-pick", index))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .flex_1()
                     .min_w(px(0.))
                     .h_full()
-                    .px(px(6.))
+                    .px(px(12.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let value = pick_value.clone();
@@ -279,8 +306,7 @@ impl Showcase {
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                            .text_size(px(11.5))
+                            .text_size(px(12.5))
                             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                             .child(display),
                     )
@@ -288,9 +314,9 @@ impl Showcase {
                         el.child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(10.))
-                                .text_color(tool_ui::theme::c(TEXT_FAINT))
-                                .child(format!("+{extra_lines} 行")),
+                                .text_size(px(10.5))
+                                .text_color(tool_ui::theme::c(TEXT_MUTED))
+                                .child(format!("{extra_lines} 行")),
                         )
                     }),
             )
@@ -308,11 +334,12 @@ impl Showcase {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(24.))
-            .rounded(px(6.))
+            .size(px(26.))
+            .mr(px(6.))
+            .rounded_full()
             .cursor_pointer()
-            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0C)))
-            .child(icon(icons::TRASH, 12.0, tool_ui::theme::c(TEXT_MUTED)))
+            .hover(|style| style.bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER)))
+            .child(icon(icons::TRASH, 12.0, tool_ui::theme::c(TEXT_FAINT)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.send_history.retain(|entry| entry != &item);
                 this.sender_history_clear_armed = false;
@@ -333,15 +360,15 @@ impl Showcase {
             .items_center()
             .justify_between()
             .h(px(44.))
-            .px(px(12.))
+            .px(px(14.))
             .border_t_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(TEXT_MUTED))
                     .child(if armed {
-                        "再次点击清空全部历史"
+                        "再次点击确认清空全部历史"
                     } else {
                         "点击条目填入发送框"
                     }),
@@ -350,49 +377,38 @@ impl Showcase {
     }
 
     fn history_clear_button(&self, armed: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut danger_bg = tool_ui::theme::c(RED);
-        danger_bg.a = 0.14;
+        let fg = if armed {
+            tool_ui::theme::c(0xFFFFFF)
+        } else {
+            tool_ui::theme::c(RED)
+        };
         div()
             .id("send-history-clear-all")
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(5.))
             .px(px(10.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if armed {
-                tool_ui::theme::c(RED)
-            } else {
-                tool_ui::theme::c(BORDER_SUBTLE)
-            })
+            .py(px(5.))
+            .rounded(px(7.))
             .bg(if armed {
-                danger_bg
+                tool_ui::theme::c(RED)
             } else {
                 tool_ui::theme::a(0x00000000)
             })
-            .text_color(if armed {
-                tool_ui::theme::c(RED)
-            } else {
-                tool_ui::theme::c(TEXT_SECONDARY)
+            .when(!armed, |el| {
+                el.hover(|style| {
+                    let mut wash = tool_ui::theme::c(RED);
+                    wash.a = 0.12;
+                    style.bg(wash)
+                })
             })
             .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-            .text_size(px(11.))
+            .text_size(px(12.))
+            .text_color(fg)
             .cursor_pointer()
-            .hover(|style| {
-                if armed {
-                    style
-                } else {
-                    style.bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
-                }
-            })
-            .child(icon(
-                icons::TRASH,
-                12.0,
-                tool_ui::theme::c(if armed { RED } else { TEXT_MUTED }),
-            ))
+            .child(icon(icons::TRASH, 12.0, fg))
             .child(if armed {
-                "再次点击确认清空"
+                "确认清空全部"
             } else {
                 "清空全部"
             })
@@ -441,25 +457,35 @@ fn history_scrollbar(
     let thumb_top =
         HISTORY_LIST_PADDING + (track_height - thumb_height) * (scroll as f32 / max_scroll as f32);
     let mut thumb_color = tool_ui::theme::c(TEXT_MUTED);
-    thumb_color.a = 0.55;
+    thumb_color.a = 0.50;
     div()
         .absolute()
         .inset_0()
+        .child(history_scroll_track(
+            track_height,
+            thumb_top,
+            thumb_height,
+            thumb_color,
+        ))
+        .into_any_element()
+}
+
+fn history_scroll_track(
+    track_height: f32,
+    thumb_top: f32,
+    thumb_height: f32,
+    thumb_color: gpui::Rgba,
+) -> AnyElement {
+    div()
+        .absolute()
+        .right(px(3.))
+        .top(px(HISTORY_LIST_PADDING))
+        .w(px(HISTORY_SCROLLBAR_WIDTH))
+        .h(px(track_height))
         .child(
             div()
                 .absolute()
-                .right(px(3.))
-                .top(px(HISTORY_LIST_PADDING))
-                .w(px(HISTORY_SCROLLBAR_WIDTH))
-                .h(px(track_height))
-                .rounded_full()
-                .bg(tool_ui::theme::a(0xFFFFFF0A)),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(3.))
-                .top(px(thumb_top))
+                .top(px(thumb_top - HISTORY_LIST_PADDING))
                 .w(px(HISTORY_SCROLLBAR_WIDTH))
                 .h(px(thumb_height))
                 .rounded_full()

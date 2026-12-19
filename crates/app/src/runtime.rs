@@ -138,7 +138,7 @@ impl Showcase {
                 .max_lines(usize::MAX)
         });
         let sender_history_search =
-            cx.new(|cx| TextInput::new("过滤发送历史…", "", cx).font_size(px(11.5)));
+            cx.new(|cx| TextInput::new("搜索发送历史", "", cx).font_size(px(13.)));
         let term_search =
             cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
         let log_search =

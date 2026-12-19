@@ -60,7 +60,7 @@ impl Showcase {
             .flex()
             .flex_col()
             .size_full()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
@@ -100,7 +100,7 @@ impl Showcase {
             .child(
                 div()
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_size(px(12.))
+                    .text_size(px(13.))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                     .child("发送"),
             )
@@ -138,8 +138,8 @@ impl Showcase {
             ))
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .text_size(px(11.))
+                    .text_color(tool_ui::theme::c(TEXT_MUTED))
                     .child(format!("目标：{target}")),
             )
             .child(self.contributions_row("send.toolbar", cx))
@@ -165,26 +165,24 @@ impl Showcase {
             .items_center()
             .gap(px(2.))
             .p(px(2.))
-            .rounded(px(7.))
-            .bg(tool_ui::theme::a(0xFFFFFF06))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .rounded(px(8.))
+            .bg(tool_ui::theme::a(0xFFFFFF0A))
             .child(
                 div()
                     .id("send-text")
-                    .px(px(8.))
+                    .px(px(9.))
                     .py(px(3.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .when(!sender.hex_mode, |el| {
-                        el.bg(tool_ui::theme::c(BG_ELEVATED))
+                        el.bg(tool_ui::theme::c(BG_SELECTED))
                             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                     })
                     .when(sender.hex_mode, |el| {
-                        el.text_color(tool_ui::theme::c(TEXT_MUTED))
+                        el.text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     })
                     .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                    .text_size(px(11.))
+                    .text_size(px(11.5))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sender.hex_mode = false;
                         this.settings.sender_hex = false;
@@ -196,19 +194,19 @@ impl Showcase {
             .child(
                 div()
                     .id("send-hex")
-                    .px(px(8.))
+                    .px(px(9.))
                     .py(px(3.))
-                    .rounded(px(5.))
+                    .rounded(px(6.))
                     .cursor_pointer()
                     .when(sender.hex_mode, |el| {
-                        el.bg(tool_ui::theme::c(BG_ELEVATED))
+                        el.bg(tool_ui::theme::c(BG_SELECTED))
                             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                     })
                     .when(!sender.hex_mode, |el| {
-                        el.text_color(tool_ui::theme::c(TEXT_MUTED))
+                        el.text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     })
                     .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                    .text_size(px(11.))
+                    .text_size(px(11.5))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sender.hex_mode = true;
                         this.settings.sender_hex = true;
@@ -240,17 +238,15 @@ impl Showcase {
 
     fn sender_input_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.sender.input.focus_handle(cx).is_focused(window);
-        let mut focus_line = tool_ui::theme::c(tool_ui::theme::ACCENT);
-        focus_line.a = 0.55;
         let border = if focused {
-            focus_line
+            tool_ui::theme::c(tool_ui::theme::ACCENT)
         } else {
-            tool_ui::theme::c(tool_ui::theme::BORDER)
+            tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE)
         };
         let fill = if focused {
             tool_ui::theme::c(tool_ui::theme::BG_INPUT)
         } else {
-            tool_ui::theme::a(0xFFFFFF05)
+            tool_ui::theme::a(0xFFFFFF06)
         };
         div()
             .id("sender-input")
@@ -264,10 +260,20 @@ impl Showcase {
             .overflow_hidden()
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(10.))
             .border_1()
             .border_color(border)
             .bg(fill)
+            .when(focused, |el| {
+                el.shadow(vec![
+                    gpui::BoxShadow::new(
+                        px(0.),
+                        px(0.),
+                        tool_ui::theme::accent_with_alpha(0.28).into(),
+                    )
+                    .blur_radius(px(8.)),
+                ])
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -294,7 +300,6 @@ impl Showcase {
             .py(px(4.))
             .border_t_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .bg(tool_ui::theme::a(0xFFFFFF03))
             .child(self.sender_periodic_checkbox(cx))
             .child(self.sender_interval_input(cx))
             .child(

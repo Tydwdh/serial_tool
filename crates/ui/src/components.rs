@@ -62,13 +62,13 @@ pub fn primary_button(
         .rounded(px(8.))
         .cursor_pointer()
         .bg(theme::c(theme::ACCENT))
-        .text_color(theme::c(0x1A0F0A))
+        .text_color(theme::c(0xFFFFFF))
         .font(theme::ui_font(FontWeight::SEMIBOLD))
-        .text_size(px(12.))
+        .text_size(px(12.5))
         .hover(|style| style.bg(theme::c(theme::ACCENT_SOFT)))
         .active(|style| style.bg(theme::c(theme::ACCENT_DEEP)))
         .on_click(on_click)
-        .child(icons::icon(icon_src, 13.0, theme::c(0x1A0F0A)))
+        .child(icons::icon(icon_src, 13.0, theme::c(0xFFFFFF)))
         .child(label)
 }
 
@@ -84,20 +84,17 @@ pub fn ghost_button(
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(10.))
-        .py(px(6.))
+        .px(px(12.))
+        .py(px(7.))
         .rounded(px(8.))
         .cursor_pointer()
-        .border_1()
-        .border_color(theme::c(theme::BORDER))
         .bg(theme::c(theme::BG_ELEVATED))
-        .text_color(theme::c(theme::TEXT_SECONDARY))
+        .text_color(theme::c(theme::TEXT_PRIMARY))
         .font(theme::ui_font(FontWeight::MEDIUM))
         .text_size(px(12.))
         .hover(|style| {
             style
                 .bg(theme::c(theme::BG_HOVER))
-                .border_color(theme::c(theme::BORDER_STRONG))
                 .text_color(theme::c(theme::TEXT_PRIMARY))
         })
         .active(|style| style.bg(theme::c(theme::BG_SELECTED)))
@@ -117,19 +114,19 @@ pub fn link_button(
     let label = label.into();
     div()
         .id(id)
-        .px(px(7.))
-        .py(px(4.))
-        .rounded(px(6.))
+        .px(px(8.))
+        .py(px(5.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .text_size(px(11.5))
-        .text_color(theme::c(theme::TEXT_MUTED))
+        .text_size(px(12.))
+        .text_color(theme::c(theme::ACCENT))
         .font(theme::ui_font(FontWeight::MEDIUM))
         .hover(|style| {
             style
-                .bg(theme::a(0xFFFFFF0A))
-                .text_color(theme::c(theme::TEXT_PRIMARY))
+                .bg(theme::accent_with_alpha(0.12))
+                .text_color(theme::c(theme::ACCENT_SOFT))
         })
-        .active(|style| style.bg(theme::c(theme::BG_SELECTED)))
+        .active(|style| style.bg(theme::accent_with_alpha(0.22)))
         .on_click(on_click)
         .child(label)
 }
@@ -141,44 +138,38 @@ pub fn chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    let mut active_line = theme::c(theme::ACCENT);
-    active_line.a = 0.45;
-    let mut active_fill = theme::c(theme::ACCENT);
-    active_fill.a = 0.14;
     div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .px(px(8.))
+        .px(px(9.))
         .py(px(4.))
-        .rounded(px(4.))
+        .rounded(px(7.))
         .cursor_pointer()
-        .border_1()
-        .border_color(if active {
-            active_line
-        } else {
-            theme::c(theme::BORDER)
-        })
         .bg(if active {
-            active_fill
+            theme::c(theme::BG_SELECTED)
         } else {
-            theme::c(theme::BG_ELEVATED)
+            theme::a(0xFFFFFF0A)
         })
         .text_color(if active {
-            theme::c(theme::ACCENT_SOFT)
+            theme::c(theme::TEXT_PRIMARY)
         } else {
-            theme::c(theme::TEXT_MUTED)
+            theme::c(theme::TEXT_SECONDARY)
         })
         .font(theme::ui_font(if active {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         }))
-        .text_size(px(11.))
-        .hover(|style| {
+        .text_size(px(11.5))
+        .hover(move |style| {
             style
-                .bg(theme::c(theme::BG_HOVER))
+                .bg(theme::c(if active {
+                    theme::BG_SELECTED
+                } else {
+                    theme::BG_HOVER
+                }))
                 .text_color(theme::c(theme::TEXT_PRIMARY))
         })
         .on_click(on_click)
@@ -211,7 +202,7 @@ pub fn checkbox(
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(13.))
+                .size(px(14.))
                 .rounded(px(4.))
                 .border_1()
                 .border_color(if checked {
@@ -224,9 +215,9 @@ pub fn checkbox(
                 } else {
                     theme::c(theme::BG_INPUT)
                 })
-                .text_color(theme::c(0x1A0F0A))
+                .text_color(theme::c(0xFFFFFF))
                 .when(checked, |el| {
-                    el.child(icons::icon(icons::CHECK, 9.0, theme::c(0x1A0F0A)))
+                    el.child(icons::icon(icons::CHECK, 9.0, theme::c(0xFFFFFF)))
                 }),
         )
         .child(label)

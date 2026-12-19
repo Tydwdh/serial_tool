@@ -87,7 +87,7 @@ impl Showcase {
             .gap(px(2.))
             .child(
                 div()
-                    .text_size(px(9.5))
+                    .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
                     .child(param.label()),
             )

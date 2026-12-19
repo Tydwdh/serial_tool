@@ -1,7 +1,7 @@
 //! Nebula 设计令牌：颜色、字体与基础度量。
 //!
-//! 默认深色层级与克制强调色参考 Arke 的设计美学：近黑画布、低对比纸面、灰色墨色、
-//! 细描边与琥珀强调；其余内置主题通过同一套语义令牌覆盖。
+//! 默认深色体系参考 Apple 深色系统层级：纯黑画布、分组纸面、系统蓝强调、
+//! 低对比灰阶文字与细描边；其余内置主题通过同一套语义令牌覆盖。
 //! 所有界面代码只引用这里的语义令牌，禁止在面板里硬编码色值或字号。
 
 use gpui::{Font, FontFallbacks, FontWeight, Rgba, rgb, rgba};
@@ -401,45 +401,45 @@ pub fn discover_themes(user_dir: &Path) -> Vec<ThemeChoice> {
     choices
 }
 
-// ── 表面层级（Arke 深色层级：近黑底 + 低对比琥珀强调） ────
-pub const BG_APP: u32 = 0x101012;
-pub const BG_RAIL: u32 = 0x0E0F11;
-pub const BG_SIDEBAR: u32 = 0x141518;
-pub const BG_PANEL: u32 = 0x18191B;
-pub const BG_ELEVATED: u32 = 0x222326;
-pub const BG_HOVER: u32 = 0x242629;
-pub const BG_SELECTED: u32 = 0x3A2A20;
-pub const BG_INPUT: u32 = 0x121315;
+// ── 表面层级（Apple 深色系统层级：纯黑画布 + 分组纸面 + 系统蓝） ──
+pub const BG_APP: u32 = 0x000000;
+pub const BG_RAIL: u32 = 0x1C1C1E;
+pub const BG_SIDEBAR: u32 = 0x1C1C1E;
+pub const BG_PANEL: u32 = 0x1C1C1E;
+pub const BG_ELEVATED: u32 = 0x2C2C2E;
+pub const BG_HOVER: u32 = 0x3A3A3C;
+pub const BG_SELECTED: u32 = 0x48484A;
+pub const BG_INPUT: u32 = 0x2C2C2E;
 
 // ── 描边 ──────────────────────────────────────────────────
-pub const BORDER_SUBTLE: u32 = 0x26272A;
-pub const BORDER: u32 = 0x313337;
-pub const BORDER_STRONG: u32 = 0x44474D;
+pub const BORDER_SUBTLE: u32 = 0x343437;
+pub const BORDER: u32 = 0x414145;
+pub const BORDER_STRONG: u32 = 0x58585C;
 
 // ── 文字 ──────────────────────────────────────────────────
-pub const TEXT_PRIMARY: u32 = 0xCDD0D5;
-pub const TEXT_SECONDARY: u32 = 0xA6A9AE;
-pub const TEXT_MUTED: u32 = 0x7F8287;
-pub const TEXT_FAINT: u32 = 0x595C61;
+pub const TEXT_PRIMARY: u32 = 0xF5F5F7;
+pub const TEXT_SECONDARY: u32 = 0xA1A1A6;
+pub const TEXT_MUTED: u32 = 0x8E8E93;
+pub const TEXT_FAINT: u32 = 0x636366;
 
 // ── 语义强调色 ────────────────────────────────────────────
-pub const ACCENT: u32 = 0xFB923C;
-pub const ACCENT_SOFT: u32 = 0xFDBA74;
-pub const ACCENT_DEEP: u32 = 0xF97316;
-pub const CYAN: u32 = 0x60CDFF;
-pub const GREEN: u32 = 0x6CCB5F;
-pub const AMBER: u32 = 0xF2C661;
-pub const RED: u32 = 0xF07A8C;
-pub const PURPLE: u32 = 0xB58CFF;
-pub const PINK: u32 = 0xF48FB1;
+pub const ACCENT: u32 = 0x0A84FF;
+pub const ACCENT_SOFT: u32 = 0x1E8FFF;
+pub const ACCENT_DEEP: u32 = 0x0071E3;
+pub const CYAN: u32 = 0x64D2FF;
+pub const GREEN: u32 = 0x30D158;
+pub const AMBER: u32 = 0xFF9F0A;
+pub const RED: u32 = 0xFF453A;
+pub const PURPLE: u32 = 0xBF5AF2;
+pub const PINK: u32 = 0xFF375F;
 
 // ── 透明叠加 ──────────────────────────────────────────────
-pub const ACCENT_SOFT_BG: u32 = 0xFB923C1A;
-pub const CYAN_SOFT_BG: u32 = 0x60CDFF1A;
-pub const GREEN_SOFT_BG: u32 = 0x6CCB5F1A;
-pub const AMBER_SOFT_BG: u32 = 0xF2C6611A;
-pub const RED_SOFT_BG: u32 = 0xF07A8C1A;
-pub const PURPLE_SOFT_BG: u32 = 0xB58CFF1A;
+pub const ACCENT_SOFT_BG: u32 = 0x0A84FF26;
+pub const CYAN_SOFT_BG: u32 = 0x64D2FF1F;
+pub const GREEN_SOFT_BG: u32 = 0x30D1581F;
+pub const AMBER_SOFT_BG: u32 = 0xFF9F0A1F;
+pub const RED_SOFT_BG: u32 = 0xFF453A1F;
+pub const PURPLE_SOFT_BG: u32 = 0xBF5AF21F;
 
 /// 解析语义令牌或固定 hex 颜色：若当前激活了主题，则把已知令牌值映射为主题色。
 pub fn c(hex: u32) -> Rgba {
@@ -509,9 +509,9 @@ pub fn mono_font(weight: FontWeight) -> Font {
     }
 }
 
-pub const RADIUS_SM: f32 = 4.0;
-pub const RADIUS_MD: f32 = 8.0;
-pub const RADIUS_LG: f32 = 12.0;
+pub const RADIUS_SM: f32 = 6.0;
+pub const RADIUS_MD: f32 = 10.0;
+pub const RADIUS_LG: f32 = 14.0;
 
 #[cfg(test)]
 mod tests {
