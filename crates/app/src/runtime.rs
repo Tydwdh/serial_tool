@@ -2,6 +2,7 @@ use super::*;
 
 struct InitialInputs {
     sender: Entity<TextInput>,
+    sender_history_search: Entity<TextInput>,
     term_search: Entity<TextInput>,
     log_search: Entity<TextInput>,
     proxy: Entity<TextInput>,
@@ -47,12 +48,17 @@ impl Showcase {
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
         let sender_focus = inputs.sender.focus_handle(cx);
+        let history_search = inputs.sender_history_search.clone();
         let mut state =
             Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
         state.terminal.focus = Some(cx.focus_handle());
-        state._sender_focus_subscriptions = vec![
+        state._subscriptions = vec![
             cx.on_focus(&sender_focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&sender_focus, window, |_, _, cx| cx.notify()),
+            cx.observe(&history_search, |this, _, cx| {
+                this.sender_history_scroll = 0;
+                cx.notify();
+            }),
         ];
         Self::start_poll_loop(cx);
         state
@@ -131,6 +137,8 @@ impl Showcase {
                 .multiline()
                 .max_lines(usize::MAX)
         });
+        let sender_history_search =
+            cx.new(|cx| TextInput::new("过滤发送历史…", "", cx).font_size(px(11.5)));
         let term_search =
             cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
         let log_search =
@@ -157,6 +165,7 @@ impl Showcase {
         let net_key = cx.new(|cx| TextInput::new("API Key（可选）", "", cx).font_size(px(11.5)));
         InitialInputs {
             sender,
+            sender_history_search,
             term_search,
             log_search,
             proxy,
@@ -205,7 +214,11 @@ impl Showcase {
             serial_lines: HashMap::new(),
             settings: settings.clone(),
             sender,
-            _sender_focus_subscriptions: Vec::new(),
+            sender_history_search: inputs.sender_history_search,
+            sender_history_scroll: 0,
+            sender_history_clear_armed: false,
+            sender_history_closed_at: None,
+            _subscriptions: Vec::new(),
             terminal,
             logs,
             term_search: inputs.term_search,

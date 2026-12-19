@@ -34,10 +34,6 @@ pub const MAX_MAIN_RATIO: f32 = 0.82;
 pub const DEFAULT_MAIN_RATIO: f32 = 0.72;
 /// 发送器折叠后的提示条高度（px）。
 pub const COLLAPSED_SENDER_HEIGHT: f32 = 34.0;
-/// 发送历史列表单行高度（px）。
-pub const SENDER_HISTORY_ROW_HEIGHT: f32 = 26.0;
-/// 发送历史列表最大高度（px）。
-pub const SENDER_HISTORY_MAX_HEIGHT: f32 = 92.0;
 
 /// 可持久化的布局快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

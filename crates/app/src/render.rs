@@ -59,7 +59,7 @@ impl Render for Showcase {
                                 div()
                                     .h(px(geometry.sender_height))
                                     .flex_shrink_0()
-                                    .child(self.sender_panel(window, cx)),
+                                    .child(self.sender_panel(window, geometry.sender_height, cx)),
                             )
                         })
                         .when(!self.sender_visible, |el| {
