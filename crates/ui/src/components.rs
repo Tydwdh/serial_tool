@@ -22,6 +22,48 @@ pub fn card() -> Div {
         .overflow_hidden()
 }
 
+/// 面板空状态 / 无匹配状态：克制的居中图标、标题与提示。
+pub fn empty_state(
+    icon_src: &'static str,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .w_full()
+        .min_h(px(120.))
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(42.))
+                .rounded(px(13.))
+                .bg(theme::c(theme::BG_ELEVATED))
+                .border_1()
+                .border_color(theme::c(theme::BORDER_SUBTLE))
+                .child(icons::icon(icon_src, 19.0, theme::c(theme::TEXT_FAINT))),
+        )
+        .child(
+            div()
+                .font(theme::ui_font(FontWeight::SEMIBOLD))
+                .text_size(px(12.5))
+                .text_color(theme::c(theme::TEXT_SECONDARY))
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme::c(theme::TEXT_FAINT))
+                .child(hint.into()),
+        )
+}
+
 pub fn icon_button(
     id: impl Into<gpui::ElementId>,
     icon_src: &'static str,

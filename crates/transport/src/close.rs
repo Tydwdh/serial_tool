@@ -15,12 +15,12 @@ use crate::error::{TransportError, TransportResult};
 use crate::manager::PortHandle;
 use crate::manager::{TransportManager, port_is_dead};
 
-/// 端口关闭的**原因**：这条 `transport.serial.closed` 是用户自己关的，还是设备被拔/链路
-/// 失效带走的。
+/// 端口关闭的**原因**：这条 `transport.serial.closed` 是用户自己关的、设备被拔/链路
+/// 失效带走的，还是首次连接就失败了。
 ///
-/// 为什么要分成两种：UI 只该为后者报警并触发自动重连。从前这条事件没有 `reason` 字段
-/// （payload 只有 `port`/`baud_rate`），`reap_dead_ports` 又只发一条纯文本日志，于是
-/// "设备消失"在事件层根本区分不出来 —— 全仓也没有任何订阅者。
+/// 为什么要分开：UI 只该为设备失联报警并触发自动重连；首次连接失败不能进入重连循环。
+/// 从前这条事件没有 `reason` 字段（payload 只有 `port`/`baud_rate`），`reap_dead_ports`
+/// 又只发一条纯文本日志，于是"设备消失"在事件层根本区分不出来 —— 全仓也没有订阅者。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseReason {
@@ -28,6 +28,8 @@ pub enum CloseReason {
     UserClose,
     /// 设备或链路失效（读失败、句柄失效、worker 意外退出）。
     DeviceLost,
+    /// 网络模拟串口在首次握手完成前就连接失败（worker 退出，连接从未建立）。
+    ConnectFailed,
 }
 
 impl CloseReason {
@@ -35,6 +37,7 @@ impl CloseReason {
         match self {
             Self::UserClose => "user_close",
             Self::DeviceLost => "device_lost",
+            Self::ConnectFailed => "connect_failed",
         }
     }
 }
@@ -61,6 +64,7 @@ pub fn serial_closed_from_event(event: &Event) -> Option<SerialClosed> {
     let reason = match value.get("reason").and_then(|v| v.as_str()) {
         // 缺字段（老生产者）按用户关闭处理：不报警、不自动重连是更保守的一侧。
         Some("device_lost") => CloseReason::DeviceLost,
+        Some("connect_failed") => CloseReason::ConnectFailed,
         _ => CloseReason::UserClose,
     };
     Some(SerialClosed {
@@ -123,6 +127,10 @@ impl TransportManager {
             CloseReason::DeviceLost => (
                 LogLevel::Error,
                 format!("{port_name} @ {baud_rate} 已断开：设备或链路失效"),
+            ),
+            CloseReason::ConnectFailed => (
+                LogLevel::Info,
+                format!("{port_name} @ {baud_rate} 连接失败"),
             ),
         };
         self.bus
@@ -237,7 +245,7 @@ impl TransportManager {
     /// 线程在窗口内以同名+新配置重新打开，旧 close_port 会误关全新且 alive 的 handle。
     pub fn reap_dead_ports(&self) {
         // 收集 dead handle 的完整信息（含 join），在锁内移除，避免与并发 reopen 竞态。
-        let dead: Vec<(String, u32, Option<JoinHandle<()>>)> = {
+        let dead: Vec<(String, u32, CloseReason, Option<JoinHandle<()>>)> = {
             let mut guard = self.ports.lock();
             let dead_names: Vec<String> = guard
                 .iter()
@@ -248,21 +256,28 @@ impl TransportManager {
                 .into_iter()
                 .filter_map(|name| {
                     let mut handle = guard.remove(&name)?;
+                    // `connecting` 只在网络握手成功后清零；仍为 true 说明连接从未建立。
+                    let reason = if handle.connecting.load(Ordering::Acquire) {
+                        CloseReason::ConnectFailed
+                    } else {
+                        CloseReason::DeviceLost
+                    };
                     // request_stop 里的 stop 已无意义（worker 已死），但保持三条关闭
                     // 路径对称并防御性置位。
                     let join = handle.request_stop();
                     Some((
                         handle.config.port_name.clone(),
                         handle.config.baud_rate,
+                        reason,
                         join,
                     ))
                 })
                 .collect()
         };
-        for (name, baud, join) in dead {
-            // 这里是**唯一**能区分「用户关闭」与「设备失效」的地方：用户关闭的句柄早已被
-            // 移出 `ports` 表（`close_port*`），所以还留在表里却已死亡的句柄必然是意外。
-            self.publish_closed(&name, baud, CloseReason::DeviceLost);
+        for (name, baud, reason, join) in dead {
+            // 用户关闭的句柄早已被移出 `ports` 表（`close_port*`），所以留在表里的
+            // 死句柄要么是连接从未建立的失败，要么是连接后设备/链路失效。
+            self.publish_closed(&name, baud, reason);
             if let Some(join) = join {
                 self.closing.lock().push(ClosingHandle {
                     port_name: name,
@@ -335,6 +350,45 @@ mod tests {
         assert!(
             text.contains("COM3") && text.contains("已断开"),
             "用户要在日志里看到是哪条链路断了，实际 {text:?}"
+        );
+    }
+
+    #[test]
+    fn reaping_a_dead_network_handle_before_connect_reports_connect_failed() {
+        let bus = DataBus::new();
+        let closed = bus.subscribe(TopicFilter::exact(tool_core::topics::SERIAL_CLOSED));
+        let logs = bus.subscribe(TopicFilter::prefix("log."));
+        let tm = TransportManager::new(bus.clone());
+        let mut dead = make_test_handle(false);
+        dead.config.port_name = "127.0.0.1:9".to_owned();
+        dead.connecting = Arc::new(AtomicBool::new(true));
+        tm.ports.lock().insert("127.0.0.1:9".to_owned(), dead);
+
+        tm.reap_dead_ports();
+
+        let events: Vec<SerialClosed> = closed
+            .drain()
+            .iter()
+            .filter_map(serial_closed_from_event)
+            .collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].reason,
+            CloseReason::ConnectFailed,
+            "握手前 worker 退出必须报 connect_failed，UI 才不会进入自动重连循环"
+        );
+        let text = logs
+            .drain()
+            .iter()
+            .filter_map(|event| match &event.payload {
+                Payload::Text(message) => Some(message.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("127.0.0.1:9") && text.contains("连接失败"),
+            "日志应明确写首次连接失败而不是已断开，实际 {text:?}"
         );
     }
 

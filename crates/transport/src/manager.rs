@@ -57,8 +57,8 @@ pub struct TransportManager {
 
 pub(crate) struct PortHandle {
     pub(crate) config: SerialConfig,
-    /// 网络模拟串口连接中标记：worker 异步连接完成前为 true。
-    /// 真实串口连接是同步的，恒为 false。
+    /// 网络模拟串口连接中标记：worker 真正连上之前为 true，连接失败时保持 true，
+    /// 供 `reap_dead_ports` 区分首次连接失败与连接后掉线。真实串口连接是同步的，恒为 false。
     pub(crate) connecting: Arc<AtomicBool>,
     pub(crate) writer: Sender<SerialCommand>,
     #[cfg(windows)]
@@ -505,7 +505,7 @@ impl TransportManager {
         self.bus.publish(Event::system_log(
             LogLevel::Info,
             "transport.network",
-            format!("已连接 {port_name}"),
+            format!("正在连接 {port_name}"),
         ));
 
         // 发布结构化生命周期事件，供插件监听

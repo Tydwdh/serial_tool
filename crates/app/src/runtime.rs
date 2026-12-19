@@ -51,16 +51,23 @@ impl Showcase {
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
         let sender_focus = inputs.sender.focus_handle(cx);
+        let sender_input = inputs.sender.clone();
         let history_search = inputs.sender_history_search.clone();
         let mut state =
             Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
         state.terminal.focus = Some(cx.focus_handle());
+        state.logs.focus = Some(cx.focus_handle());
         state._subscriptions = vec![
             cx.on_focus(&sender_focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&sender_focus, window, |_, _, cx| cx.notify()),
             cx.observe(&history_search, |this, _, cx| {
                 this.sender_history_scroll = 0;
                 cx.notify();
+            }),
+            cx.observe(&sender_input, |this, _, cx| {
+                if this.sender_error.take().is_some() {
+                    cx.notify();
+                }
             }),
         ];
         state.window_state.geometry =
@@ -252,6 +259,7 @@ impl Showcase {
             rx_bytes: 0,
             tx_bytes: 0,
             status_message,
+            sender_error: None,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
             window_state: WindowUiState::new(saved.window),
@@ -340,7 +348,9 @@ impl Showcase {
         changed |= stream_changed;
         changed |= self.drain_ui_events();
         changed |= self.tick_terminal_nav_highlight();
+        changed |= self.tick_logs_nav_highlight();
         changed |= self.tick_terminal_clear_confirm();
+        changed |= self.tick_logs_clear_confirm();
         changed |= self.tick_force_close_confirm();
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;
@@ -408,7 +418,9 @@ impl Showcase {
         let mut changed = false;
         for closed in self.ui_events.drain_serial_disconnects(32) {
             let device_lost = closed.reason.as_str() == "device_lost";
-            if device_lost && self.serial.auto_reconnect {
+            let connect_failed = closed.reason.as_str() == "connect_failed";
+            let was_open = self.port_is_open(&closed.port);
+            if device_lost && was_open && self.serial.auto_reconnect {
                 self.selected_port = Some(closed.port.clone());
                 self.reconnect = Some(ReconnectState {
                     port: closed.port.clone(),
@@ -417,6 +429,9 @@ impl Showcase {
                     display_tenths: 0,
                 });
                 self.status_message = format!("{} 设备丢失，正在准备自动重连", closed.port);
+            } else if connect_failed || (device_lost && !was_open) {
+                // 首次连接失败不能当成“已连接后掉线”，否则会无意义地进入自动重连循环。
+                self.status_message = format!("{} 连接失败，请查看系统日志", closed.port);
             } else {
                 let reason = if device_lost {
                     "设备已拔出或链路失效"
@@ -450,6 +465,10 @@ impl Showcase {
                 || self
                     .workbench
                     .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+            if view.connected != self.view.connected {
+                self.serial.dtr = false;
+                self.serial.rts = false;
+            }
             if let Some(port) = view.connected.as_ref() {
                 let port = port.as_str().to_owned();
                 if was_connected
@@ -648,6 +667,19 @@ impl Showcase {
                     .find(|port| self.port_is_open(port))
                     .cloned()
             })
+    }
+
+    pub(crate) fn is_network_port(&self, name: &str) -> bool {
+        self.view
+            .ports
+            .iter()
+            .any(|port| port.label == name && port.kind == tool_platform::PortKind::Network)
+    }
+
+    pub(crate) fn active_port_is_network(&self) -> bool {
+        self.connected_port()
+            .or_else(|| self.selected_port.clone())
+            .is_some_and(|name| self.is_network_port(&name))
     }
 
     pub(crate) fn selected_or_first_port(&self) -> Option<String> {

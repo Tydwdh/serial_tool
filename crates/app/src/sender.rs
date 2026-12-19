@@ -308,8 +308,19 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
                     .child("ms"),
             )
-            .child(self.sender_dtr_checkbox(cx))
-            .child(self.sender_rts_checkbox(cx))
+            .child(self.sender_signal_controls(cx))
+            .when_some(self.sender_error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .max_w(px(360.))
+                        .min_w(px(0.))
+                        .truncate()
+                        .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
+                        .text_size(px(10.5))
+                        .text_color(tool_ui::theme::c(RED))
+                        .child(error),
+                )
+            })
             .child(div().flex_1())
             .child(ghost_button(
                 "send-clear",
@@ -352,28 +363,34 @@ impl Showcase {
         if self.sender.periodic_enabled {
             self.sender.periodic_enabled = false;
             self.sender.periodic_next = None;
+            self.sender_error = None;
             self.status_message = "已停止周期发送".to_owned();
             cx.notify();
             return;
         }
         if self.connected_port().is_none() {
+            self.sender_error = Some("周期发送需要已打开的端口".to_owned());
             self.status_message = "周期发送需要已打开的端口".to_owned();
             cx.notify();
             return;
         }
         if self.sender.input.read(cx).value().trim().is_empty() {
+            self.sender_error = Some("周期发送已停止：输入为空".to_owned());
             self.status_message = "周期发送已停止：输入为空".to_owned();
             cx.notify();
             return;
         }
         let Some(interval) = self.periodic_interval() else {
-            self.status_message = "周期发送间隔必须是 1–86400000 之间的数字".to_owned();
+            let message = "周期发送间隔必须是 1–86400000 之间的数字".to_owned();
+            self.sender_error = Some(message.clone());
+            self.status_message = message;
             cx.notify();
             return;
         };
         self.sender.periodic_enabled = true;
         self.sender.periodic_count = 0;
         self.sender.periodic_next = Some(Instant::now() + interval);
+        self.sender_error = None;
         self.status_message = "周期发送已启动".to_owned();
         cx.notify();
     }
@@ -398,6 +415,26 @@ impl Showcase {
                 }),
             )
             .child(self.periodic_input.clone())
+    }
+
+    fn sender_signal_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let network_connected = self
+            .connected_port()
+            .is_some_and(|name| self.is_network_port(&name));
+        if network_connected {
+            return div()
+                .text_size(px(10.5))
+                .text_color(tool_ui::theme::c(TEXT_FAINT))
+                .child("网络端口无 DTR/RTS")
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(self.sender_dtr_checkbox(cx))
+            .child(self.sender_rts_checkbox(cx))
+            .into_any_element()
     }
 
     fn sender_dtr_checkbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -456,13 +493,17 @@ impl Showcase {
                     }))
                     .child(connected.unwrap_or_else(|| "未连接".to_owned())),
             )
-            .child(format!(
-                "{} {}{}{}",
-                settings.baud_rate,
-                settings.data_bits,
-                parity_label(settings.parity),
-                settings.stop_bits
-            ))
+            .child(if self.active_port_is_network() {
+                "WebSocket".to_owned()
+            } else {
+                format!(
+                    "{} {}{}{}",
+                    settings.baud_rate,
+                    settings.data_bits,
+                    parity_label(settings.parity),
+                    settings.stop_bits
+                )
+            })
             .child(format!("RX {}", format_bytes(self.rx_bytes)))
             .child(format!("TX {}", format_bytes(self.tx_bytes)))
             .child(format!("{} 行", self.terminal.rows.len()))

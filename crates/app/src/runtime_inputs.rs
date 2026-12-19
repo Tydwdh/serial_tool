@@ -17,9 +17,8 @@ impl Showcase {
             return false;
         }
         self.sender.last_submit_count = submit_count;
-        if let Err(error) = self.send_from_input(cx) {
-            self.status_message = error;
-        }
+        let result = self.send_from_input(cx);
+        self.apply_send_result(result);
         true
     }
 
@@ -34,6 +33,8 @@ impl Showcase {
         let log_query = self.log_search.read(cx).value().to_owned();
         if log_query != self.logs.query {
             self.logs.set_query(log_query);
+            self.log_export_menu = false;
+            self.logs.source_menu = false;
             changed = true;
         }
         changed
@@ -297,6 +298,7 @@ impl Showcase {
         }
         match self.send_from_input(cx) {
             Ok(()) => {
+                self.sender_error = None;
                 self.sender.periodic_count = self.sender.periodic_count.wrapping_add(1);
                 next += interval;
                 if next <= now {
@@ -312,6 +314,7 @@ impl Showcase {
                     "周期发送已在第 {} 次后停止：{error}",
                     self.sender.periodic_count
                 );
+                self.sender_error = Some(error);
                 true
             }
         }
@@ -341,8 +344,19 @@ impl Showcase {
             .dispatch(command)
             .map_err(|error| error.to_string())?;
         self.record_send_history(text, cx);
+        self.sender_error = None;
         self.status_message = "已提交发送".to_owned();
         Ok(())
+    }
+
+    pub(crate) fn apply_send_result(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.sender_error = None,
+            Err(error) => {
+                self.sender_error = Some(error.clone());
+                self.status_message = error;
+            }
+        }
     }
 
     pub(crate) fn record_send_history(&mut self, text: String, cx: &Context<Self>) {
@@ -364,9 +378,8 @@ impl Showcase {
     }
 
     pub(crate) fn submit_send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(error) = self.send_from_input(cx) {
-            self.status_message = error;
-        }
+        let result = self.send_from_input(cx);
+        self.apply_send_result(result);
         cx.notify();
     }
 

@@ -27,6 +27,7 @@ impl Showcase {
         connecting: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let active = connected.is_some() || connecting;
         div()
             .flex()
             .flex_col()
@@ -41,11 +42,18 @@ impl Showcase {
                     .rounded(px(9.))
                     .bg(linear_gradient(
                         150.,
-                        linear_color_stop(tool_ui::theme::accent_with_alpha(0.10), 0.0),
+                        linear_color_stop(
+                            tool_ui::theme::accent_with_alpha(if active { 0.10 } else { 0.03 }),
+                            0.0,
+                        ),
                         linear_color_stop(tool_ui::theme::c(tool_ui::theme::BG_PANEL), 1.0),
                     ))
                     .border_1()
-                    .border_color(tool_ui::theme::accent_with_alpha(0.18))
+                    .border_color(if active {
+                        tool_ui::theme::accent_with_alpha(0.18)
+                    } else {
+                        tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE)
+                    })
                     .child(div().size(px(8.)).rounded_full().bg(tool_ui::theme::c(
                         if connected.is_some() {
                             GREEN
@@ -88,6 +96,28 @@ impl Showcase {
                 "未连接".to_owned()
             }
         });
+        let target_port = connected
+            .clone()
+            .or_else(|| connecting.then(|| self.selected_port.clone()).flatten());
+        let network_target = target_port
+            .as_deref()
+            .is_some_and(|name| self.is_network_port(name));
+        let reconnect_text = if self.serial.auto_reconnect {
+            "自动重连开启"
+        } else {
+            "自动重连关闭"
+        };
+        let detail = if network_target {
+            format!("网络模拟串口 · {reconnect_text}")
+        } else {
+            format!(
+                "{} {}{}{} · {reconnect_text}",
+                settings.baud_rate,
+                settings.data_bits,
+                parity_label(settings.parity),
+                settings.stop_bits,
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -104,18 +134,7 @@ impl Showcase {
                 div()
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(format!(
-                        "{} {}{}{} · {}",
-                        settings.baud_rate,
-                        settings.data_bits,
-                        parity_label(settings.parity),
-                        settings.stop_bits,
-                        if self.serial.auto_reconnect {
-                            "自动重连开启"
-                        } else {
-                            "自动重连关闭"
-                        }
-                    )),
+                    .child(detail),
             )
     }
 
@@ -300,15 +319,11 @@ impl Showcase {
         let is_connecting = status_connecting
             || (self.selected_port.as_deref() == Some(name.as_str()) && connecting && !open);
         let detail = port.detail.to_string();
-        let kind_label = match port.kind {
-            tool_platform::PortKind::Serial => "串口",
-            tool_platform::PortKind::Network => "网络",
-            tool_platform::PortKind::Unknown => "未知",
-        };
-        let kind_detail = if detail.is_empty() {
-            kind_label.to_owned()
-        } else {
-            format!("{kind_label} · {detail}")
+        let kind_detail = match port.kind {
+            tool_platform::PortKind::Network => "网络 · WebSocket".to_owned(),
+            tool_platform::PortKind::Serial if detail.is_empty() => "串口".to_owned(),
+            tool_platform::PortKind::Serial => format!("串口 · {detail}"),
+            tool_platform::PortKind::Unknown => "未知".to_owned(),
         };
         let button_id = format!("port-connect-{index}");
         port_row(

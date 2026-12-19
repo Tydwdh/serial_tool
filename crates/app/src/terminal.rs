@@ -94,8 +94,9 @@ impl Showcase {
             .flex_col()
             .flex_1()
             .w_full()
-            .min_h(px(0.))
-            .child(
+            .min_h(px(0.));
+        if count > 0 {
+            list_area = list_area.child(
                 uniform_list(
                     "hardware-terminal-list",
                     count,
@@ -117,6 +118,9 @@ impl Showcase {
                 .w_full()
                 .h(px(self.terminal.list_height.get())),
             );
+        } else {
+            list_area = list_area.child(self.terminal_empty_state());
+        }
         if let Some(focus) = focus {
             list_area = list_area
                 .track_focus(&focus)
@@ -127,6 +131,26 @@ impl Showcase {
                 );
         }
         list_area
+    }
+
+    fn terminal_empty_state(&self) -> Div {
+        if self.terminal.rows.is_empty() {
+            if self.connected_port().is_some() {
+                empty_state(
+                    icons::ACTIVITY,
+                    "等待接收数据",
+                    "发送指令或等待设备返回数据",
+                )
+            } else {
+                empty_state(
+                    icons::TERMINAL,
+                    "暂无接收数据",
+                    "连接串口后，收发数据会显示在这里",
+                )
+            }
+        } else {
+            empty_state(icons::SEARCH, "无匹配数据", "试着清除搜索或方向筛选")
+        }
     }
 
     fn terminal_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -74,7 +74,7 @@ use tool_platform::storage::FileHandle;
 use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
 use tool_ui::TextInput;
 use tool_ui::components::{
-    badge, card, checkbox, chip, ghost_button, icon_button, link_button, mini_button,
+    badge, card, checkbox, chip, empty_state, ghost_button, icon_button, link_button, mini_button,
     primary_button, section_title,
 };
 use tool_ui::icons;
@@ -324,7 +324,14 @@ struct LogState {
     dirty_visible: bool,
     max_rows: usize,
     query: String,
+    source_filter: Option<String>,
+    source_menu: bool,
+    source_menu_names: Vec<String>,
+    nav_highlight: Option<(u64, Instant)>,
     list_height: Rc<Cell<f32>>,
+    clear_armed_at: Option<Instant>,
+    selection: TerminalSelection,
+    focus: Option<FocusHandle>,
 }
 
 impl Default for LogState {
@@ -339,7 +346,14 @@ impl Default for LogState {
             dirty_visible: true,
             max_rows: config::DEFAULT_MAX_ENTRIES,
             query: String::new(),
+            source_filter: None,
+            source_menu: false,
+            source_menu_names: Vec::new(),
+            nav_highlight: None,
             list_height: Rc::new(Cell::new(0.0)),
+            clear_armed_at: None,
+            selection: TerminalSelection::default(),
+            focus: None,
         }
     }
 }
@@ -373,6 +387,13 @@ impl LogState {
         }
     }
 
+    fn source_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.rows.iter().map(|row| row.source.clone()).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
     fn rebuild_visible(&mut self) {
         if !self.dirty_visible {
             return;
@@ -381,6 +402,13 @@ impl LogState {
         let needle = normalized_needle(&self.query);
         for (index, row) in self.rows.iter().enumerate() {
             if !self.filter.accepts(row.level) {
+                continue;
+            }
+            if self
+                .source_filter
+                .as_deref()
+                .is_some_and(|source| row.source != source)
+            {
                 continue;
             }
             if !needle.is_empty()
@@ -392,12 +420,24 @@ impl LogState {
             }
             self.visible.push(index);
         }
+        let keys: Vec<u64> = self
+            .visible
+            .iter()
+            .filter_map(|index| self.rows.get(*index).map(|row| row.id))
+            .collect();
+        self.selection.sync_rows(keys);
         self.dirty_visible = false;
     }
 
     fn clear(&mut self) {
         self.rows.clear();
         self.visible.clear();
+        self.selection.clear();
+        self.selection.sync_rows(Vec::new());
+        self.query.clear();
+        self.source_filter = None;
+        self.nav_highlight = None;
+        self.clear_armed_at = None;
         self.dirty_visible = false;
     }
 }
@@ -592,6 +632,7 @@ struct Showcase {
     rx_bytes: u64,
     tx_bytes: u64,
     status_message: String,
+    sender_error: Option<String>,
     main_ratio: f32,
     sender_visible: bool,
     window_state: WindowUiState,
@@ -657,6 +698,46 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 MB");
+    }
+
+    #[test]
+    fn log_source_filter_narrows_visible_rows_and_clear_resets_filters() {
+        let mut logs = LogState::default();
+        let row = |source: &str, message: &str| LogRow {
+            id: 0,
+            timestamp: "12:00:00.000".into(),
+            level: LogLevel::Info,
+            source: source.into(),
+            message: message.into(),
+        };
+        logs.push(row("transport.serial", "opened"));
+        logs.push(row("transport.network", "connected"));
+        assert_eq!(
+            logs.source_names(),
+            vec![
+                "transport.network".to_owned(),
+                "transport.serial".to_owned()
+            ]
+        );
+
+        logs.source_filter = Some("transport.network".into());
+        logs.dirty_visible = true;
+        logs.rebuild_visible();
+        assert_eq!(logs.visible.len(), 1);
+        let visible = logs.rows.get(logs.visible[0]).expect("visible row exists");
+        assert_eq!(visible.source, "transport.network");
+
+        logs.query = "connected".into();
+        logs.dirty_visible = true;
+        logs.rebuild_visible();
+        assert_eq!(logs.visible.len(), 1);
+
+        logs.clear();
+        assert!(logs.rows.is_empty());
+        assert!(logs.visible.is_empty());
+        assert!(logs.query.is_empty());
+        assert_eq!(logs.source_filter, None);
+        assert_eq!(logs.source_names(), Vec::<String>::new());
     }
 
     #[test]

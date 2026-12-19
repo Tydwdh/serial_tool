@@ -62,6 +62,7 @@ impl Showcase {
     ) -> Stateful<Div> {
         let port_label = self.top_port_label();
         let settings = self.serial_settings();
+        let network_port = self.active_port_is_network();
         div()
             .id("top-connection")
             .flex()
@@ -110,13 +111,17 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(format!(
-                        "{} {}{}{}",
-                        settings.baud_rate,
-                        settings.data_bits,
-                        parity_label(settings.parity),
-                        settings.stop_bits
-                    )),
+                    .child(if network_port {
+                        "WebSocket".to_owned()
+                    } else {
+                        format!(
+                            "{} {}{}{}",
+                            settings.baud_rate,
+                            settings.data_bits,
+                            parity_label(settings.parity),
+                            settings.stop_bits
+                        )
+                    }),
             )
             .child(icon(
                 icons::CHEVRON_DOWN,

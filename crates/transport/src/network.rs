@@ -82,6 +82,11 @@ fn network_worker_loop(context: NetworkWorkerContext) {
     let Some(mut ws) = connect_websocket(&config, &stop, &bus, &port_name, &connecting) else {
         return;
     };
+    bus.publish(Event::system_log(
+        LogLevel::Info,
+        "transport.network",
+        format!("{port_name} 已连接"),
+    ));
 
     let mut next_id: u64 = 2;
     loop {
@@ -109,9 +114,10 @@ fn network_worker_loop(context: NetworkWorkerContext) {
     let _ = ws.close(None);
 }
 
-/// 建立 TCP + WebSocket 连接并发送 identify；任何失败都发日志、清 `connecting` 后返回
-/// `None`。`stop` 在连接期间被置位时同样返回 `None`（与拆分前一致：此时 `connecting`
-/// 仍为 true，但 worker 已退出，`status_for` 因 `alive` 为 false 报 closed）。
+/// 建立 TCP + WebSocket 连接并发送 identify；任何失败都发日志后返回 `None`。
+/// `connecting` 只在真正连上后清零，好让 `reap_dead_ports` 区分首次连接失败与连接后
+/// 掉线；`stop` 在连接期间被置位时同样返回 `None`（此时 worker 已退出，
+/// `status_for` 因 `alive` 为 false 报 closed）。
 fn connect_websocket(
     config: &NetworkSerialConfig,
     stop: &AtomicBool,
@@ -121,7 +127,6 @@ fn connect_websocket(
 ) -> Option<WebSocket<TcpStream>> {
     let connect_failed = |reason: String| {
         publish_network_error(bus, port_name, format_args!("连接失败：{reason}"));
-        connecting.store(false, Ordering::Release);
     };
     let url = format!("ws://{}:{}/websocket", config.host, config.port);
 
