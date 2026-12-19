@@ -473,6 +473,16 @@ impl Showcase {
         self.settings
             .network_ports
             .retain(|item| item.display_name() != remove_name);
+        if self.selected_port.as_deref() == Some(remove_name) {
+            self.selected_port = None;
+        }
+        if self
+            .reconnect
+            .as_ref()
+            .is_some_and(|state| state.port == remove_name)
+        {
+            self.cancel_auto_reconnect(cx);
+        }
         self.persist();
         let _ = self.workbench.dispatch(AppCommand::RemoveNetworkPort {
             port: PortId::new(remove_name.to_owned()),

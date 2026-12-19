@@ -623,8 +623,17 @@ impl EntityInputHandler for TextInput {
     }
 }
 
+impl TextInput {
+    fn sync_theme(&mut self) {
+        self.text_color = theme::c(theme::TEXT_PRIMARY).into();
+        self.placeholder_color = theme::c(theme::TEXT_FAINT).into();
+        self.cursor_color = theme::c(theme::ACCENT_SOFT).into();
+    }
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme();
         let height = px(self.line_height.as_f32() * self.visible_line_count() as f32);
         div()
             .flex()

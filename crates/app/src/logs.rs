@@ -4,6 +4,7 @@ impl Showcase {
     pub(crate) fn logs_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.logs.visible.len();
         let list_height = self.logs.list_height.clone();
+        let weak = cx.weak_entity();
         div()
             .flex()
             .flex_col()
@@ -25,7 +26,10 @@ impl Showcase {
                                 let height = bounds.size.height.as_f32();
                                 if (list_height.get() - height).abs() > 0.5 {
                                     list_height.set(height);
-                                    window.refresh();
+                                    let weak = weak.clone();
+                                    window.on_next_frame(move |_, cx| {
+                                        let _ = weak.update(cx, |_, cx| cx.notify());
+                                    });
                                 }
                             },
                             |_, _, _, _| {},
@@ -218,6 +222,7 @@ impl Showcase {
                 div()
                     .w(px(86.))
                     .flex_shrink_0()
+                    .truncate()
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
@@ -233,7 +238,7 @@ impl Showcase {
                 div()
                     .w(px(108.))
                     .flex_shrink_0()
-                    .overflow_hidden()
+                    .truncate()
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
@@ -243,7 +248,7 @@ impl Showcase {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .overflow_hidden()
+                    .truncate()
                     .text_size(px(self.settings.monospace_font_size))
                     .text_color(tool_ui::theme::c(if row.level == LogLevel::Error {
                         RED

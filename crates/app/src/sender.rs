@@ -453,7 +453,7 @@ impl Showcase {
             .child(
                 div()
                     .max_w(px(300.))
-                    .overflow_hidden()
+                    .truncate()
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child(self.status_message.clone()),
             )

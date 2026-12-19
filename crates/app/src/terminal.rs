@@ -4,7 +4,9 @@ use gpui::{HighlightStyle, StyledText};
 
 impl Showcase {
     pub(crate) fn terminal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let geometry = self.terminal_geometry_canvas(cx);
         let list_area = self.terminal_list_area(cx);
+        let list_area = list_area.child(geometry);
         div()
             .flex()
             .flex_col()
@@ -18,10 +20,11 @@ impl Showcase {
             })
     }
 
-    fn terminal_geometry_canvas(&self) -> impl IntoElement + use<> {
+    fn terminal_geometry_canvas(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let list_height = self.terminal.list_height.clone();
         let list_left = self.terminal.list_left.clone();
         let char_width = self.terminal.char_width.clone();
+        let weak = cx.weak_entity();
         let mono_size = self.settings.monospace_font_size;
         canvas(
             move |bounds, window, _| {
@@ -51,7 +54,10 @@ impl Showcase {
                     refresh = true;
                 }
                 if refresh {
-                    window.refresh();
+                    let weak = weak.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
                 }
             },
             |_, _, _, _| {},
@@ -60,7 +66,7 @@ impl Showcase {
         .inset_0()
     }
 
-    fn terminal_list_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn terminal_list_area(&self, cx: &mut Context<Self>) -> Div {
         let count = self.terminal.visible.len();
         let focus = self.terminal.focus.clone();
         let focus_right = focus.clone();
@@ -86,7 +92,6 @@ impl Showcase {
             .flex_1()
             .w_full()
             .min_h(px(0.))
-            .child(self.terminal_geometry_canvas())
             .child(
                 uniform_list(
                     "hardware-terminal-list",
@@ -384,6 +389,7 @@ impl Showcase {
         div()
             .w(px(86.))
             .flex_shrink_0()
+            .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.5))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
@@ -394,7 +400,7 @@ impl Showcase {
         div()
             .w(px(54.))
             .flex_shrink_0()
-            .overflow_hidden()
+            .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.))
             .text_color(tool_ui::theme::c(TEXT_MUTED))
@@ -418,7 +424,7 @@ impl Showcase {
         let cell = div()
             .flex_1()
             .min_w(px(0.))
-            .overflow_hidden()
+            .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(self.settings.monospace_font_size))
             .text_color(tool_ui::theme::c(body_color));
