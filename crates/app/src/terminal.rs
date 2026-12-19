@@ -66,12 +66,15 @@ impl Showcase {
         .inset_0()
     }
 
-    fn terminal_list_area(&self, cx: &mut Context<Self>) -> Div {
+    fn terminal_list_area(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let count = self.terminal.visible.len();
         let focus = self.terminal.focus.clone();
         let focus_right = focus.clone();
         let text_bounds = self.terminal_text_bounds();
         let mut list_area = div()
+            .id("terminal-list")
+            .role(Role::List)
+            .aria_label("接收区")
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _event: &MouseUpEvent, _, cx| this.terminal_mouse_up(cx)),

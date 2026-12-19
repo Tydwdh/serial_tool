@@ -3,7 +3,10 @@
 //! 视觉语言对齐原硬件调试工作台的信息架构（顶栏 / Dock / 发送器 / 设备抽屉 / 状态栏），
 //! 但用 GPUI 自绘实现更精细的层级、状态与过渡。
 
-use gpui::{App, ClickEvent, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div,
+    prelude::*, px,
+};
 
 use crate::icons;
 use crate::theme;
@@ -27,6 +30,7 @@ pub fn icon_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Button)
         .flex()
         .items_center()
         .justify_center()
@@ -52,8 +56,11 @@ pub fn primary_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label)
         .flex()
         .items_center()
         .gap(px(6.))
@@ -79,8 +86,11 @@ pub fn ghost_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label)
         .flex()
         .items_center()
         .gap(px(6.))
@@ -112,8 +122,11 @@ pub fn link_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label)
         .px(px(8.))
         .py(px(5.))
         .rounded(px(7.))
@@ -138,8 +151,11 @@ pub fn chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label)
         .flex()
         .items_center()
         .justify_center()
@@ -183,8 +199,16 @@ pub fn checkbox(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Switch)
+        .aria_label(a11y_label)
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .flex()
         .items_center()
         .gap(px(6.))
@@ -245,8 +269,11 @@ pub fn mini_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let a11y_label = label.clone();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(a11y_label)
         .px(px(7.))
         .py(px(3.))
         .rounded(px(5.))

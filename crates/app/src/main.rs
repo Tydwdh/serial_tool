@@ -55,7 +55,7 @@ use export::ExportFormat;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Render, SharedString, Stateful, TitlebarOptions,
+    MouseUpEvent, Pixels, Point, Render, Role, SharedString, Stateful, TitlebarOptions,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
     linear_gradient, prelude::*, px, relative, size, uniform_list,
 };

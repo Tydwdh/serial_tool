@@ -17,6 +17,9 @@ impl Render for Showcase {
         };
         let overlay = self.overlay.map(|page| self.render_overlay(page, cx));
         div()
+            .id("workbench-root")
+            .role(Role::Application)
+            .aria_label("硬件调试工作台")
             .relative()
             .flex()
             .flex_col()
