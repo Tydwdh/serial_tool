@@ -41,11 +41,11 @@ impl Showcase {
                     .rounded(px(9.))
                     .bg(linear_gradient(
                         150.,
-                        linear_color_stop(tool_ui::theme::a(0x1A1F33), 0.0),
-                        linear_color_stop(tool_ui::theme::a(0x10131C), 1.0),
+                        linear_color_stop(tool_ui::theme::accent_with_alpha(0.10), 0.0),
+                        linear_color_stop(tool_ui::theme::c(tool_ui::theme::BG_PANEL), 1.0),
                     ))
                     .border_1()
-                    .border_color(tool_ui::theme::a(0x7C8CFF2E))
+                    .border_color(tool_ui::theme::accent_with_alpha(0.18))
                     .child(div().size(px(8.)).rounded_full().bg(tool_ui::theme::c(
                         if connected.is_some() {
                             GREEN

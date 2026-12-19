@@ -9,7 +9,15 @@ impl Drop for Showcase {
 impl Render for Showcase {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport_height = window.viewport_size().height.as_f32();
-        let geometry = layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible);
+        let required_sender_height = if self.sender_visible {
+            self.sender_required_height(cx)
+        } else {
+            0.0
+        };
+        let geometry = layout::apply_sender_min_height(
+            layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible),
+            required_sender_height,
+        );
         let main_height = if self.sender_visible {
             geometry.main_height
         } else {
@@ -59,7 +67,7 @@ impl Render for Showcase {
                                 div()
                                     .h(px(geometry.sender_height))
                                     .flex_shrink_0()
-                                    .child(self.sender_panel(cx)),
+                                    .child(self.sender_panel(window, cx)),
                             )
                         })
                         .when(!self.sender_visible, |el| {
@@ -94,8 +102,17 @@ impl Showcase {
                 move |this, event: &MouseMoveEvent, window, cx| match target {
                     ResizeTarget::Sender => {
                         let viewport_height = window.viewport_size().height.as_f32();
-                        this.main_ratio =
+                        let geometry =
+                            layout::dock_geometry(viewport_height, this.main_ratio, true);
+                        let required_sender = this.sender_required_height(cx);
+                        let max_ratio =
+                            layout::max_main_ratio_for_sender(geometry.available, required_sender);
+                        let requested =
                             layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height);
+                        let content_limited = required_sender > geometry.sender_height + 0.01;
+                        if !content_limited || requested <= max_ratio {
+                            this.main_ratio = requested.min(max_ratio);
+                        }
                         cx.notify();
                     }
                     ResizeTarget::Split { id, axis } => {

@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable,
     Font, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ShapedLine, SharedString, UTF16Selection, Window, actions, div, point, prelude::*, px,
-    relative, rgba,
+    relative,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -88,9 +88,9 @@ impl TextInput {
             line_height: px(20.),
             font: theme::ui_font(FontWeight::NORMAL),
             text_color: theme::c(theme::TEXT_PRIMARY).into(),
-            placeholder_color: theme::c(theme::TEXT_FAINT).into(),
-            cursor_color: theme::c(theme::ACCENT_SOFT).into(),
-            selection_color: rgba(0x7C8CFF40).into(),
+            placeholder_color: theme::c(theme::TEXT_MUTED).into(),
+            cursor_color: theme::c(theme::ACCENT).into(),
+            selection_color: theme::accent_with_alpha(0.28).into(),
             submit_count: 0,
         }
     }
@@ -104,6 +104,22 @@ impl TextInput {
         self.multiline = true;
         self.max_lines = 5;
         self
+    }
+
+    pub fn max_lines(mut self, max_lines: usize) -> Self {
+        self.max_lines = max_lines.max(1);
+        self
+    }
+
+    pub fn line_count(&self) -> usize {
+        if !self.multiline {
+            return 1;
+        }
+        self.content.bytes().filter(|byte| *byte == b'\n').count() + 1
+    }
+
+    pub fn line_height(&self) -> Pixels {
+        self.line_height
     }
 
     pub fn font_size(mut self, size: Pixels) -> Self {
@@ -318,8 +334,7 @@ impl TextInput {
         if !self.multiline {
             return 1;
         }
-        let count = self.content.bytes().filter(|byte| *byte == b'\n').count() + 1;
-        count.min(self.max_lines)
+        self.line_count().min(self.max_lines)
     }
 
     fn index_for_point(&self, position: Point<Pixels>) -> usize {
@@ -626,15 +641,18 @@ impl EntityInputHandler for TextInput {
 impl TextInput {
     fn sync_theme(&mut self) {
         self.text_color = theme::c(theme::TEXT_PRIMARY).into();
-        self.placeholder_color = theme::c(theme::TEXT_FAINT).into();
-        self.cursor_color = theme::c(theme::ACCENT_SOFT).into();
+        self.placeholder_color = theme::c(theme::TEXT_MUTED).into();
+        self.cursor_color = theme::c(theme::ACCENT).into();
+        let mut selection = theme::c(theme::ACCENT);
+        selection.a = 0.28;
+        self.selection_color = selection.into();
     }
 }
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme();
-        let height = px(self.line_height.as_f32() * self.visible_line_count() as f32);
+        let height = px((self.line_height.as_f32() * self.visible_line_count() as f32).ceil());
         div()
             .flex()
             .w_full()

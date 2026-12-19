@@ -31,7 +31,7 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .size(px(30.))
-        .rounded(px(7.))
+        .rounded(px(8.))
         .cursor_pointer()
         .text_color(theme::c(theme::TEXT_MUTED))
         .hover(|style| {
@@ -59,19 +59,16 @@ pub fn primary_button(
         .gap(px(6.))
         .px(px(13.))
         .py(px(7.))
-        .rounded(px(7.))
+        .rounded(px(8.))
         .cursor_pointer()
         .bg(theme::c(theme::ACCENT))
-        .text_color(theme::c(0x0A0C14))
+        .text_color(theme::c(0x1A0F0A))
         .font(theme::ui_font(FontWeight::SEMIBOLD))
         .text_size(px(12.))
-        .shadow(vec![
-            gpui::BoxShadow::new(px(0.), px(4.), theme::a(0x7C8CFF44).into()).blur_radius(px(12.)),
-        ])
         .hover(|style| style.bg(theme::c(theme::ACCENT_SOFT)))
-        .active(|style| style.bg(theme::c(0x6878F0)))
+        .active(|style| style.bg(theme::c(theme::ACCENT_DEEP)))
         .on_click(on_click)
-        .child(icons::icon(icon_src, 13.0, theme::c(0x0A0C14)))
+        .child(icons::icon(icon_src, 13.0, theme::c(0x1A0F0A)))
         .child(label)
 }
 
@@ -89,7 +86,7 @@ pub fn ghost_button(
         .gap(px(6.))
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(7.))
+        .rounded(px(8.))
         .cursor_pointer()
         .border_1()
         .border_color(theme::c(theme::BORDER))
@@ -144,6 +141,10 @@ pub fn chip(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
+    let mut active_line = theme::c(theme::ACCENT);
+    active_line.a = 0.45;
+    let mut active_fill = theme::c(theme::ACCENT);
+    active_fill.a = 0.14;
     div()
         .id(id)
         .flex()
@@ -151,16 +152,16 @@ pub fn chip(
         .justify_center()
         .px(px(8.))
         .py(px(4.))
-        .rounded(px(6.))
+        .rounded(px(4.))
         .cursor_pointer()
         .border_1()
         .border_color(if active {
-            theme::a(0x7C8CFF4D)
+            active_line
         } else {
             theme::c(theme::BORDER)
         })
         .bg(if active {
-            theme::a(0x7C8CFF1F)
+            active_fill
         } else {
             theme::c(theme::BG_ELEVATED)
         })
@@ -223,9 +224,9 @@ pub fn checkbox(
                 } else {
                     theme::c(theme::BG_INPUT)
                 })
-                .text_color(theme::c(0x0A0C14))
+                .text_color(theme::c(0x1A0F0A))
                 .when(checked, |el| {
-                    el.child(icons::icon(icons::CHECK, 9.0, theme::c(0x0A0C14)))
+                    el.child(icons::icon(icons::CHECK, 9.0, theme::c(0x1A0F0A)))
                 }),
         )
         .child(label)

@@ -7,7 +7,7 @@ use gpui::{
 };
 use tool_ui::theme;
 
-const CHART_COLORS: [u32; 6] = [0x7C8CFF, 0x4CC2FF, 0x45C7A0, 0xF2C14E, 0xC77DFF, 0xFF7A85];
+const CHART_COLORS: [u32; 6] = [0xFB923C, 0x60CDFF, 0x6CCB5F, 0xF2C661, 0xB58CFF, 0xF07A8C];
 
 pub(super) fn chart_body(chart: &ChartState) -> AnyElement {
     let snapshot: Vec<(String, Vec<(f64, f64)>)> = chart

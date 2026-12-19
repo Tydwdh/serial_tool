@@ -96,7 +96,7 @@ impl Showcase {
                     .child(state),
             );
         if selected || active {
-            row = row.bg(tool_ui::theme::a(0x7C8CFF14));
+            row = row.bg(tool_ui::theme::accent_with_alpha(0.08));
         }
         row.into_any_element()
     }

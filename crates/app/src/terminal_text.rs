@@ -395,7 +395,7 @@ impl Showcase {
             1.0
         };
         let alpha = (70.0 * alpha).round() as u32;
-        Some(tool_ui::theme::a(0x4FC1FF00 | alpha))
+        Some(tool_ui::theme::accent_with_alpha(alpha as f32 / 255.0))
     }
 
     pub(crate) fn tick_terminal_nav_highlight(&mut self) -> bool {

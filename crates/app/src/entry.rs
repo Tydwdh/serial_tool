@@ -109,7 +109,7 @@ fn run_gpui() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(Showcase::new),
+            |window, cx| cx.new(|cx| Showcase::new(window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

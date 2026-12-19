@@ -320,8 +320,8 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> Div {
         let (fg, bg, body_color) = match row.direction {
-            Direction::Tx => (ACCENT_SOFT, 0x7C8CFF1F, ACCENT_SOFT),
-            Direction::Rx => (CYAN, 0x5EEAD41A, TEXT_PRIMARY),
+            Direction::Tx => (ACCENT_SOFT, ACCENT_SOFT_BG, ACCENT_SOFT),
+            Direction::Rx => (CYAN, CYAN_SOFT_BG, TEXT_PRIMARY),
             Direction::Internal => (TEXT_MUTED, 0xFFFFFF0A, TEXT_SECONDARY),
         };
         let dir_label = match row.direction {
@@ -350,7 +350,9 @@ impl Showcase {
             .flex_shrink_0()
             .px(px(14.))
             .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
-            .when(selected, |el| el.bg(tool_ui::theme::a(0x58A6FF26)))
+            .when(selected, |el| {
+                el.bg(tool_ui::theme::accent_with_alpha(0.16))
+            })
             .when_some(nav_bg, |el, bg| el.bg(bg))
             .on_mouse_down(
                 MouseButton::Left,
@@ -434,7 +436,7 @@ impl Showcase {
                     .with_highlights([(
                         range,
                         HighlightStyle {
-                            background_color: Some(tool_ui::theme::c(0x4FC1FF66).into()),
+                            background_color: Some(tool_ui::theme::accent_with_alpha(0.30).into()),
                             ..Default::default()
                         },
                     )])

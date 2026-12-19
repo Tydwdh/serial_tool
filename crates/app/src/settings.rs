@@ -315,7 +315,7 @@ impl Showcase {
                         tool_ui::theme::c(BORDER_SUBTLE)
                     })
                     .bg(if selected {
-                        tool_ui::theme::a(0x7C8CFF1F)
+                        tool_ui::theme::accent_with_alpha(0.12)
                     } else {
                         tool_ui::theme::c(tool_ui::theme::BG_INPUT)
                     })

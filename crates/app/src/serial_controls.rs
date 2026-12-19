@@ -245,7 +245,7 @@ impl Showcase {
                     .px(px(8.))
                     .rounded(px(5.))
                     .cursor_pointer()
-                    .when(active, |el| el.bg(tool_ui::theme::a(0x7C8CFF26)))
+                    .when(active, |el| el.bg(tool_ui::theme::accent_with_alpha(0.15)))
                     .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0A)))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(if active {

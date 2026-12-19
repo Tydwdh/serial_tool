@@ -79,8 +79,9 @@ use tool_ui::text_input::{
     SelectLeft, SelectRight, ShowCharacterPalette, Submit, Up,
 };
 use tool_ui::theme::{
-    ACCENT, ACCENT_SOFT, AMBER, BG_APP, BG_ELEVATED, BORDER, BORDER_STRONG, BORDER_SUBTLE, CYAN,
-    GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_SOFT, ACCENT_SOFT_BG, AMBER, BG_APP, BG_ELEVATED, BORDER, BORDER_STRONG,
+    BORDER_SUBTLE, CYAN, CYAN_SOFT_BG, GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 
 const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
@@ -531,6 +532,9 @@ struct Showcase {
     serial_lines: HashMap<(String, bool), PendingSerialLine>,
     settings: AppSettings,
     sender: SenderState,
+    sender_line_count: usize,
+    _sender_input_subscription: Option<gpui::Subscription>,
+    _sender_focus_subscriptions: Vec<gpui::Subscription>,
     terminal: TerminalState,
     logs: LogState,
     term_search: Entity<TextInput>,

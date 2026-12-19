@@ -48,16 +48,40 @@ impl Showcase {
             )
     }
 
-    pub(crate) fn sender_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn sender_panel(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         card()
             .size_full()
+            .rounded(px(8.))
             .child(self.sender_header(cx))
             .when(
                 self.sender.show_history && !self.settings.send_history.is_empty(),
                 |el| el.child(self.sender_history_list(cx)),
             )
-            .child(self.sender_input_area(cx))
+            .child(self.sender_input_area(window, cx))
             .child(self.sender_footer(cx))
+    }
+
+    pub(crate) fn sender_required_height(&self, cx: &Context<Self>) -> f32 {
+        let input = self.sender.input.read(cx);
+        let history_height = if self.sender.show_history {
+            layout::sender_history_height(self.settings.send_history.len())
+        } else {
+            0.0
+        };
+        layout::sender_required_height(
+            input.line_count(),
+            input.line_height().as_f32(),
+            history_height,
+        )
+    }
+
+    fn sender_input_min_height(&self, cx: &Context<Self>) -> f32 {
+        let input = self.sender.input.read(cx);
+        layout::sender_input_required_height(input.line_count(), input.line_height().as_f32())
     }
 
     fn sender_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -227,8 +251,9 @@ impl Showcase {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .px(px(14.))
-                            .py(px(5.))
+                            .h(px(layout::SENDER_HISTORY_ROW_HEIGHT))
+                            .flex_shrink_0()
+                            .px(px(12.))
                             .cursor_pointer()
                             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                             .text_size(px(11.5))
@@ -241,23 +266,42 @@ impl Showcase {
                                 this.sender.show_history = false;
                                 cx.notify();
                             }))
-                            .child(div().flex_1().overflow_hidden().child(item.clone()))
+                            .child(div().flex_1().min_w(px(0.)).truncate().child(item.clone()))
                     }),
             )
     }
 
-    fn sender_input_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sender_input_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.sender.input.focus_handle(cx).is_focused(window);
+        let min_height = self.sender_input_min_height(cx);
+        let mut focus_line = tool_ui::theme::c(tool_ui::theme::ACCENT);
+        focus_line.a = 0.55;
+        let border = if focused {
+            focus_line
+        } else {
+            tool_ui::theme::c(tool_ui::theme::BORDER)
+        };
+        let fill = if focused {
+            tool_ui::theme::c(tool_ui::theme::BG_INPUT)
+        } else {
+            tool_ui::theme::a(0xFFFFFF05)
+        };
         div()
             .id("sender-input")
             .flex()
             .items_start()
             .gap(px(8.))
             .flex_1()
-            .min_h(px(0.))
+            .min_h(px(min_height))
+            .mx(px(12.))
+            .my(px(layout::SENDER_INPUT_MARGIN_Y * 0.5))
             .overflow_hidden()
-            .px(px(14.))
-            .py(px(10.))
-            .bg(tool_ui::theme::a(0xFFFFFF03))
+            .px(px(12.))
+            .py(px(layout::SENDER_INPUT_PADDING_Y * 0.5))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(fill)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

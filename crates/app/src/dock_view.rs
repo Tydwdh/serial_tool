@@ -530,7 +530,7 @@ impl Showcase {
                 FontWeight::MEDIUM
             }))
             .when(active, |el| {
-                el.bg(tool_ui::theme::a(0x7C8CFF1A))
+                el.bg(tool_ui::theme::accent_with_alpha(0.10))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             })
             .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
@@ -605,14 +605,14 @@ impl Showcase {
             .justify_center()
             .rounded(px(8.))
             .border_1()
-            .border_color(tool_ui::theme::a(0x7C8CFF33))
-            .bg(tool_ui::theme::a(0x7C8CFF0D))
+            .border_color(tool_ui::theme::accent_with_alpha(0.20))
+            .bg(tool_ui::theme::accent_with_alpha(0.05))
             .text_size(px(10.5))
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-            .text_color(tool_ui::theme::a(0x7C8CFFB3))
+            .text_color(tool_ui::theme::accent_with_alpha(0.70))
             .hover(|style| {
                 style
-                    .bg(tool_ui::theme::a(0x7C8CFF33))
+                    .bg(tool_ui::theme::accent_with_alpha(0.20))
                     .border_color(tool_ui::theme::c(ACCENT))
             })
             .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
@@ -651,7 +651,7 @@ impl Showcase {
             .flex()
             .items_center()
             .justify_center()
-            .hover(|style| style.bg(tool_ui::theme::a(0x7C8CFF1A)))
+            .hover(|style| style.bg(tool_ui::theme::accent_with_alpha(0.10)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {

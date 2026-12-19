@@ -25,13 +25,13 @@ pub(crate) fn port_row(
         .py(px(9.))
         .rounded(px(8.))
         .bg(if open {
-            tool_ui::theme::a(0x7C8CFF14)
+            tool_ui::theme::accent_with_alpha(0.08)
         } else {
             tool_ui::theme::a(0xFFFFFF05)
         })
         .border_1()
         .border_color(if open {
-            tool_ui::theme::a(0x7C8CFF3A)
+            tool_ui::theme::accent_with_alpha(0.23)
         } else {
             tool_ui::theme::c(BORDER_SUBTLE)
         })
