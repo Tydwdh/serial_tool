@@ -31,3 +31,6 @@ tool-marketplace = { path = "../marketplace" }
 tool-platform = { path = "../platform" }
 tool-ui = { path = "../ui" }
 tool-updater = { path = "../updater" }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

@@ -105,6 +105,7 @@ fn run_gpui() {
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
+                app_id: Some("hardware-workbench".to_owned()),
                 ..Default::default()
             },
             move |window, cx| cx.new(|cx| Showcase::new(window, saved, cx)),

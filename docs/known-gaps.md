@@ -103,12 +103,13 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
   解压后 `cargo audit --db <解压目录> --no-fetch --stale`。直接 `cargo audit` 在本
   环境会因 git 握手超时失败，故用 HTTPS 快照 + `--no-fetch`。
 
-### `unsafe` 使用登记
+### `unsafe` 登记守卫
 
-旧 `crates/app/tests/unsafe_allowlist.rs` 随 egui 壳移除，尚未恢复自动登记守卫（待补）。
-当前 `crates/` 生产代码中 `unsafe` 集中在 7 个文件：`transport/src/windows_native/{io,mod,probe,state}.rs`
-（Windows Overlapped IO / 句柄封装）、`updater/src/helper.rs`（Windows FFI）；
-`crates/app` 与 `crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码。
+2026-12-20 随 GPUI 迁移恢复：`crates/app/tests/unsafe_allowlist.rs` 扫描 `crates/**/*.rs` 的测试前生产代码，
+忽略注释与字符串，把每文件 `unsafe` 行数与 `EXPECTED` 对账；新增或消失都会变红。
+当前登记 5 个文件、35 行：`transport/src/windows_native/{io,mod,probe,state}.rs`
+（Windows Overlapped IO / 句柄封装）与 `updater/src/helper.rs`（Windows FFI）；
+`crates/app` 与 `crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码，不计入。
 
 ## 测试
 

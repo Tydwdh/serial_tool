@@ -81,6 +81,41 @@ fn windows_uninstaller_removes_gpui_and_legacy_user_data() {
 }
 
 #[test]
+fn ci_toolchain_and_readme_match_workspace_msrv() {
+    let manifest = read("Cargo.toml");
+    let ci = read(".github/workflows/ci.yml");
+    let readme = read("README.md");
+    let version = manifest
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("rust-version = "))
+        .and_then(|value| value.trim_matches('"').split('"').next())
+        .expect("根 Cargo.toml 必须声明 rust-version");
+    let action = format!("dtolnay/rust-toolchain@{version}.0");
+    assert!(
+        ci.matches(&action).count() >= 2,
+        "Windows/Linux CI 作业都应固定 Rust {version}.0"
+    );
+    assert!(
+        readme.contains(&format!("Rust {version}+")),
+        "README 环境要求应与 rust-version 一致"
+    );
+}
+
+#[test]
+fn windows_binary_embeds_icon_and_version_metadata() {
+    let build_script = read("crates/app/build.rs");
+    let manifest = read("crates/app/Cargo.toml");
+    assert!(repo_root().join("assets/app-icon.ico").is_file());
+    assert!(
+        manifest.contains("embed-resource"),
+        "缺少 Windows 资源构建依赖"
+    );
+    assert!(build_script.contains("app-icon.ico"));
+    assert!(build_script.contains("1 VERSIONINFO"));
+    assert!(build_script.contains("embed_resource::compile"));
+}
+
+#[test]
 fn debian_control_declares_gpui_runtime_dependencies() {
     let control = read("installer/linux/control.in");
     for dependency in [

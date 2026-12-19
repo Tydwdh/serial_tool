@@ -51,7 +51,7 @@
 
 环境要求：
 
-- Rust 1.92+
+- Rust 1.100+
 - Windows / Linux（macOS 不受支持）
 - Windows 安装器需要 Inno Setup 6
 - Linux 需要 fontconfig / freetype / Wayland / X11 / xkbcommon / Vulkan 开发包（见 `.github/workflows/ci.yml`）
