@@ -20,6 +20,7 @@ pub(super) struct PrepaintState {
     selections: Vec<PaintQuad>,
     cursor: Option<PaintQuad>,
     scroll_line: usize,
+    visible_rows: usize,
 }
 
 impl Element for TextElement {
@@ -63,13 +64,19 @@ impl Element for TextElement {
             1
         };
         let lines = shape_lines(input, window);
-        let scroll_line = scroll_line_for(input, &lines, visible_rows);
+        let max_scroll = lines.len().saturating_sub(visible_rows);
+        let scroll_line = input
+            .manual_scroll
+            .filter(|(cursor, _)| *cursor == input.cursor_offset())
+            .map(|(_, line)| line.min(max_scroll))
+            .unwrap_or_else(|| scroll_line_for(input, &lines, visible_rows));
         let (selections, cursor) = paint_geometry(input, &lines, bounds, scroll_line);
         PrepaintState {
             lines,
             selections,
             cursor,
             scroll_line,
+            visible_rows,
         }
     }
 
@@ -83,25 +90,34 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focus_handle = self.input.read(cx).focus_handle.clone();
+        let (focus_handle, line_height, scrollbar_color) = {
+            let input = self.input.read(cx);
+            (
+                input.focus_handle.clone(),
+                input.line_height,
+                input.scrollbar_color,
+            )
+        };
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        let line_height = self.input.read(cx).line_height;
         paint_lines(prepaint, bounds, line_height, window, cx);
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
         }
+        paint_scrollbar(prepaint, bounds, scrollbar_color, window);
         let lines = prepaint.lines.clone();
         let scroll_line = prepaint.scroll_line;
+        let visible_rows = prepaint.visible_rows;
         self.input.update(cx, |input, _cx| {
             input.last_lines = lines;
             input.last_bounds = Some(bounds);
             input.last_scroll_line = scroll_line;
+            input.last_visible_rows = visible_rows;
         });
     }
 }
@@ -287,6 +303,38 @@ fn cursor_quad(
         Bounds::new(point(bounds.left() + x, y), size(px(2.), input.line_height)),
         input.cursor_color,
     ))
+}
+
+fn paint_scrollbar(
+    prepaint: &PrepaintState,
+    bounds: Bounds<Pixels>,
+    color: gpui::Hsla,
+    window: &mut Window,
+) {
+    let total = prepaint.lines.len();
+    let visible = prepaint.visible_rows.max(1);
+    if total <= visible || bounds.size.height <= px(4.) {
+        return;
+    }
+    let track_top = bounds.top() + px(2.);
+    let track_height = bounds.size.height - px(4.);
+    let thumb_height = (track_height * (visible as f32 / total as f32))
+        .max(px(18.))
+        .min(track_height);
+    let max_scroll = total.saturating_sub(visible) as f32;
+    let scroll_fraction = if max_scroll > 0.0 {
+        prepaint.scroll_line as f32 / max_scroll
+    } else {
+        0.0
+    };
+    let thumb_top = track_top + (track_height - thumb_height) * scroll_fraction;
+    window.paint_quad(fill(
+        Bounds::new(
+            point(bounds.right() - px(5.), thumb_top),
+            size(px(3.), thumb_height),
+        ),
+        color,
+    ));
 }
 
 fn paint_lines(

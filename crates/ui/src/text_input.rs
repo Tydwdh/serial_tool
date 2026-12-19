@@ -14,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::theme;
 
 mod element;
+mod scroll;
 use element::TextElement;
 
 actions!(
@@ -52,6 +53,8 @@ pub struct TextInput {
     last_lines: Vec<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     last_scroll_line: usize,
+    last_visible_rows: usize,
+    manual_scroll: Option<(usize, usize)>,
     is_selecting: bool,
     multiline: bool,
     max_lines: usize,
@@ -62,6 +65,7 @@ pub struct TextInput {
     placeholder_color: Hsla,
     cursor_color: Hsla,
     selection_color: Hsla,
+    scrollbar_color: Hsla,
     submit_count: u64,
 }
 
@@ -81,6 +85,8 @@ impl TextInput {
             last_lines: Vec::new(),
             last_bounds: None,
             last_scroll_line: 0,
+            last_visible_rows: 1,
+            manual_scroll: None,
             is_selecting: false,
             multiline: false,
             max_lines: 1,
@@ -91,6 +97,7 @@ impl TextInput {
             placeholder_color: theme::c(theme::TEXT_MUTED).into(),
             cursor_color: theme::c(theme::ACCENT).into(),
             selection_color: theme::accent_with_alpha(0.28).into(),
+            scrollbar_color: theme::c(theme::TEXT_MUTED).into(),
             submit_count: 0,
         }
     }
@@ -118,10 +125,6 @@ impl TextInput {
         self.content.bytes().filter(|byte| *byte == b'\n').count() + 1
     }
 
-    pub fn line_height(&self) -> Pixels {
-        self.line_height
-    }
-
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.text_size = size;
         self.line_height = size + px(5.);
@@ -141,6 +144,7 @@ impl TextInput {
         self.marked_range = None;
         self.last_lines.clear();
         self.last_scroll_line = 0;
+        self.manual_scroll = None;
         cx.notify();
     }
 
@@ -156,6 +160,7 @@ impl TextInput {
         self.marked_range = None;
         self.last_lines.clear();
         self.last_scroll_line = 0;
+        self.manual_scroll = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -468,6 +473,7 @@ impl TextInput {
         self.last_lines.clear();
         self.last_bounds = None;
         self.last_scroll_line = 0;
+        self.manual_scroll = None;
         self.is_selecting = false;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -554,6 +560,7 @@ impl EntityInputHandler for TextInput {
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
         self.marked_range.take();
+        self.manual_scroll = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -591,6 +598,7 @@ impl EntityInputHandler for TextInput {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        self.manual_scroll = None;
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -646,6 +654,9 @@ impl TextInput {
         let mut selection = theme::c(theme::ACCENT);
         selection.a = 0.28;
         self.selection_color = selection.into();
+        let mut scrollbar = theme::c(theme::TEXT_MUTED);
+        scrollbar.a = 0.55;
+        self.scrollbar_color = scrollbar.into();
     }
 }
 
@@ -683,6 +694,7 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .font(self.font.clone())
             .text_size(self.text_size)

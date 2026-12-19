@@ -34,20 +34,6 @@ pub const MAX_MAIN_RATIO: f32 = 0.82;
 pub const DEFAULT_MAIN_RATIO: f32 = 0.72;
 /// 发送器折叠后的提示条高度（px）。
 pub const COLLAPSED_SENDER_HEIGHT: f32 = 34.0;
-/// 发送器输入框随内容增长的最少行数。
-pub const SENDER_INPUT_MIN_LINES: usize = 1;
-/// 发送器输入框最多显示行数，超过后框内滚动。
-pub const SENDER_INPUT_MAX_LINES: usize = 12;
-/// 发送器标题栏高度（px）。
-pub const SENDER_HEADER_HEIGHT: f32 = 40.0;
-/// 发送器底栏最小高度（px）。
-pub const SENDER_FOOTER_HEIGHT: f32 = 42.0;
-/// 发送器输入框上下外边距合计（px）。
-pub const SENDER_INPUT_MARGIN_Y: f32 = 16.0;
-/// 发送器输入框上下内边距合计（px）。
-pub const SENDER_INPUT_PADDING_Y: f32 = 16.0;
-/// 发送器输入框上下描边合计（px）。
-pub const SENDER_INPUT_BORDER_Y: f32 = 2.0;
 /// 发送历史列表单行高度（px）。
 pub const SENDER_HISTORY_ROW_HEIGHT: f32 = 26.0;
 /// 发送历史列表最大高度（px）。
@@ -62,9 +48,6 @@ pub struct LayoutState {
     /// 发送器区域是否可见。
     #[serde(default = "default_true")]
     pub sender_visible: bool,
-    /// 发送器是否被用户拖动锁定为固定占比；为 false 时高度完全贴合内容。
-    #[serde(default)]
-    pub sender_pinned: bool,
     /// 多窗格 Dock 树（标签、拆分、比例）。
     #[serde(default)]
     pub dock: DockTree,
@@ -86,7 +69,6 @@ impl Default for LayoutState {
         Self {
             main_ratio: DEFAULT_MAIN_RATIO,
             sender_visible: true,
-            sender_pinned: false,
             dock: DockTree::default(),
             settings: AppSettings::default(),
         }
@@ -146,94 +128,6 @@ pub fn dock_geometry(viewport_height: f32, main_ratio: f32, sender_visible: bool
         main_height,
         sender_height,
     }
-}
-
-/// 发送历史列表在给定条目数下的占用高度。
-pub fn sender_history_height(count: usize) -> f32 {
-    if count == 0 {
-        0.0
-    } else {
-        (count as f32 * SENDER_HISTORY_ROW_HEIGHT).min(SENDER_HISTORY_MAX_HEIGHT)
-    }
-}
-
-/// 发送器输入框按内容行数所需的高度（含内边距）。
-pub fn sender_input_required_height(line_count: usize, line_height: f32) -> f32 {
-    let lines = line_count
-        .max(1)
-        .clamp(SENDER_INPUT_MIN_LINES, SENDER_INPUT_MAX_LINES) as f32;
-    let line_height = if line_height.is_finite() && line_height > 0.0 {
-        line_height
-    } else {
-        17.5
-    };
-    line_height * lines + SENDER_INPUT_PADDING_Y + SENDER_INPUT_BORDER_Y
-}
-
-/// 发送器整体所需的最小高度：标题栏、输入框、外边距与底栏。
-pub fn sender_required_height(line_count: usize, line_height: f32, history_height: f32) -> f32 {
-    let history = if history_height.is_finite() {
-        history_height.clamp(0.0, SENDER_HISTORY_MAX_HEIGHT)
-    } else {
-        0.0
-    };
-    SENDER_HEADER_HEIGHT
-        + SENDER_FOOTER_HEIGHT
-        + SENDER_INPUT_MARGIN_Y
-        + sender_input_required_height(line_count, line_height)
-        + history
-}
-
-/// 未手动锁定发送器高度时，发送器完全贴合内容并随内容增减；上限仍受主区域最小占比约束。
-pub fn auto_sender_geometry(
-    viewport_height: f32,
-    sender_visible: bool,
-    required_sender_height: f32,
-) -> DockGeometry {
-    let mut geometry = dock_geometry(viewport_height, DEFAULT_MAIN_RATIO, sender_visible);
-    if geometry.sender_height <= 0.0 || geometry.available <= 0.0 {
-        return geometry;
-    }
-    let max_sender = geometry.available * (1.0 - MIN_MAIN_RATIO);
-    let required = if required_sender_height.is_finite() {
-        required_sender_height.max(0.0)
-    } else {
-        0.0
-    };
-    let sender_height = required.min(max_sender);
-    geometry.sender_height = sender_height;
-    geometry.main_height = (geometry.available - sender_height).max(0.0);
-    geometry
-}
-
-/// 应用发送器内容所需的最小高度：从主区域借用空间，且不把主区域压到最小占比以下。
-pub fn apply_sender_min_height(mut geometry: DockGeometry, min_sender_height: f32) -> DockGeometry {
-    if geometry.sender_height <= 0.0 || geometry.available <= 0.0 {
-        return geometry;
-    }
-    let max_sender = geometry.available * (1.0 - MIN_MAIN_RATIO);
-    let required = if min_sender_height.is_finite() {
-        min_sender_height.max(0.0)
-    } else {
-        0.0
-    };
-    let sender_height = geometry.sender_height.max(required).min(max_sender);
-    geometry.sender_height = sender_height;
-    geometry.main_height = (geometry.available - sender_height).max(0.0);
-    geometry
-}
-
-/// 拖动分割条时，主区域占比不得大到把发送器压到内容所需高度以下。
-pub fn max_main_ratio_for_sender(available_height: f32, min_sender_height: f32) -> f32 {
-    if !available_height.is_finite() || available_height <= 0.0 {
-        return MAX_MAIN_RATIO;
-    }
-    let required = if min_sender_height.is_finite() {
-        min_sender_height.max(0.0)
-    } else {
-        0.0
-    };
-    (1.0 - required / available_height).clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO)
 }
 
 /// 拖动分割条时，由窗口内指针 Y 坐标反推主区域占比。
@@ -341,7 +235,6 @@ mod tests {
         let state = LayoutState::default();
         assert_eq!(state.main_ratio, DEFAULT_MAIN_RATIO);
         assert!(state.sender_visible);
-        assert!(!state.sender_pinned);
         assert!(state.dock.active_contains(PanelKind::Terminal));
     }
 
@@ -351,7 +244,6 @@ mod tests {
         let mut state = LayoutState {
             main_ratio: 0.58,
             sender_visible: true,
-            sender_pinned: true,
             dock: DockTree::default(),
             settings: AppSettings::default(),
         };
@@ -384,7 +276,6 @@ mod tests {
         let state = LayoutState {
             main_ratio: 99.0,
             sender_visible: false,
-            sender_pinned: false,
             dock: DockTree::default(),
             settings: AppSettings::default(),
         }
@@ -395,7 +286,6 @@ mod tests {
         let nan = LayoutState {
             main_ratio: f32::NAN,
             sender_visible: true,
-            sender_pinned: false,
             dock: DockTree::default(),
             settings: AppSettings::default(),
         }
@@ -429,60 +319,5 @@ mod tests {
         // 指针越靠上 → 发送器越高 → 主区域占比越小。
         assert_eq!(ratio_from_pointer(0.0, 850.0), MIN_MAIN_RATIO);
         assert_eq!(ratio_from_pointer(10_000.0, 850.0), MAX_MAIN_RATIO);
-    }
-
-    #[test]
-    fn sender_required_height_tracks_lines_and_history() {
-        let empty = sender_required_height(1, 17.5, 0.0);
-        let four = sender_required_height(4, 17.5, 0.0);
-        let twelve = sender_required_height(12, 17.5, 0.0);
-        let overflow = sender_required_height(30, 17.5, 0.0);
-        assert!(four > empty, "内容行数增加时输入框高度逐行增长");
-        assert_eq!(twelve, overflow, "超过 12 行后高度封顶");
-        assert!(twelve > four);
-        assert!((sender_input_required_height(6, 17.5) - (6.0 * 17.5 + 18.0)).abs() < 0.01);
-        assert_eq!(
-            sender_input_required_height(0, 17.5),
-            sender_input_required_height(1, 17.5)
-        );
-
-        let with_history = sender_required_height(4, 17.5, sender_history_height(2));
-        assert!(with_history > four);
-        assert_eq!(sender_history_height(9), SENDER_HISTORY_MAX_HEIGHT);
-    }
-
-    #[test]
-    fn sender_min_height_borrows_space_and_clamps() {
-        let geometry = dock_geometry(850.0, 0.72, true);
-        let required = sender_required_height(12, 17.5, 0.0);
-        let fitted = apply_sender_min_height(geometry, required);
-        assert!((fitted.sender_height - required).abs() < 0.01);
-        assert!((fitted.main_height + fitted.sender_height - fitted.available).abs() < 0.01);
-        assert!(fitted.main_height < geometry.main_height);
-
-        let huge = apply_sender_min_height(geometry, 10_000.0);
-        let max_sender = geometry.available * (1.0 - MIN_MAIN_RATIO);
-        assert!((huge.sender_height - max_sender).abs() < 0.01);
-        assert!((huge.main_height - geometry.available * MIN_MAIN_RATIO).abs() < 0.01);
-
-        let hidden = apply_sender_min_height(dock_geometry(850.0, 0.72, false), required);
-        assert_eq!(hidden.sender_height, 0.0);
-
-        let one_line = sender_required_height(1, 18.0, 0.0);
-        let auto = auto_sender_geometry(850.0, true, one_line);
-        assert!((auto.sender_height - one_line).abs() < 0.01);
-        assert!((auto.main_height + auto.sender_height - auto.available).abs() < 0.01);
-
-        let auto_grown = auto_sender_geometry(850.0, true, required);
-        assert!(auto_grown.sender_height > auto.sender_height);
-        let auto_huge = auto_sender_geometry(850.0, true, 10_000.0);
-        assert!((auto_huge.sender_height - max_sender).abs() < 0.01);
-
-        let ratio = max_main_ratio_for_sender(geometry.available, required);
-        assert!((ratio - (1.0 - required / geometry.available)).abs() < 0.001);
-        assert_eq!(
-            max_main_ratio_for_sender(geometry.available, 10_000.0),
-            MIN_MAIN_RATIO
-        );
     }
 }

@@ -46,19 +46,10 @@ impl Showcase {
             rts: false,
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
-        let sender_input = inputs.sender.clone();
-        let sender_focus = sender_input.focus_handle(cx);
+        let sender_focus = inputs.sender.focus_handle(cx);
         let mut state =
             Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
         state.terminal.focus = Some(cx.focus_handle());
-        state.sender_line_count = sender_input.read(cx).line_count();
-        state._sender_input_subscription = Some(cx.observe(&sender_input, |this, input, cx| {
-            let lines = input.read(cx).line_count();
-            if this.sender_line_count != lines {
-                this.sender_line_count = lines;
-                cx.notify();
-            }
-        }));
         state._sender_focus_subscriptions = vec![
             cx.on_focus(&sender_focus, window, |_, _, cx| cx.notify()),
             cx.on_blur(&sender_focus, window, |_, _, cx| cx.notify()),
@@ -136,9 +127,9 @@ impl Showcase {
         let sender = cx.new(|cx| {
             TextInput::new("输入指令（Enter 换行，Ctrl+Enter 发送）", "", cx)
                 .mono()
-                .font_size(px(13.))
+                .font_size(px(12.))
                 .multiline()
-                .max_lines(layout::SENDER_INPUT_MAX_LINES)
+                .max_lines(usize::MAX)
         });
         let term_search =
             cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
@@ -214,8 +205,6 @@ impl Showcase {
             serial_lines: HashMap::new(),
             settings: settings.clone(),
             sender,
-            sender_line_count: 1,
-            _sender_input_subscription: None,
             _sender_focus_subscriptions: Vec::new(),
             terminal,
             logs,
@@ -236,7 +225,6 @@ impl Showcase {
             status_message,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
-            sender_pinned: saved.sender_pinned,
             resize: None,
             dock: saved.dock,
             dragging_tab: None,
@@ -579,7 +567,6 @@ impl Showcase {
         let state = layout::LayoutState {
             main_ratio: self.main_ratio,
             sender_visible: self.sender_visible,
-            sender_pinned: self.sender_pinned,
             dock: self.dock.clone(),
             settings,
         };

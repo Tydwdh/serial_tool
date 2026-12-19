@@ -54,34 +54,16 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         card()
+            .relative()
             .size_full()
             .rounded(px(8.))
             .child(self.sender_header(cx))
+            .child(self.sender_input_area(window, cx))
+            .child(self.sender_footer(cx))
             .when(
                 self.sender.show_history && !self.settings.send_history.is_empty(),
                 |el| el.child(self.sender_history_list(cx)),
             )
-            .child(self.sender_input_area(window, cx))
-            .child(self.sender_footer(cx))
-    }
-
-    pub(crate) fn sender_required_height(&self, cx: &Context<Self>) -> f32 {
-        let input = self.sender.input.read(cx);
-        let history_height = if self.sender.show_history {
-            layout::sender_history_height(self.settings.send_history.len())
-        } else {
-            0.0
-        };
-        layout::sender_required_height(
-            input.line_count(),
-            input.line_height().as_f32(),
-            history_height,
-        )
-    }
-
-    fn sender_input_min_height(&self, cx: &Context<Self>) -> f32 {
-        let input = self.sender.input.read(cx);
-        layout::sender_input_required_height(input.line_count(), input.line_height().as_f32())
     }
 
     fn sender_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -231,13 +213,17 @@ impl Showcase {
             .flex()
             .flex_col()
             .id("sender-history-scroll")
-            .max_h(px(92.))
-            .min_h(px(0.))
-            .flex_shrink(1.0)
+            .absolute()
+            .top(px(40.))
+            .left(px(12.))
+            .right(px(12.))
+            .max_h(px(layout::SENDER_HISTORY_MAX_HEIGHT))
             .overflow_y_scroll()
-            .border_b_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .bg(tool_ui::theme::a(0xFFFFFF03))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(tool_ui::theme::c(BORDER))
+            .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
+            .occlude()
             .children(
                 self.settings
                     .send_history
@@ -273,7 +259,6 @@ impl Showcase {
 
     fn sender_input_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.sender.input.focus_handle(cx).is_focused(window);
-        let min_height = self.sender_input_min_height(cx);
         let mut focus_line = tool_ui::theme::c(tool_ui::theme::ACCENT);
         focus_line.a = 0.55;
         let border = if focused {
@@ -292,12 +277,12 @@ impl Showcase {
             .items_start()
             .gap(px(8.))
             .flex_1()
-            .min_h(px(min_height))
+            .min_h(px(0.))
             .mx(px(12.))
-            .my(px(layout::SENDER_INPUT_MARGIN_Y * 0.5))
+            .my(px(8.))
             .overflow_hidden()
             .px(px(12.))
-            .py(px(layout::SENDER_INPUT_PADDING_Y * 0.5))
+            .py(px(8.))
             .rounded(px(8.))
             .border_1()
             .border_color(border)

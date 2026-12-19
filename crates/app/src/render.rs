@@ -9,12 +9,7 @@ impl Drop for Showcase {
 impl Render for Showcase {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport_height = window.viewport_size().height.as_f32();
-        let required_sender_height = if self.sender_visible {
-            self.sender_required_height(cx)
-        } else {
-            0.0
-        };
-        let geometry = self.content_geometry(viewport_height, required_sender_height);
+        let geometry = layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible);
         let main_height = if self.sender_visible {
             geometry.main_height
         } else {
@@ -81,25 +76,6 @@ impl Render for Showcase {
 }
 
 impl Showcase {
-    fn content_geometry(
-        &self,
-        viewport_height: f32,
-        required_sender_height: f32,
-    ) -> layout::DockGeometry {
-        if self.sender_pinned {
-            layout::apply_sender_min_height(
-                layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible),
-                required_sender_height,
-            )
-        } else {
-            layout::auto_sender_geometry(
-                viewport_height,
-                self.sender_visible,
-                required_sender_height,
-            )
-        }
-    }
-
     fn resize_overlay(target: ResizeTarget, cx: &mut Context<Self>) -> impl IntoElement {
         let column = matches!(
             target,
@@ -118,20 +94,8 @@ impl Showcase {
                 move |this, event: &MouseMoveEvent, window, cx| match target {
                     ResizeTarget::Sender => {
                         let viewport_height = window.viewport_size().height.as_f32();
-                        let geometry =
-                            layout::dock_geometry(viewport_height, this.main_ratio, true);
-                        let required_sender = this.sender_required_height(cx);
-                        let max_ratio =
-                            layout::max_main_ratio_for_sender(geometry.available, required_sender);
-                        let requested =
-                            layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height)
-                                .min(max_ratio);
-                        if requested < max_ratio - 0.0005 {
-                            this.sender_pinned = true;
-                            this.main_ratio = requested;
-                        } else {
-                            this.sender_pinned = false;
-                        }
+                        this.main_ratio =
+                            layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height);
                         cx.notify();
                     }
                     ResizeTarget::Split { id, axis } => {
