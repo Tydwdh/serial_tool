@@ -554,6 +554,7 @@ struct Showcase {
     status_message: String,
     main_ratio: f32,
     sender_visible: bool,
+    sender_pinned: bool,
     resize: Option<ResizeTarget>,
     dock: DockTree,
     dragging_tab: Option<TabDrag>,

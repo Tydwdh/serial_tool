@@ -14,10 +14,7 @@ impl Render for Showcase {
         } else {
             0.0
         };
-        let geometry = layout::apply_sender_min_height(
-            layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible),
-            required_sender_height,
-        );
+        let geometry = self.content_geometry(viewport_height, required_sender_height);
         let main_height = if self.sender_visible {
             geometry.main_height
         } else {
@@ -84,6 +81,25 @@ impl Render for Showcase {
 }
 
 impl Showcase {
+    fn content_geometry(
+        &self,
+        viewport_height: f32,
+        required_sender_height: f32,
+    ) -> layout::DockGeometry {
+        if self.sender_pinned {
+            layout::apply_sender_min_height(
+                layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible),
+                required_sender_height,
+            )
+        } else {
+            layout::auto_sender_geometry(
+                viewport_height,
+                self.sender_visible,
+                required_sender_height,
+            )
+        }
+    }
+
     fn resize_overlay(target: ResizeTarget, cx: &mut Context<Self>) -> impl IntoElement {
         let column = matches!(
             target,
@@ -108,10 +124,13 @@ impl Showcase {
                         let max_ratio =
                             layout::max_main_ratio_for_sender(geometry.available, required_sender);
                         let requested =
-                            layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height);
-                        let content_limited = required_sender > geometry.sender_height + 0.01;
-                        if !content_limited || requested <= max_ratio {
-                            this.main_ratio = requested.min(max_ratio);
+                            layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height)
+                                .min(max_ratio);
+                        if requested < max_ratio - 0.0005 {
+                            this.sender_pinned = true;
+                            this.main_ratio = requested;
+                        } else {
+                            this.sender_pinned = false;
                         }
                         cx.notify();
                     }

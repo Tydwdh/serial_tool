@@ -236,6 +236,7 @@ impl Showcase {
             status_message,
             main_ratio: saved.main_ratio,
             sender_visible: saved.sender_visible,
+            sender_pinned: saved.sender_pinned,
             resize: None,
             dock: saved.dock,
             dragging_tab: None,
@@ -578,6 +579,7 @@ impl Showcase {
         let state = layout::LayoutState {
             main_ratio: self.main_ratio,
             sender_visible: self.sender_visible,
+            sender_pinned: self.sender_pinned,
             dock: self.dock.clone(),
             settings,
         };

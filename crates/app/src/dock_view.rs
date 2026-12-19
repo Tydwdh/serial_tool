@@ -265,6 +265,9 @@ impl Showcase {
             "重置布局",
             cx.listener(|this, _, _, cx| {
                 this.dock.reset();
+                this.main_ratio = layout::DEFAULT_MAIN_RATIO;
+                this.sender_visible = true;
+                this.sender_pinned = false;
                 this.dragging_tab = None;
                 this.resize = None;
                 this.persist();
