@@ -384,6 +384,180 @@ impl NetworkSerialConfig {
     }
 }
 
+/// Configuration for an interactive serial-over-SSH session.
+///
+/// Authentication intentionally delegates to the system OpenSSH client
+/// (SSH Agent, default keys, `~/.ssh/config`, or an explicit private key).
+/// Passwords are never stored in the workspace configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SshSerialConfig {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_ssh_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub key_path: String,
+    /// Optional command run on the remote host; empty opens an interactive shell.
+    #[serde(default)]
+    pub remote_command: String,
+}
+
+const fn default_ssh_port() -> u16 {
+    22
+}
+
+impl Default for SshSerialConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            host: String::new(),
+            port: default_ssh_port(),
+            username: String::new(),
+            key_path: String::new(),
+            remote_command: String::new(),
+        }
+    }
+}
+
+impl SshSerialConfig {
+    pub fn normalized(mut self) -> Self {
+        self.name = self.name.trim().to_owned();
+        self.host = self.host.trim().to_owned();
+        self.username = self.username.trim().to_owned();
+        self.key_path = self.key_path.trim().to_owned();
+        self.remote_command = self.remote_command.trim().to_owned();
+        self
+    }
+
+    pub fn target(&self) -> String {
+        let host = self.host.trim();
+        let username = self.username.trim();
+        if username.is_empty() {
+            host.to_owned()
+        } else {
+            format!("{username}@{host}")
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        let name = self.name.trim();
+        if !name.is_empty() {
+            return name.to_owned();
+        }
+        let target = self.target();
+        if self.port == default_ssh_port() {
+            target
+        } else {
+            format!("{target}:{}", self.port)
+        }
+    }
+
+    pub fn port_id(&self) -> String {
+        format!("ssh://{}", self.display_name())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.port == 0 {
+            return Err("SSH 端口必须在 1–65535 之间".to_owned());
+        }
+        let host = self.host.trim();
+        if host.is_empty() {
+            return Err("请填写 SSH 主机地址".to_owned());
+        }
+        if host.starts_with('-')
+            || host.contains('@')
+            || host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("SSH 主机地址不能包含空白、控制字符或以 - 开头".to_owned());
+        }
+        let username = self.username.trim();
+        if username.starts_with('-')
+            || username.contains('@')
+            || username
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("SSH 用户名不能包含空白、@ 或以 - 开头".to_owned());
+        }
+        if self
+            .name
+            .chars()
+            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+            || self.name.contains(['\n', '\r'])
+        {
+            return Err("SSH 名称不能包含换行或控制字符".to_owned());
+        }
+        if self
+            .key_path
+            .chars()
+            .any(|ch| ch.is_control() || ch == '\n' || ch == '\r')
+        {
+            return Err("私钥路径不能包含换行或控制字符".to_owned());
+        }
+        if self.remote_command.contains('\0') {
+            return Err("远程命令不能包含 NUL 字符".to_owned());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ssh_config_tests {
+    use super::SshSerialConfig;
+
+    #[test]
+    fn display_name_and_target_cover_defaults_and_overrides() {
+        let config = SshSerialConfig::default();
+        assert_eq!(config.port, 22);
+        let config = SshSerialConfig {
+            host: "lab.local".into(),
+            username: "root".into(),
+            port: 2222,
+            ..SshSerialConfig::default()
+        };
+        assert_eq!(config.target(), "root@lab.local");
+        assert_eq!(config.display_name(), "root@lab.local:2222");
+        let named = SshSerialConfig {
+            name: " 板端串口 ".into(),
+            ..config
+        };
+        assert_eq!(named.display_name(), "板端串口");
+        assert_eq!(named.port_id(), "ssh://板端串口");
+    }
+
+    #[test]
+    fn validation_rejects_option_injection_and_control_characters() {
+        let valid = SshSerialConfig {
+            host: "192.168.1.20".into(),
+            username: "pi".into(),
+            remote_command: "picocom -b 115200 /dev/ttyUSB0".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(valid.validate().is_ok());
+        let option_host = SshSerialConfig {
+            host: "-oProxyCommand=calc".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(option_host.validate().is_err());
+        let bad_port = SshSerialConfig {
+            host: "host".into(),
+            port: 0,
+            ..SshSerialConfig::default()
+        };
+        assert!(bad_port.validate().is_err());
+        let bad_user = SshSerialConfig {
+            host: "host".into(),
+            username: "a b".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(bad_user.validate().is_err());
+    }
+}
+
 pub fn topic_matches(pattern: &str, topic: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix('*') {
         topic.starts_with(prefix)

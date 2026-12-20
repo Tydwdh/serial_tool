@@ -12,10 +12,10 @@ use tool_platform::native::block_on_transport;
 use tool_platform::{PortDescriptor, PortId, SerialParity, SerialSettings, TransportBackend};
 use tool_transport::SerialPortDescriptor;
 
-use super::{Workbench, network_config_matches, pending};
+use super::{Workbench, network_config_matches, pending, ssh_config_matches};
 use crate::command::{AppCommand, CommandOutcome};
 use crate::error::AppError;
-use crate::query::NetworkPortConfig;
+use crate::query::{NetworkPortConfig, SshPortConfig};
 use crate::send_plan::PlannedSend;
 use crate::task::{TaskContext, TaskId, TaskKind, TaskResult};
 use crate::task_model::cancel_deregistered_task;
@@ -51,6 +51,44 @@ impl Workbench {
                 port_type: tool_transport::PortType::Network,
             });
         }
+    }
+
+    /// 注册（或就地覆盖）一个 SSH 串口配置并补上对应描述符。
+    fn register_ssh_port(&mut self, config: SshPortConfig) {
+        let config = config.normalized();
+        let name = config.display_name();
+        if let Some(existing) = self
+            .app_config
+            .ssh_ports
+            .iter_mut()
+            .find(|existing| ssh_config_matches(existing, &name))
+        {
+            *existing = config;
+        } else {
+            self.app_config.ssh_ports.push(config);
+        }
+        if !self.ports.iter().any(|port| port.port_name == name) {
+            self.ports.push(SerialPortDescriptor {
+                port_name: name,
+                port_type: tool_transport::PortType::Ssh,
+            });
+        }
+    }
+
+    /// 注销 SSH 串口配置并回收对应描述符。
+    fn remove_ssh_port(&mut self, port: PortId) {
+        let port = port.to_string();
+        self.app_config
+            .ssh_ports
+            .retain(|config| !ssh_config_matches(config, &port));
+        self.ports.retain(|descriptor| {
+            descriptor.port_type != tool_transport::PortType::Ssh
+                || self
+                    .app_config
+                    .ssh_ports
+                    .iter()
+                    .any(|config| config.display_name() == descriptor.port_name)
+        });
     }
 
     /// 注销网络端口。两种形态都认（判定见 `network_config_matches`），之后再按剩余配置
@@ -125,7 +163,11 @@ impl Workbench {
         // 顺序保证就没了。
         let canonical = self
             .find_network_port(&port_name)
-            .map(NetworkPortConfig::display_name);
+            .map(NetworkPortConfig::display_name)
+            .or_else(|| {
+                self.find_ssh_port(&port_name)
+                    .map(SshPortConfig::display_name)
+            });
         let is_network = canonical.is_some();
         let port_name = canonical.unwrap_or(port_name);
         let task_port = port_name.clone();
@@ -165,6 +207,10 @@ impl Workbench {
         let port_name = self
             .find_network_port(&port_name)
             .map(NetworkPortConfig::display_name)
+            .or_else(|| {
+                self.find_ssh_port(&port_name)
+                    .map(SshPortConfig::display_name)
+            })
             .unwrap_or(port_name);
         let previous = self.reconnect_tasks.remove(&port_name);
         cancel_deregistered_task(previous, |task_id| {
@@ -219,8 +265,20 @@ impl Workbench {
             }
         }
         self.ports.retain(|port| {
-            port.port_type == tool_transport::PortType::Network || seen.contains(&port.port_name)
+            matches!(
+                port.port_type,
+                tool_transport::PortType::Network | tool_transport::PortType::Ssh
+            ) || seen.contains(&port.port_name)
         });
+        for ssh in &self.app_config.ssh_ports {
+            let name = ssh.display_name();
+            if !self.ports.iter().any(|port| port.port_name == name) {
+                self.ports.push(SerialPortDescriptor {
+                    port_name: name,
+                    port_type: tool_transport::PortType::Ssh,
+                });
+            }
+        }
         for network in &self.app_config.network_ports {
             let name = network.display_name();
             if !self.ports.iter().any(|port| port.port_name == name) {
@@ -241,16 +299,37 @@ impl Workbench {
         port_name: &str,
         settings: SerialSettings,
     ) -> Result<CommandOutcome, AppError> {
-        let target_name = self
-            .find_network_port(port_name)
-            .map(NetworkPortConfig::display_name)
+        let ssh = self.find_ssh_port(port_name).cloned();
+        let network = self.find_network_port(port_name).cloned();
+        let target_name = ssh
+            .as_ref()
+            .map(SshPortConfig::display_name)
+            .or_else(|| network.as_ref().map(NetworkPortConfig::display_name))
             .unwrap_or_else(|| port_name.to_owned());
         for open in self.transport.open_ports() {
             if open != target_name {
                 self.transport.close_port(&open);
             }
         }
-        if let Some(registered) = self.find_network_port(port_name).cloned() {
+        if let Some(registered) = ssh {
+            let port_name = registered.display_name();
+            let transport = self.transport.clone();
+            let task_port = port_name.clone();
+            let task_id = self.tasks.spawn_ordered(
+                format!("serial:{task_port}"),
+                TaskKind::ConnectNetwork,
+                move |_context| {
+                    transport
+                        .open_ssh_serial(registered)
+                        .map(|_| TaskResult::Connected {
+                            port_name: task_port,
+                        })
+                        .map_err(|error| tool_transport::translate_error(&error))
+                },
+            );
+            return Ok(pending(task_id, format!("正在连接 {port_name}（SSH）")));
+        }
+        if let Some(registered) = network {
             // 之后一律用规范名 `display_name()`，两个理由各管一半：
             // - `TransportManager` 的端口表以它为键（`open_network_serial` 自己从配置算），
             //   把 `network://…` 留在写回的选中端口里，下一句发送就会在 `enqueue_command`
@@ -291,6 +370,25 @@ impl Workbench {
         }
     }
 
+    /// 交互模式按键直达：不进入 UI 任务队列，立即把原始字节交给端口 worker。
+    pub fn send_interactive_bytes(
+        &self,
+        port_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), crate::command::CommandError> {
+        let canonical = self
+            .find_ssh_port(port_name)
+            .map(SshPortConfig::display_name)
+            .or_else(|| {
+                self.find_network_port(port_name)
+                    .map(NetworkPortConfig::display_name)
+            })
+            .unwrap_or_else(|| port_name.to_owned());
+        self.transport.send_to(&canonical, bytes).map_err(|error| {
+            crate::command::CommandError::Transport(tool_transport::translate_error(&error))
+        })
+    }
+
     pub(super) fn platform_serial_settings(&self) -> SerialSettings {
         SerialSettings {
             baud_rate: self.app_config.baud_rate.parse().unwrap_or(115_200),
@@ -314,11 +412,22 @@ impl Workbench {
             .find(|config| network_config_matches(config, port_name))
     }
 
+    fn find_ssh_port(&self, port_name: &str) -> Option<&SshPortConfig> {
+        self.app_config
+            .ssh_ports
+            .iter()
+            .find(|config| ssh_config_matches(config, port_name))
+    }
+
     /// 「这条命令的端口是不是已注册的网络端口」—— 结论只作为 `plan_send` 的 `is_network`
     /// 实参，本平台不再自己决定任务种类。两种形态与它为什么不会误命中串口名，见
     /// `network_config_matches`。
     fn is_network_port(&self, port_name: &str) -> bool {
         self.find_network_port(port_name).is_some()
+    }
+
+    fn is_ssh_port(&self, port_name: &str) -> bool {
+        self.find_ssh_port(port_name).is_some()
     }
 
     /// 按 `plan_send` 算出的种类与字节投递。走哪个后端由 `PlannedSend::targets_network_port()`
@@ -336,6 +445,10 @@ impl Workbench {
             let port_name = self
                 .find_network_port(&port_name)
                 .map(NetworkPortConfig::display_name)
+                .or_else(|| {
+                    self.find_ssh_port(&port_name)
+                        .map(SshPortConfig::display_name)
+                })
                 .unwrap_or(port_name);
             let transport = self.transport.clone();
             let task_port = port_name.clone();
@@ -355,6 +468,10 @@ impl Workbench {
             return Ok(pending(task_id, format!("正在发送到 {port_name}")));
         }
 
+        let port_name = self
+            .find_ssh_port(&port_name)
+            .map(SshPortConfig::display_name)
+            .unwrap_or(port_name);
         let backend = self.transport.clone();
         let port = PortId::new(port_name.clone());
         let byte_count = bytes.len();
@@ -379,6 +496,9 @@ impl Workbench {
     ) -> Result<CommandOutcome, AppError> {
         if self.is_network_port(&port_name) {
             return Err(AppError::Transport("网络端口不支持 DTR/RTS".to_owned()));
+        }
+        if self.is_ssh_port(&port_name) {
+            return Err(AppError::Transport("SSH 端口不支持 DTR/RTS".to_owned()));
         }
         let backend = self.transport.clone();
         let port = PortId::new(port_name.clone());
@@ -407,12 +527,16 @@ impl Workbench {
     }
 
     fn start_reconnect(&mut self, port_name: String) -> Result<CommandOutcome, AppError> {
-        let registered = self.find_network_port(&port_name).cloned();
+        let ssh = self.find_ssh_port(&port_name).cloned();
+        let network = self.find_network_port(&port_name).cloned();
         // 注册过的端口一律换成规范名（理由见 `connect`）：这里的队列键与 `reconnect_tasks`
         // 的键必须同源，否则同一端口两种形态点名会各起一个重连循环。
-        let port_name = match &registered {
-            Some(config) => config.display_name(),
-            None => port_name,
+        let port_name = if let Some(config) = &ssh {
+            config.display_name()
+        } else if let Some(config) = &network {
+            config.display_name()
+        } else {
+            port_name
         };
         // 登记前先取消该端口上已挂着的那个循环，规则与理由见 `cancel_deregistered_task`。
         let previous = self.reconnect_tasks.remove(&port_name);
@@ -420,13 +544,13 @@ impl Workbench {
             self.tasks.cancel(task_id);
         });
 
-        let network = registered;
+        let delegated = ssh.is_some() || network.is_some();
         let backend = self.transport.clone();
-        let serial_settings = network.is_none().then(|| self.platform_serial_settings());
+        let serial_settings = (!delegated).then(|| self.platform_serial_settings());
         let task_port = port_name.clone();
         let task_id = self.tasks.spawn_ordered(
             format!("serial:{port_name}"),
-            if network.is_some() {
+            if delegated {
                 TaskKind::ReconnectNetwork
             } else {
                 TaskKind::ReconnectSerial
@@ -444,23 +568,31 @@ impl Workbench {
                     .check_cancelled()
                     .map_err(|_| "重连已取消".to_owned())?;
 
-                let Some(network) = network else {
-                    block_on_transport(backend.disconnect(port.clone()))
-                        .and_then(|()| {
-                            block_on_transport(
-                                backend.connect(port.clone(), serial_settings.unwrap_or_default()),
-                            )
-                        })
-                        .map_err(|error| tool_platform::translate_error(&error))?;
-                    return Ok(TaskResult::TransportConnected { port });
-                };
                 let transport = backend.clone();
-                transport
-                    .open_network_serial(network)
-                    .map(|_| TaskResult::Reconnected {
-                        port_name: task_port,
+                if let Some(ssh) = ssh {
+                    return transport
+                        .open_ssh_serial(ssh)
+                        .map(|_| TaskResult::Reconnected {
+                            port_name: task_port,
+                        })
+                        .map_err(|error| tool_transport::translate_error(&error));
+                }
+                if let Some(network) = network {
+                    return transport
+                        .open_network_serial(network)
+                        .map(|_| TaskResult::Reconnected {
+                            port_name: task_port,
+                        })
+                        .map_err(|error| tool_transport::translate_error(&error));
+                }
+                block_on_transport(backend.disconnect(port.clone()))
+                    .and_then(|()| {
+                        block_on_transport(
+                            backend.connect(port.clone(), serial_settings.unwrap_or_default()),
+                        )
                     })
-                    .map_err(|error| tool_transport::translate_error(&error))
+                    .map_err(|error| tool_platform::translate_error(&error))?;
+                Ok(TaskResult::TransportConnected { port })
             },
         );
         self.reconnect_tasks.insert(port_name.clone(), task_id);
@@ -487,6 +619,19 @@ impl crate::command::CommandEffects for Workbench {
 
     fn remove_network_port(&mut self, port: PortId) -> Result<(), crate::command::CommandError> {
         Workbench::remove_network_port(self, port);
+        Ok(())
+    }
+
+    fn register_ssh_port(
+        &mut self,
+        config: SshPortConfig,
+    ) -> Result<(), crate::command::CommandError> {
+        Workbench::register_ssh_port(self, config);
+        Ok(())
+    }
+
+    fn remove_ssh_port(&mut self, port: PortId) -> Result<(), crate::command::CommandError> {
+        Workbench::remove_ssh_port(self, port);
         Ok(())
     }
 

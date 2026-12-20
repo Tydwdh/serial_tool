@@ -318,6 +318,31 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) {
         let control = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        if self.terminal.interactive {
+            if control && event.keystroke.modifiers.shift && event.keystroke.key == "x" {
+                self.terminal.interactive = false;
+                self.status_message = "已退出交互模式".to_owned();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            let Some(port) = self.connected_port() else {
+                self.terminal.interactive = false;
+                self.status_message = "端口已断开，已退出交互模式".to_owned();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            };
+            if let Some(bytes) = terminal_interactive::interactive_key_bytes(event) {
+                if let Err(error) = self.workbench.send_interactive_bytes(&port, bytes) {
+                    self.terminal.interactive = false;
+                    self.status_message = format!("交互发送失败：{error}");
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         match (event.keystroke.key.as_str(), control) {
             ("a", true) => {
                 self.terminal.text_selection.clear();

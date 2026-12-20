@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use crate::TaskId;
 use crate::send_plan::{PlannedSend, plan_send};
-use tool_platform::{NetworkSerialConfig, PortId, SerialSettings};
+use tool_platform::{NetworkSerialConfig, PortId, SerialSettings, SshSerialConfig};
 
 use super::{AppCommand, CommandError, CommandOutcome};
 
@@ -23,6 +23,8 @@ pub trait CommandEffects {
     fn request_port(&mut self) -> Result<CommandOutcome, CommandError>;
     fn register_network_port(&mut self, config: NetworkSerialConfig) -> Result<(), CommandError>;
     fn remove_network_port(&mut self, port: PortId) -> Result<(), CommandError>;
+    fn register_ssh_port(&mut self, config: SshSerialConfig) -> Result<(), CommandError>;
+    fn remove_ssh_port(&mut self, port: PortId) -> Result<(), CommandError>;
     fn connect(
         &mut self,
         port: PortId,
@@ -97,6 +99,14 @@ pub fn execute<E: CommandEffects + ?Sized>(
         }
         AppCommand::RemoveNetworkPort { port } => {
             effects.remove_network_port(port)?;
+            Ok(CommandOutcome::Done)
+        }
+        AppCommand::RegisterSshPort { config } => {
+            effects.register_ssh_port(config)?;
+            Ok(CommandOutcome::Done)
+        }
+        AppCommand::RemoveSshPort { port } => {
+            effects.remove_ssh_port(port)?;
             Ok(CommandOutcome::Done)
         }
         AppCommand::Connect { port, settings } => effects.connect(port, settings),

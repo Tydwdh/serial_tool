@@ -15,6 +15,7 @@ mod error;
 mod events;
 mod manager;
 mod network;
+mod ssh;
 mod virtual_port;
 mod worker;
 
@@ -30,6 +31,7 @@ pub use error::{TransportError, TransportResult, translate_error};
 pub use events::{serial_rx_event, serial_topics, serial_tx_event};
 pub use manager::TransportManager;
 pub use network::NetworkSerialConfig;
+pub use ssh::SshSerialConfig;
 pub use virtual_port::VirtualSerialPort;
 
 pub(crate) use events::extract_port;

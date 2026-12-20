@@ -113,6 +113,7 @@ pub struct AppSettings {
     pub selected_port: Option<String>,
     pub enabled_plugins: Vec<String>,
     pub network_ports: Vec<NetworkSerialConfig>,
+    pub ssh_ports: Vec<tool_core::SshSerialConfig>,
     pub baud_rate: String,
     pub data_bits: String,
     pub stop_bits: String,
@@ -144,6 +145,7 @@ impl Default for AppSettings {
             selected_port: None,
             enabled_plugins: Vec::new(),
             network_ports: Vec::new(),
+            ssh_ports: Vec::new(),
             baud_rate: default_baud(),
             data_bits: default_data_bits(),
             stop_bits: default_stop_bits(),
@@ -230,6 +232,7 @@ impl AppSettings {
                 (!port.is_empty() && !alias.is_empty()).then(|| (port.to_owned(), alias))
             })
             .collect();
+        self.ssh_ports = sanitize_ssh_ports(std::mem::take(&mut self.ssh_ports));
         self.port_groups = std::mem::take(&mut self.port_groups)
             .into_iter()
             .filter_map(|(port, group)| {
@@ -272,6 +275,11 @@ impl AppSettings {
             value.get("network_ports").cloned().unwrap_or_default(),
         ) {
             settings.network_ports = ports;
+        }
+        if let Ok(ports) = serde_json::from_value::<Vec<tool_core::SshSerialConfig>>(
+            value.get("ssh_ports").cloned().unwrap_or_default(),
+        ) {
+            settings.ssh_ports = ports;
         }
         if let Some(v) = value.get("baud_rate").and_then(|v| v.as_str()) {
             settings.baud_rate = v.to_owned();
@@ -330,6 +338,26 @@ impl AppSettings {
         settings.port_profiles = legacy_field(value, "port_profiles");
         settings.sanitized()
     }
+}
+
+fn sanitize_ssh_ports(ports: Vec<tool_core::SshSerialConfig>) -> Vec<tool_core::SshSerialConfig> {
+    let mut sanitized: Vec<tool_core::SshSerialConfig> = Vec::new();
+    for config in ports {
+        let config = config.normalized();
+        if config.validate().is_err() {
+            continue;
+        }
+        let name = config.display_name();
+        if let Some(existing) = sanitized
+            .iter_mut()
+            .find(|existing| existing.display_name() == name)
+        {
+            *existing = config;
+        } else {
+            sanitized.push(config);
+        }
+    }
+    sanitized
 }
 
 fn legacy_field<T: serde::de::DeserializeOwned + Default>(
@@ -453,6 +481,48 @@ mod tests {
         assert_eq!(invalid.stop_bits, "1");
         assert_eq!(invalid.parity, "none");
         assert_eq!(settings.theme_path.as_deref(), Some("themes/linear.json"));
+    }
+
+    #[test]
+    fn ssh_ports_are_sanitized_deduplicated_and_round_trip() {
+        let settings = AppSettings {
+            ssh_ports: vec![
+                tool_core::SshSerialConfig {
+                    name: " 板端串口 ".into(),
+                    host: " lab.local ".into(),
+                    port: 2222,
+                    username: " pi ".into(),
+                    key_path: "  ~/.ssh/id_ed25519 ".into(),
+                    remote_command: "  picocom -b 115200 /dev/ttyUSB0 ".into(),
+                },
+                tool_core::SshSerialConfig {
+                    host: "-oProxyCommand=bad".into(),
+                    ..tool_core::SshSerialConfig::default()
+                },
+                // 同名覆盖保留最后一份配置
+                tool_core::SshSerialConfig {
+                    name: "板端串口".into(),
+                    host: "new.lab".into(),
+                    port: 22,
+                    username: "admin".into(),
+                    ..tool_core::SshSerialConfig::default()
+                },
+                tool_core::SshSerialConfig {
+                    host: "fallback.local".into(),
+                    ..tool_core::SshSerialConfig::default()
+                },
+            ],
+            ..AppSettings::default()
+        };
+        let settings = settings.sanitized();
+        assert_eq!(settings.ssh_ports.len(), 2);
+        assert_eq!(settings.ssh_ports[0].name, "板端串口");
+        assert_eq!(settings.ssh_ports[0].host, "new.lab");
+        assert_eq!(settings.ssh_ports[0].username, "admin");
+        assert_eq!(settings.ssh_ports[1].display_name(), "fallback.local");
+        let json = serde_json::to_value(&settings).unwrap();
+        let restored: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.ssh_ports, settings.ssh_ports);
     }
 
     #[test]

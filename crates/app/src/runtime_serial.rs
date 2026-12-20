@@ -14,6 +14,23 @@ impl Showcase {
             .is_some_and(|name| self.is_network_port(&name))
     }
 
+    pub(crate) fn is_ssh_port(&self, name: &str) -> bool {
+        self.view
+            .ports
+            .iter()
+            .any(|port| port.label == name && port.kind == tool_platform::PortKind::Ssh)
+    }
+
+    pub(crate) fn active_port_is_ssh(&self) -> bool {
+        self.connected_port()
+            .or_else(|| self.selected_port.clone())
+            .is_some_and(|name| self.is_ssh_port(&name))
+    }
+
+    pub(crate) fn active_port_is_remote(&self) -> bool {
+        self.active_port_is_network() || self.active_port_is_ssh()
+    }
+
     pub(crate) fn port_friendly_name(&self, id: &str) -> String {
         self.view
             .ports
@@ -94,6 +111,7 @@ impl Showcase {
             self.apply_serial_settings();
         }
         self.selected_port = Some(port_name.to_owned());
+        self.terminal.interactive = false;
         self.terminal.clear();
         self.persist();
         restored

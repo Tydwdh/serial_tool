@@ -9,6 +9,7 @@
 mod app_types;
 mod config;
 mod contributions;
+mod device_forms;
 mod devices;
 mod dock;
 mod dock_legacy;
@@ -44,7 +45,9 @@ mod sender;
 mod serial_controls;
 mod serial_ingest;
 mod settings;
+mod ssh_panel;
 mod terminal;
+mod terminal_interactive;
 mod terminal_selection;
 mod terminal_text;
 
@@ -140,6 +143,7 @@ struct TerminalState {
     filter: TermFilter,
     view_mode: TerminalMode,
     auto_follow: bool,
+    interactive: bool,
     follow_paused_by_scroll: bool,
     search_reset_pending: bool,
     scroll: ListState,
@@ -173,6 +177,7 @@ impl Default for TerminalState {
             filter: TermFilter::All,
             view_mode: TerminalMode::Text,
             auto_follow: true,
+            interactive: false,
             follow_paused_by_scroll: false,
             search_reset_pending: false,
             scroll: new_follow_list(),
@@ -200,9 +205,10 @@ impl Default for TerminalState {
 }
 
 impl TerminalState {
-    fn push(&mut self, mut row: TermRow) -> bool {
+    fn push(&mut self, mut row: TermRow) -> u64 {
         row.id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = row.id;
         let mut removed = 0;
         while self.rows.len() >= self.max_rows.max(1) {
             self.rows.pop_front();
@@ -211,6 +217,31 @@ impl TerminalState {
         self.rows.push_back(row);
         self.note_trimmed(removed);
         self.dirty_visible = true;
+        id
+    }
+
+    fn append_row(&mut self, id: u64, bytes: &[u8], ending: &str) -> bool {
+        let Some(row) = self.rows.iter_mut().rev().find(|row| row.id == id) else {
+            return false;
+        };
+        row.text.push_str(&String::from_utf8_lossy(bytes));
+        row.text.push_str(ending);
+        let mut combined = Vec::with_capacity(bytes.len() + ending.len());
+        combined.extend_from_slice(bytes);
+        combined.extend_from_slice(ending.as_bytes());
+        let appended = format_hex(&combined);
+        if !row.hex.is_empty() && !appended.is_empty() {
+            row.hex.push(' ');
+        }
+        row.hex.push_str(&appended);
+        self.dirty_visible = true;
+        if let Some(position) = self
+            .visible
+            .iter()
+            .position(|index| self.rows.get(*index).is_some_and(|row| row.id == id))
+        {
+            self.scroll.remeasure_items(position..position + 1);
+        }
         true
     }
 
@@ -623,6 +654,7 @@ struct PendingSerialLine {
     timestamp: String,
     last_instant: Instant,
     skip_leading_lf: bool,
+    partial_row_id: Option<u64>,
 }
 
 struct SerialUi {
@@ -698,9 +730,7 @@ struct Showcase {
     log_search: Entity<TextInput>,
     proxy_input: Entity<TextInput>,
     periodic_input: Entity<TextInput>,
-    net_host_input: Entity<TextInput>,
-    net_port_input: Entity<TextInput>,
-    net_key_input: Entity<TextInput>,
+    device_forms: device_forms::DeviceFormInputs,
     plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
     plugin_setting_input_cache: HashMap<String, String>,
     plugin_confirm_uninstall: Option<String>,

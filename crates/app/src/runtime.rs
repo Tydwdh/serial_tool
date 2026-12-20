@@ -7,9 +7,7 @@ struct InitialInputs {
     log_search: Entity<TextInput>,
     proxy: Entity<TextInput>,
     periodic: Entity<TextInput>,
-    net_host: Entity<TextInput>,
-    net_port: Entity<TextInput>,
-    net_key: Entity<TextInput>,
+    device_forms: device_forms::DeviceFormInputs,
 }
 
 struct WorkbenchHandles {
@@ -100,6 +98,7 @@ impl Showcase {
             terminal_max_entries: settings.terminal_max_entries,
             log_max_entries: settings.log_max_entries,
             network_ports: settings.network_ports.clone(),
+            ssh_ports: settings.ssh_ports.clone(),
             port_aliases: settings
                 .port_aliases
                 .iter()
@@ -184,18 +183,7 @@ impl Showcase {
             let value = settings.periodic_interval_ms.clone();
             |cx| TextInput::new("1000", value, cx).mono().font_size(px(11.5))
         });
-        let net_host =
-            cx.new(|cx| TextInput::new("主机，如 192.168.1.20", "", cx).font_size(px(11.5)));
-        let net_port = cx.new(|cx| {
-            TextInput::new("端口", "7125", cx)
-                .mono()
-                .font_size(px(11.5))
-        });
-        let net_key = cx.new(|cx| {
-            TextInput::new("API Key（可选）", "", cx)
-                .font_size(px(11.5))
-                .masked()
-        });
+        let device_forms = device_forms::DeviceFormInputs::new(cx, settings);
         InitialInputs {
             sender,
             sender_history_search,
@@ -203,9 +191,7 @@ impl Showcase {
             log_search,
             proxy,
             periodic,
-            net_host,
-            net_port,
-            net_key,
+            device_forms,
         }
     }
 
@@ -264,9 +250,7 @@ impl Showcase {
             log_search: inputs.log_search,
             proxy_input: inputs.proxy,
             periodic_input: inputs.periodic,
-            net_host_input: inputs.net_host,
-            net_port_input: inputs.net_port,
-            net_key_input: inputs.net_key,
+            device_forms: inputs.device_forms,
             plugin_setting_inputs: HashMap::new(),
             plugin_setting_input_cache: HashMap::new(),
             plugin_confirm_uninstall: None,
@@ -444,6 +428,9 @@ impl Showcase {
                 }
                 ClosedEventAction::ConnectFailed => {
                     // 首次连接失败不能当成“已连接后掉线”，否则会无意义地进入自动重连循环。
+                    if self.pending_connect_port.as_deref() == Some(closed.port.as_str()) {
+                        self.pending_connect_port = None;
+                    }
                     self.status_message = format!("{} 连接失败，请查看系统日志", closed.port);
                 }
                 ClosedEventAction::DeviceLost => {
@@ -509,13 +496,13 @@ impl Showcase {
         let mut changed = false;
         if view != self.view {
             let was_connected = self.view.connected.clone();
-            let was_connecting = self.view.connecting
-                || self
-                    .workbench
-                    .has_active_task_kind(TaskKind::ConnectSerial.as_str())
+            let connect_task_active = self
+                .workbench
+                .has_active_task_kind(TaskKind::ConnectSerial.as_str())
                 || self
                     .workbench
                     .has_active_task_kind(TaskKind::ConnectNetwork.as_str());
+            let was_connecting = self.view.connecting || connect_task_active;
             if view.connected != self.view.connected && view.connected.is_some() {
                 self.serial.dtr = true;
                 self.serial.rts = true;
@@ -530,9 +517,16 @@ impl Showcase {
                 }
                 self.selected_port = Some(port);
                 self.reconnect = None;
-            } else if was_connected.is_some() && self.reconnect.is_none() {
+            } else if was_connected.is_some() {
+                self.terminal.interactive = false;
+            }
+            if view.connected.is_none() && was_connected.is_some() && self.reconnect.is_none() {
                 self.status_message = "端口已断开".to_owned();
-            } else if was_connecting && !view.connecting {
+            } else if view.connected.is_none()
+                && was_connecting
+                && !view.connecting
+                && !connect_task_active
+            {
                 let port = self.selected_port.as_deref().unwrap_or("端口");
                 self.status_message = format!("{port} 连接失败，请查看系统日志");
             }
@@ -550,7 +544,13 @@ impl Showcase {
                     .workbench
                     .has_active_task_kind(TaskKind::ConnectNetwork.as_str())
                 && !self.view.connecting
+                && !self
+                    .selected_port
+                    .as_deref()
+                    .is_some_and(|name| self.is_network_port(name) || self.is_ssh_port(name))
             {
+                // 异步网络/SSH 端口的失败由 closed(connect_failed) 事件确认；
+                // 这里只处理同步串口打开失败，避免快速异步连接在视图刷新前误报。
                 self.pending_connect_port = None;
                 self.status_message = format!("{port} 连接失败，请查看系统日志");
                 changed = true;

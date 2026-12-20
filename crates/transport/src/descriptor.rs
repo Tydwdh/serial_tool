@@ -21,6 +21,9 @@ pub enum PortType {
     /// 网络模拟串口（WebSocket + JSON-RPC gcode 桥，Nexus Prime 等 Klipper 服务器）。
     #[serde(rename = "network")]
     Network,
+    /// 交互式 SSH 串口会话（系统 OpenSSH 进程透传）。
+    #[serde(rename = "ssh")]
+    Ssh,
     /// 未知类型。
     #[default]
     #[serde(rename = "unknown")]
@@ -40,6 +43,7 @@ impl std::fmt::Display for PortType {
             Self::Bluetooth => write!(f, "Bluetooth"),
             Self::Pci => write!(f, "PCI"),
             Self::Network => write!(f, "网络"),
+            Self::Ssh => write!(f, "SSH"),
             Self::Unknown => write!(f, ""),
         }
     }

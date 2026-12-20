@@ -373,12 +373,56 @@ pub(crate) fn strip_terminal_line_ending(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// 普通显示：跳过独立回车，控制字符显示为中点，保留制表符。
-pub(crate) fn format_terminal_text(text: &str) -> String {
+/// 移除非打印的 ANSI 终端控制序列（CSI/OSC 与两字节 ESC 转义）。
+fn strip_terminal_escapes(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            output.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\x07' {
+                        break;
+                    }
+                    if next == '\x1b' {
+                        if chars.peek() == Some(&'\\') {
+                            chars.next();
+                        }
+                        break;
+                    }
+                }
+            }
+            Some('(' | ')' | '*' | '+') => {
+                let _ = chars.next();
+            }
+            Some(_) => {}
+            None => {}
+        }
+    }
+    output
+}
+
+/// 普通显示：剥离 ANSI 转义与独立回车，退格回删光标前字符，其余控制字符显示为中点。
+pub(crate) fn format_terminal_text(text: &str) -> String {
+    let stripped = strip_terminal_escapes(text);
+    let mut output = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
         match ch {
             '\r' => {}
+            '\u{0008}' => {
+                output.pop();
+            }
             '\t' => output.push('\t'),
             ch if ch.is_control() && ch != '\n' => output.push('\u{00B7}'),
             ch => output.push(ch),
@@ -464,6 +508,17 @@ mod line_tests {
             vec![(b"hello".to_vec(), "\r\n"), (b"world".to_vec(), "\r\n")]
         );
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn terminal_text_strips_ansi_and_applies_backspace() {
+        assert_eq!(
+            format_terminal_text("\x1b[32muser@host\x1b[0m:\x1b[1m~$"),
+            "user@host:~$"
+        );
+        assert_eq!(format_terminal_text("\x1b]0;窗口标题\x07result"), "result");
+        assert_eq!(format_terminal_text("abc\x08\x08d"), "ad");
+        assert_eq!(format_terminal_text("中\x08文"), "文");
     }
 
     #[test]

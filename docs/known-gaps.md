@@ -38,6 +38,16 @@
 - `network_config_matches` 已把 `display_name()` / `port_id()` 两种形态收敛到一处，
   路由输入保持 bool 是最小表示。
 
+## SSH 串口边界（v1）
+
+- 状态：保留。Owner：`tool-transport` / `hardware-workbench-app`。关闭条件：需要密码/键盘交互认证或完整 VT 终端模拟时。
+- 认证：使用系统 OpenSSH 的 SSH Agent、默认密钥、`~/.ssh/config` 或 `ssh -i`；固定 `BatchMode=yes`
+  以避免无 TTY 桌面进程卡在密码提示，因此**不保存也不支持密码/交互式 2FA 认证**。
+- 远程命令：原样作为一个参数交给 `ssh`，适合 `picocom` / `screen` / `minicom` / Shell；不额外注入任何命令。
+- 终端呈现：接收区是行式日志终端，`format_terminal_text` 会剥离 CSI/OSC ANSI 序列并应用退格，
+  但不做光标寻址/全屏重绘；`vim`/`htop` 等全屏 TUI 不在支持范围内，交互 Shell 与逐行工具可用。
+- 进程：Windows 使用 `CREATE_NO_WINDOW` 隐藏 OpenSSH 控制台；退出/kill/停止由 worker 负责回收子进程。
+
 ## 平台与构建
 
 ### 已关闭：Linux clippy 的 `-D warnings` 缺口

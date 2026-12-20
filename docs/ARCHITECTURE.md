@@ -11,7 +11,7 @@
 | `tool-core` | `Event`/`Payload`/`LogLevel`、topic 常量、hex 解析、原子写、时间助手 | `crates/core/src/lib.rs` |
 | `tool-databus` | 唯一事件总线：订阅模式、历史、性能计数 | `crates/databus/src/lib.rs` |
 | `tool-platform` | 平台抽象：存储、native 端点 | `crates/platform/src/lib.rs` |
-| `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口 | `crates/transport/src/lib.rs` |
+| `tool-transport` | 端口 worker：本地串口 / 网络串口 / SSH 串口 / 虚拟串口 | `crates/transport/src/lib.rs` |
 | `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench/` |
 | `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
@@ -28,7 +28,7 @@
 crates/app ──────────> crates/ui ──────────────> crates/application
      │                                              │
      └──────────────────────────────────────────────┤
-                                                    ├─> transport（本地/网络/虚拟串口）
+                                                    ├─> transport（本地/网络/SSH/虚拟串口）
                                                     ├─> extension + lua_host（插件）
                                                     ├─> marketplace（市场安装）
                                                     └─> updater（自动更新）
@@ -88,16 +88,19 @@ crates/app ──────────> crates/ui ─────────
 
 ## 5. 传输层
 
-- 三种端口：**本地串口**（serialport；Windows 走 overlapped IO + 可取消唤醒，其他平台 portable worker 循环）、
+- 四种端口：**本地串口**（serialport；Windows 走 overlapped IO + 可取消唤醒，其他平台 portable worker 循环）、
   **网络串口**（WebSocket + JSON-RPC 2.0 接 Moonraker/Klipper：`server.connection.identify` 握手、
   TX = `printer.gcode.script`、RX = `notify_gcode_response`；无 DTR/RTS；端口名 `host:port`）、
+  **SSH 串口**（系统 OpenSSH 子进程，`-tt -v -e none`，stdin/stdout 当串口；Agent/密钥认证；
+  远程命令留空进入交互 Shell；`-v` stderr 的 `Authenticated to` / `Entering interactive session`
+  标记用于区分 `connecting` 与断连；无 DTR/RTS；端口名 `display_name()`）、
   **虚拟串口**（内存实现，供插件场景测试与 CI）。
 - 错误翻译：`translate_error` 产出可操作中文（判定读 kind、文案降级为细节）；`Serial` 臂的残留见
   [known-gaps.md](known-gaps.md)。
 - `TransportManager` 本身实现 `tool_platform::TransportBackend`；`Workbench` 不再另持
   `NativeTransportBackend`，同一端口状态只有一个接口。命令执行只能经 `CommandEffects` 的
   `connect/disconnect/send/set_signal`，平台差异留在适配器里。
-- `NetworkSerialConfig` 只有一份（`tool_core`），`tool_platform` / `tool_transport` 都再导出；
+- `NetworkSerialConfig` 与 `SshSerialConfig` 只有一份（`tool_core`），`tool_platform` / `tool_transport` 都再导出；
   平台事件构造器的 source 不再出现 `serial:serial:` 双前缀。
 - RX/TX 以 `tool_core::Event` 发布到 `transport.serial.default.rx/tx` 等 topic。
 - 设备存活：Windows worker 的空闲等待有 1s 上限，到点调 `probe_alive()`；连续 2 次失败判定
@@ -147,7 +150,7 @@ crates/app ──────────> crates/ui ─────────
 
 ## 9. 状态与持久化
 
-- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络端口、发送历史与自研 Dock 布局；
+- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络/SSH 端口、发送历史与自研 Dock 布局；
   原子写；首次启动从旧 `workspace.json` 迁移可识别字段与中心/右侧/底部 Dock 结构
   （`crates/app/src/layout.rs`、`config.rs`）。
 - 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/logging.rs` 安装

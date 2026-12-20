@@ -54,10 +54,11 @@ pub struct PortDescriptor {
 pub enum PortKind {
     Serial,
     Network,
+    Ssh,
     Unknown,
 }
 
-pub use tool_core::NetworkSerialConfig;
+pub use tool_core::{NetworkSerialConfig, SshSerialConfig};
 
 /// Stable identity for a network endpoint.
 pub fn network_port_id(config: &NetworkSerialConfig) -> PortId {
@@ -70,6 +71,23 @@ pub fn network_descriptor(config: &NetworkSerialConfig) -> PortDescriptor {
         id: network_port_id(config),
         label: config.display_name(),
         kind: PortKind::Network,
+        vendor_id: None,
+        product_id: None,
+        authorized: true,
+    }
+}
+
+/// Stable identity for an SSH serial endpoint.
+pub fn ssh_port_id(config: &SshSerialConfig) -> PortId {
+    PortId::new(config.port_id())
+}
+
+/// Platform descriptor for an SSH serial endpoint.
+pub fn ssh_descriptor(config: &SshSerialConfig) -> PortDescriptor {
+    PortDescriptor {
+        id: ssh_port_id(config),
+        label: config.display_name(),
+        kind: PortKind::Ssh,
         vendor_id: None,
         product_id: None,
         authorized: true,

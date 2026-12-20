@@ -36,6 +36,17 @@
   并为窗格拖拽调整增加最小尺寸约束。
 - 文本输入补齐撤销/重做：`Ctrl+Z`、`Ctrl+Y`、`Ctrl+Shift+Z`，连续输入/退格按组撤销并保留
   选区与 IME 组合输入整段提交；拖选在指针离开控件/窗口后继续延伸并通过窗口级鼠标监听正确结束。
+- 新增交互式 SSH 串口：设备面板可添加/移除 SSH 端点（名称、主机、端口、用户名、私钥路径、远程命令），
+  由系统 OpenSSH 以 `-tt -v -e none -o BatchMode=yes -o StrictHostKeyChecking=accept-new` 透传
+  stdin/stdout，支持本机 SSH Agent / 默认密钥 / `-i` 私钥与远程 Shell 或 `picocom`/`screen` 等远程串口命令；
+  SSH 端口进入端口列表与连接/发送/自动重连/插件链路，不保存密码，Windows 子进程隐藏控制台窗口；
+  配置随 `ssh_ports` 持久化并做主机/用户名注入与去重校验。
+- 接收区新增交互模式：工具栏「交互」将按键原始字节直达当前串口/SSH 端口，支持字符、Enter/Tab/
+  Backspace/Delete/方向键/Home/End/PageUp/PageDown/F1–F12/Ctrl 字母/Alt 前缀，`Ctrl+Shift+X` 退出；
+  远端回显按行增量合并到当前行、退格回删、剥离 CSI/OSC ANSI 控制序列，交互期间抑制对应 TX 行；
+  连接断开或切换端口自动退出交互模式。
+- 修复异步网络/SSH 端口由 connecting 直接变为 open 时顶部误报“连接失败，请查看系统日志”的状态竞争；
+  插件/交互发送使用直连端口队列的低延迟路径，并在 SSH 子进程鉴权失败时以 closed(connect_failed) 明确区分。
 - 顶栏移除手动刷新端口按钮：端口列表由后台自动扫描持续维护，减少顶部控件噪音。
 - 旧 `workspace.json` 配置、Dock 中心/右侧/底部可见性与发送器/最大值/字体/主题字段首次启动迁移。
 - 修复与优化：

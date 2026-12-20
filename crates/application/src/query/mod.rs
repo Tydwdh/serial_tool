@@ -10,6 +10,7 @@ pub use crate::transport::{
 };
 
 pub type NetworkPortConfig = tool_platform::NetworkSerialConfig;
+pub type SshPortConfig = tool_platform::SshSerialConfig;
 
 // 插件清单的应用层只读视图。
 //

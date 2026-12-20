@@ -281,10 +281,24 @@ impl Showcase {
 
     fn terminal_toolbar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let auto_follow = self.terminal.auto_follow;
+        let interactive = self.terminal.interactive;
         div()
             .flex()
             .items_center()
             .gap(px(6.))
+            .child(
+                chip(
+                    "term-interactive",
+                    "交互",
+                    interactive,
+                    cx.listener(|this, _, window, cx| {
+                        this.toggle_terminal_interactive(window, cx);
+                    }),
+                )
+                .tooltip(tooltip_view(
+                    "交互模式：按键直接发送到当前端口，Ctrl+Shift+X 退出".to_owned(),
+                )),
+            )
             .child(chip(
                 "term-follow",
                 "跟随尾部",

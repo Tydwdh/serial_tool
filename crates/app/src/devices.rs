@@ -19,6 +19,7 @@ impl Showcase {
             .child(self.devices_connection_section(cx))
             .child(self.devices_ports_section(connecting, cx))
             .child(self.devices_network_section(cx))
+            .child(self.devices_ssh_section(cx))
     }
 
     fn devices_current_section(
@@ -108,6 +109,9 @@ impl Showcase {
         let network_target = target_port
             .as_deref()
             .is_some_and(|name| self.is_network_port(name));
+        let ssh_target = target_port
+            .as_deref()
+            .is_some_and(|name| self.is_ssh_port(name));
         let reconnect_text = if self.serial.auto_reconnect {
             "自动重连开启"
         } else {
@@ -115,6 +119,8 @@ impl Showcase {
         };
         let detail = if network_target {
             format!("网络模拟串口 · {reconnect_text}")
+        } else if ssh_target {
+            format!("SSH 交互式会话 · {reconnect_text}")
         } else {
             format!(
                 "{} {}{}{} · {reconnect_text}",
@@ -358,6 +364,7 @@ impl Showcase {
             tool_platform::PortKind::Network => "网络 · WebSocket".to_owned(),
             tool_platform::PortKind::Serial if detail.is_empty() => "串口".to_owned(),
             tool_platform::PortKind::Serial => format!("串口 · {detail}"),
+            tool_platform::PortKind::Ssh => "SSH · 交互式会话".to_owned(),
             tool_platform::PortKind::Unknown => "未知".to_owned(),
         };
         let alias = self
@@ -441,9 +448,9 @@ impl Showcase {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .child(self.input_box(self.net_host_input.clone(), px(190.), cx))
-            .child(self.input_box(self.net_port_input.clone(), px(80.), cx))
-            .child(self.input_box(self.net_key_input.clone(), px(150.), cx))
+            .child(self.input_box(self.device_forms.net_host.clone(), px(190.), cx))
+            .child(self.input_box(self.device_forms.net_port.clone(), px(80.), cx))
+            .child(self.input_box(self.device_forms.net_key.clone(), px(150.), cx))
             .child(primary_button(
                 "net-add-connect",
                 icons::PLUS,
@@ -455,9 +462,21 @@ impl Showcase {
     }
 
     fn add_network_port(&mut self, cx: &mut Context<Self>) {
-        let host = self.net_host_input.read(cx).value().trim().to_owned();
-        let port_text = self.net_port_input.read(cx).value().trim().to_owned();
-        let key = self.net_key_input.read(cx).value().trim().to_owned();
+        let host = self
+            .device_forms
+            .net_host
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let port_text = self
+            .device_forms
+            .net_port
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let key = self.device_forms.net_key.read(cx).value().trim().to_owned();
         if host.is_empty() {
             self.status_message = "请输入主机地址".to_owned();
             cx.notify();

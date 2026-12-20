@@ -450,14 +450,14 @@ impl Showcase {
     }
 
     fn sender_signal_controls(&self, cx: &mut Context<Self>) -> AnyElement {
-        let network_connected = self
+        let remote_connected = self
             .connected_port()
-            .is_some_and(|name| self.is_network_port(&name));
-        if network_connected {
+            .is_some_and(|name| self.is_network_port(&name) || self.is_ssh_port(&name));
+        if remote_connected {
             return div()
                 .text_size(px(10.5))
                 .text_color(tool_ui::theme::c(TEXT_FAINT))
-                .child("网络端口无 DTR/RTS")
+                .child("网络 / SSH 端口无 DTR/RTS")
                 .into_any_element();
         }
         if self.connected_port().is_none() {
@@ -542,7 +542,9 @@ impl Showcase {
                             .unwrap_or_else(|| "未连接".to_owned()),
                     ),
             )
-            .child(if self.active_port_is_network() {
+            .child(if self.active_port_is_ssh() {
+                "SSH".to_owned()
+            } else if self.active_port_is_network() {
                 "WebSocket".to_owned()
             } else {
                 format!(
@@ -553,13 +555,10 @@ impl Showcase {
                     settings.stop_bits
                 )
             })
-            .when(
-                connected.is_some() && !self.active_port_is_network(),
-                |el| {
-                    el.child(self.status_signal_button(true, cx))
-                        .child(self.status_signal_button(false, cx))
-                },
-            )
+            .when(connected.is_some() && !self.active_port_is_remote(), |el| {
+                el.child(self.status_signal_button(true, cx))
+                    .child(self.status_signal_button(false, cx))
+            })
             .child(format!("RX {}", format_bytes(self.rx_bytes)))
             .child(format!("TX {}", format_bytes(self.tx_bytes)))
             .child(format!("{} 行", self.terminal.rows.len()))

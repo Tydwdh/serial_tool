@@ -6,7 +6,7 @@ pub use execute::{CommandEffects, execute};
 
 use crate::TaskId;
 use thiserror::Error;
-use tool_platform::{NetworkSerialConfig, PortId, SerialSettings};
+use tool_platform::{NetworkSerialConfig, PortId, SerialSettings, SshSerialConfig};
 
 /// Platform-neutral command failure.
 ///
@@ -42,6 +42,15 @@ pub enum AppCommand {
     },
 
     RemoveNetworkPort {
+        port: PortId,
+    },
+
+    /// Register an interactive serial-over-SSH endpoint.
+    RegisterSshPort {
+        config: SshSerialConfig,
+    },
+
+    RemoveSshPort {
         port: PortId,
     },
 

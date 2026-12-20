@@ -75,6 +75,7 @@ impl Showcase {
         let port_label = self.top_port_label();
         let settings = self.serial_settings();
         let network_port = self.active_port_is_network();
+        let ssh_port = self.active_port_is_ssh();
         div()
             .id("top-connection")
             .flex()
@@ -115,7 +116,9 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(if network_port {
+                    .child(if ssh_port {
+                        "SSH".to_owned()
+                    } else if network_port {
                         "WebSocket".to_owned()
                     } else {
                         format!(
