@@ -43,8 +43,8 @@ mod terminal_selection;
 mod terminal_text;
 
 use app_types::{
-    LogFilter, OverlayPage, SettingsCategory, TermFilter, TerminalMode, new_follow_list,
-    record_row_bounds, sync_variable_list,
+    ClosedEventAction, LogFilter, OverlayPage, SettingsCategory, TermFilter, TerminalMode,
+    classify_closed_event, new_follow_list, record_row_bounds, sync_variable_list,
 };
 use helpers::*;
 use serial_controls::SerialParam;

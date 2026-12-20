@@ -139,6 +139,27 @@ pub(crate) enum OverlayPage {
     Plugins,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClosedEventAction {
+    Reconnect,
+    DeviceLost,
+    ConnectFailed,
+    UserClose,
+}
+
+/// 端口关闭事件如何影响界面。
+///
+/// `DeviceLost` 只由已经完成打开的 worker 退出产生；不要再用当前视图里端口是否仍
+/// 显示为 open 反推，因为状态刷新可能先于事件被界面消费，导致设备失联被误判为首次连接失败。
+pub(crate) fn classify_closed_event(reason: &str, auto_reconnect: bool) -> ClosedEventAction {
+    match reason {
+        "device_lost" if auto_reconnect => ClosedEventAction::Reconnect,
+        "device_lost" => ClosedEventAction::DeviceLost,
+        "connect_failed" => ClosedEventAction::ConnectFailed,
+        _ => ClosedEventAction::UserClose,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum SettingsCategory {
     Workspace,
@@ -174,6 +195,26 @@ impl SettingsCategory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_lost_reconnect_does_not_depend_on_stale_transport_view() {
+        assert_eq!(
+            classify_closed_event("device_lost", true),
+            ClosedEventAction::Reconnect
+        );
+        assert_eq!(
+            classify_closed_event("device_lost", false),
+            ClosedEventAction::DeviceLost
+        );
+        assert_eq!(
+            classify_closed_event("connect_failed", true),
+            ClosedEventAction::ConnectFailed
+        );
+        assert_eq!(
+            classify_closed_event("user_close", true),
+            ClosedEventAction::UserClose
+        );
+    }
 
     #[test]
     fn variable_list_syncs_append_eviction_and_filter_changes() {

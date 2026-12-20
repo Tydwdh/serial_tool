@@ -430,28 +430,27 @@ impl Showcase {
     fn drain_ui_events(&mut self) -> bool {
         let mut changed = false;
         for closed in self.ui_events.drain_serial_disconnects(32) {
-            let device_lost = closed.reason.as_str() == "device_lost";
-            let connect_failed = closed.reason.as_str() == "connect_failed";
-            let was_open = self.port_is_open(&closed.port);
-            if device_lost && was_open && self.serial.auto_reconnect {
-                self.selected_port = Some(closed.port.clone());
-                self.reconnect = Some(ReconnectState {
-                    port: closed.port.clone(),
-                    next: Instant::now(),
-                    attempts: 0,
-                    display_tenths: 0,
-                });
-                self.status_message = format!("{} 设备丢失，正在准备自动重连", closed.port);
-            } else if connect_failed || (device_lost && !was_open) {
-                // 首次连接失败不能当成“已连接后掉线”，否则会无意义地进入自动重连循环。
-                self.status_message = format!("{} 连接失败，请查看系统日志", closed.port);
-            } else {
-                let reason = if device_lost {
-                    "设备已拔出或链路失效"
-                } else {
-                    "用户关闭"
-                };
-                self.status_message = format!("{} 已断开（{reason}）", closed.port);
+            match classify_closed_event(closed.reason.as_str(), self.serial.auto_reconnect) {
+                ClosedEventAction::Reconnect => {
+                    self.selected_port = Some(closed.port.clone());
+                    self.reconnect = Some(ReconnectState {
+                        port: closed.port.clone(),
+                        next: Instant::now(),
+                        attempts: 0,
+                        display_tenths: 0,
+                    });
+                    self.status_message = format!("{} 设备丢失，正在准备自动重连", closed.port);
+                }
+                ClosedEventAction::ConnectFailed => {
+                    // 首次连接失败不能当成“已连接后掉线”，否则会无意义地进入自动重连循环。
+                    self.status_message = format!("{} 连接失败，请查看系统日志", closed.port);
+                }
+                ClosedEventAction::DeviceLost => {
+                    self.status_message = format!("{} 已断开（设备已拔出或链路失效）", closed.port);
+                }
+                ClosedEventAction::UserClose => {
+                    self.status_message = format!("{} 已断开（用户关闭）", closed.port);
+                }
             }
             changed = true;
         }
@@ -530,10 +529,11 @@ impl Showcase {
                 }
                 self.selected_port = Some(port);
                 self.reconnect = None;
-            } else if was_connected.is_some() {
+            } else if was_connected.is_some() && self.reconnect.is_none() {
                 self.status_message = "端口已断开".to_owned();
             } else if was_connecting && !view.connecting {
-                self.status_message = "连接失败，请查看日志".to_owned();
+                let port = self.selected_port.as_deref().unwrap_or("端口");
+                self.status_message = format!("{port} 连接失败，请查看系统日志");
             }
             self.view = view;
             changed = true;
@@ -551,7 +551,7 @@ impl Showcase {
                 && !self.view.connecting
             {
                 self.pending_connect_port = None;
-                self.status_message = format!("连接失败，请查看日志（{port}）");
+                self.status_message = format!("{port} 连接失败，请查看系统日志");
                 changed = true;
             }
         }

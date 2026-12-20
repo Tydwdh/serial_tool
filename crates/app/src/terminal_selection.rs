@@ -578,6 +578,8 @@ impl Showcase {
     ) -> AnyElement {
         let mut item = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.to_owned())
             .w_full()
             .px(px(10.))
             .py(px(6.))
