@@ -12,6 +12,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
 
+mod context_menu;
 mod element;
 mod helpers;
 mod history;
@@ -86,6 +87,7 @@ pub struct TextInput {
     history_up_count: u64,
     history_down_count: u64,
     escape_count: u64,
+    context_menu: Option<Point<Pixels>>,
 }
 
 impl TextInput {
@@ -126,6 +128,7 @@ impl TextInput {
             history_up_count: 0,
             history_down_count: 0,
             escape_count: 0,
+            context_menu: None,
         }
     }
 
@@ -697,9 +700,13 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
+            .when_some(self.context_menu, |el, position| {
+                el.child(self.text_context_menu(position, cx))
+            })
             .font(self.font.clone())
             .text_size(self.text_size)
             .line_height(self.line_height)

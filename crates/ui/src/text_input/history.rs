@@ -86,6 +86,14 @@ impl EditHistory {
         Some(previous)
     }
 
+    pub(super) fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub(super) fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub(super) fn redo(&mut self, current: TextSnapshot) -> Option<TextSnapshot> {
         let next = self.redo.pop()?;
         self.undo.push_back(current);
