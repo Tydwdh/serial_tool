@@ -50,7 +50,8 @@ plugin-marketplace/
 ## 客户端安装流程
 
 1. 应用从 `https://raw.githubusercontent.com/Tydwdh/serial_tool/main/plugin-marketplace/registry.json` 拉取索引
-2. 桌面端选择插件 → 下载 `download_url` 指向的 zip，校验 SHA256 后解压到 `app_dir/plugins/<plugin-id>/`
+2. 桌面端选择插件 → 下载 `download_url` 指向的 zip，校验 SHA256 后解压到 `app_dir/plugins/<plugin-id>/`；
+   已安装插件会根据版本显示「更新 / 重装」，更新或重装时会临时停用并在完成后恢复原启用状态
 3. 浏览器选择安装 → 异步读取同一份 Lua 清单和入口；文件/串口等能力由浏览器宿主提供
 4. 刷新插件发现 → 启用
 

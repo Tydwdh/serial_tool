@@ -4,8 +4,9 @@
 //! projects it and forwards commands. Scan tasks are spawned here so the
 //! command adapter never touches worker internals.
 
-use tool_lua_host::DialogRequest;
 use tool_platform::storage::FileHandle;
+
+use crate::plugin::PluginDialogRequest;
 
 use super::{Workbench, pending};
 use crate::command::CommandOutcome;
@@ -74,8 +75,8 @@ impl Workbench {
             .map_err(|error| AppError::Plugin(error.to_string()))
     }
 
-    pub fn try_dialog_request(&self) -> Option<DialogRequest> {
-        self._dialog_receiver.try_recv().ok()
+    pub fn try_dialog_request(&self) -> Option<PluginDialogRequest> {
+        self._dialog_receiver.try_recv().ok().map(Into::into)
     }
 
     pub fn authorize_plugin_file(&self, plugin_id: &str, file: FileHandle) {

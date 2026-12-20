@@ -26,7 +26,9 @@ mod logging;
 mod logs;
 mod logs_menu;
 mod logs_text;
+mod marketplace_restore;
 mod notifications;
+mod plugin_dialog;
 mod plugins_overlay;
 mod plugins_settings;
 mod port_menu;
@@ -51,6 +53,7 @@ use app_types::{
     classify_closed_event, new_follow_list, record_row_bounds, sync_variable_list,
 };
 use helpers::*;
+use plugin_dialog::{FileDialogResult, FileDialogState};
 use serial_controls::SerialParam;
 use terminal_selection::{TerminalContextMenu, TerminalSelection};
 use terminal_text::TerminalTextSelection;
@@ -509,6 +512,8 @@ struct SenderState {
 
 struct MarketplaceInstallJob {
     plugin_id: String,
+    target_version: String,
+    was_active: bool,
     progress: Arc<AtomicU64>,
     handle: Option<JoinHandle<Result<(), String>>>,
 }
@@ -548,6 +553,7 @@ struct MarketplaceRuntime {
     install_job: Option<MarketplaceInstallJob>,
     installing_ids: HashSet<String>,
     progress: HashMap<String, f32>,
+    pending_reenable: HashMap<String, String>,
     url: Option<String>,
 }
 
@@ -668,25 +674,6 @@ impl WindowUiState {
     }
 }
 
-struct FileDialogState {
-    tx: std::sync::mpsc::Sender<FileDialogResult>,
-    rx: std::sync::mpsc::Receiver<FileDialogResult>,
-    active: bool,
-}
-
-impl FileDialogState {
-    fn new(
-        tx: std::sync::mpsc::Sender<FileDialogResult>,
-        rx: std::sync::mpsc::Receiver<FileDialogResult>,
-    ) -> Self {
-        Self {
-            tx,
-            rx,
-            active: false,
-        }
-    }
-}
-
 struct Showcase {
     workbench: Workbench,
     _bus: DataBus,
@@ -754,13 +741,6 @@ struct Showcase {
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     dynamic: dynamic::DynamicPanels,
     file_dialog: FileDialogState,
-}
-
-struct FileDialogResult {
-    owner: Option<String>,
-    panel_id: String,
-    field_id: String,
-    path: Option<PathBuf>,
 }
 
 fn main() {

@@ -4,7 +4,11 @@ impl Showcase {
     pub(crate) fn plugins_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let installed_tab = self.plugins_tab == 0;
         let plugins = self.workbench.query_plugins();
-        let plugin_ids: Vec<String> = self.workbench.plugin_ids();
+        let installed_versions: HashMap<String, String> = plugins
+            .summaries
+            .iter()
+            .map(|summary| (summary.id.clone(), summary.version.clone()))
+            .collect();
         let root_dir = config::user_plugins_dir();
         let root_text = root_dir.display().to_string();
         let open_root = root_dir.clone();
@@ -28,7 +32,7 @@ impl Showcase {
                         el.children(self.plugins_installed_cards(&plugins, &root_text, cx))
                     })
                     .when(!installed_tab, |el| {
-                        el.children(self.plugins_market_cards(&plugin_ids, cx))
+                        el.children(self.plugins_market_cards(&installed_versions, cx))
                     }),
             )
     }
@@ -63,6 +67,9 @@ impl Showcase {
                 !installed_tab,
                 cx.listener(|this, _, _, cx| {
                     this.plugins_tab = 1;
+                    if this.market.view.is_none() && !this.market.refreshing {
+                        this.start_marketplace_refresh();
+                    }
                     cx.notify();
                 }),
             ))
@@ -130,12 +137,37 @@ impl Showcase {
         root_text: &str,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let mut summaries: Vec<&PluginSummaryView> = plugins.summaries.iter().collect();
+        summaries.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let active_count = summaries
+            .iter()
+            .filter(|summary| {
+                matches!(
+                    summary.state,
+                    PluginStateView::Enabled | PluginStateView::Running
+                )
+            })
+            .count();
         let mut cards: Vec<AnyElement> = Vec::new();
         cards.push(
             div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .text_size(px(10.5))
                 .text_color(tool_ui::theme::c(TEXT_FAINT))
                 .child(format!("插件目录：{root_text}"))
+                .when(!summaries.is_empty(), |el| {
+                    el.child(format!(
+                        "发现 {} 个 · 已启用 {active_count} 个",
+                        summaries.len()
+                    ))
+                })
                 .into_any_element(),
         );
         for diagnostic in &plugins.diagnostics {
@@ -169,7 +201,7 @@ impl Showcase {
                     .into_any_element(),
             );
         }
-        for summary in &plugins.summaries {
+        for summary in summaries {
             cards.push(self.plugin_card(summary, cx));
         }
         cards
@@ -177,7 +209,7 @@ impl Showcase {
 
     fn plugins_market_cards(
         &self,
-        plugin_ids: &[String],
+        installed_versions: &HashMap<String, String>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut cards: Vec<AnyElement> = Vec::new();
@@ -203,22 +235,27 @@ impl Showcase {
             );
         }
         if let Some(view) = &self.market.view {
+            let installed_count = view
+                .plugins
+                .iter()
+                .filter(|plugin| installed_versions.contains_key(&plugin.id))
+                .count();
             cards.push(
                 div()
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
                     .child(format!(
-                        "索引更新：{} · {} 个插件",
+                        "索引更新：{} · {} 个市场插件 · 已安装 {installed_count} 个",
                         view.updated,
                         view.plugins.len()
                     ))
                     .into_any_element(),
             );
             for plugin in &view.plugins {
-                let installed = plugin_ids.contains(&plugin.id);
+                let installed_version = installed_versions.get(&plugin.id).map(String::as_str);
                 let installing = self.market.installing_ids.contains(&plugin.id);
                 let progress = self.market.progress.get(&plugin.id).copied().unwrap_or(0.0);
-                cards.push(self.market_card(plugin, installed, installing, progress, cx));
+                cards.push(self.market_card(plugin, installed_version, installing, progress, cx));
             }
         } else if !self.market.refreshing && self.market.error.is_none() {
             cards.push(
@@ -265,6 +302,25 @@ impl Showcase {
                         .child(text),
                 )
             })
+            .when(
+                summary.author.is_some() || summary.category.is_some(),
+                |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(10.))
+                            .text_color(tool_ui::theme::c(TEXT_FAINT))
+                            .when_some(summary.author.clone(), |el, author| {
+                                el.child(format!("作者：{author}"))
+                            })
+                            .when_some(summary.category.clone(), |el, category| {
+                                el.child(format!("分类：{category}"))
+                            }),
+                    )
+                },
+            )
             .when_some(summary.last_error.clone(), |el, text| {
                 el.child(
                     div()
@@ -272,6 +328,9 @@ impl Showcase {
                         .text_color(tool_ui::theme::c(RED))
                         .child(text),
                 )
+            })
+            .when(active && !summary.contributes.commands.is_empty(), |el| {
+                el.child(self.plugin_command_row(summary, cx))
             })
             .child(
                 div()
@@ -281,6 +340,64 @@ impl Showcase {
                     .child(summary.path.clone()),
             )
             .into_any_element()
+    }
+
+    fn plugin_command_row(
+        &self,
+        summary: &PluginSummaryView,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let buttons = summary
+            .contributes
+            .commands
+            .iter()
+            .map(|command| {
+                let plugin_id = summary.id.clone();
+                let command_id = command.id.clone();
+                let slot = summary
+                    .contributes
+                    .ui
+                    .iter()
+                    .find(|item| item.command.as_deref() == Some(command.id.as_str()))
+                    .map(|item| item.slot.clone())
+                    .unwrap_or_else(|| "send.toolbar".to_owned());
+                mini_button(
+                    format!("plugin-command:{}:{}", summary.id, command.id),
+                    command.title.clone(),
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        let context = this.contribution_context(&slot, cx);
+                        if let Err(error) =
+                            this.workbench.dispatch(AppCommand::ExecutePluginCommand {
+                                plugin_id: plugin_id.clone(),
+                                command_id: command_id.clone(),
+                                context: serde_json::json!({
+                                    "origin": "plugins_panel",
+                                    "slot": slot,
+                                    "context": context,
+                                }),
+                            })
+                        {
+                            this.status_message = error.to_string();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child("快捷命令"),
+            )
+            .children(buttons)
     }
 
     fn plugin_card_actions(
@@ -297,31 +414,22 @@ impl Showcase {
             self.plugin_uninstall_button(summary, confirm_uninstall, cx),
             self.plugin_open_dir_button(summary, cx),
         ];
-        if active {
-            for command in &summary.contributes.commands {
-                let plugin_id = summary.id.clone();
-                let command_id = command.id.clone();
-                actions.push(
-                    mini_button(
-                        format!("plugin-command:{}:{}", summary.id, command.id),
-                        command.title.clone(),
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Err(error) =
-                                this.workbench.dispatch(AppCommand::ExecutePluginCommand {
-                                    plugin_id: plugin_id.clone(),
-                                    command_id: command_id.clone(),
-                                    context: serde_json::json!({ "origin": "plugins_panel" }),
-                                })
-                            {
-                                this.status_message = error.to_string();
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                );
-            }
+        if !summary.contributes.settings.is_empty() {
+            let plugin_name = summary.name.clone();
+            actions.push(
+                mini_button(
+                    format!("plugin-settings:{}", summary.id),
+                    "设置",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.overlay = Some(OverlayPage::Settings);
+                        this.settings_category = SettingsCategory::Plugins;
+                        cx.notify();
+                    }),
+                )
+                .aria_label(format!("打开 {plugin_name} 的插件设置"))
+                .into_any_element(),
+            );
         }
         actions
     }
@@ -464,7 +572,7 @@ impl Showcase {
     pub(crate) fn market_card(
         &self,
         plugin: &MarketplacePluginView,
-        installed: bool,
+        installed_version: Option<&str>,
         installing: bool,
         progress: f32,
         cx: &mut Context<Self>,
@@ -478,7 +586,7 @@ impl Showcase {
             .bg(tool_ui::theme::a(0xFFFFFF04))
             .border_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(self.market_card_header(plugin, installed, installing, progress, cx))
+            .child(self.market_card_header(plugin, installed_version, installing, progress, cx))
             .when_some(plugin.description.clone(), |el, text| {
                 el.child(
                     div()
@@ -507,12 +615,14 @@ impl Showcase {
     fn market_card_header(
         &self,
         plugin: &MarketplacePluginView,
-        installed: bool,
+        installed_version: Option<&str>,
         installing: bool,
         progress: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let plugin_id = plugin.id.clone();
+        let update_available = installed_version.is_some_and(|installed| {
+            tool_marketplace::is_newer_version(&plugin.version, installed)
+        });
         div()
             .flex()
             .items_center()
@@ -538,25 +648,95 @@ impl Showcase {
                     .child(format!("{} KB", plugin.size / 1024)),
             )
             .child(div().flex_1())
-            .when(installed, |el| el.child(badge("已安装", GREEN, 0x3DDC971A)))
-            .when(installing, |el| {
-                el.child(
+            .when_some(installed_version, |el, version| {
+                el.child(badge(
+                    "已安装",
+                    if update_available { AMBER } else { GREEN },
+                    if update_available {
+                        0xF6C4531A
+                    } else {
+                        0x3DDC971A
+                    },
+                ))
+                .child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(tool_ui::theme::c(AMBER))
-                        .child(format!("安装中 {:.0}%", progress * 100.0)),
+                        .text_size(px(10.))
+                        .text_color(tool_ui::theme::c(TEXT_FAINT))
+                        .child(format!("v{version}")),
                 )
             })
-            .when(!installed && !installing, |el| {
-                el.child(mini_button(
-                    format!("market-install:{}", plugin.id),
-                    "安装",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.start_marketplace_install(&plugin_id);
-                        cx.notify();
-                    }),
+            .when(update_available, |el| {
+                el.child(badge("可更新", AMBER, 0xF6C4531A))
+            })
+            .when(installing, |el| {
+                el.child(Self::market_progress_view(progress))
+            })
+            .when(!installing, |el| {
+                el.child(self.market_install_action(
+                    plugin,
+                    installed_version,
+                    update_available,
+                    cx,
                 ))
             })
+    }
+
+    fn market_progress_view(progress: f32) -> impl IntoElement {
+        let progress = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                div()
+                    .w(px(72.))
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(tool_ui::theme::c(tool_ui::theme::BG_INPUT))
+                    .child(
+                        div()
+                            .w(relative(progress))
+                            .h_full()
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(AMBER)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(AMBER))
+                    .child(format!("{:.0}%", progress * 100.0)),
+            )
+    }
+
+    fn market_install_action(
+        &self,
+        plugin: &MarketplacePluginView,
+        installed_version: Option<&str>,
+        update_available: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let plugin_id = plugin.id.clone();
+        let plugin_name = plugin.name.clone();
+        let (label, emphasized) = match installed_version {
+            None => ("安装", false),
+            Some(_) if update_available => ("更新", true),
+            Some(_) => ("重装", false),
+        };
+        mini_button(
+            format!("market-install:{}", plugin.id),
+            label,
+            emphasized,
+            cx.listener(move |this, _, _, cx| {
+                this.start_marketplace_install(&plugin_id);
+                cx.notify();
+            }),
+        )
+        .aria_label(format!("{label}插件 {plugin_name}"))
+        .into_any_element()
     }
 }

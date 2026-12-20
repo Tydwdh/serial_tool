@@ -22,6 +22,7 @@ pub mod workbench;
 
 pub use command::{AppCommand, CommandOutcome};
 pub use error::AppError;
+pub use plugin::{PluginDialogFilter, PluginDialogRequest};
 pub use task::{AppEvent, TaskManager, TaskResult};
 pub use transport::{PortTypeView, PortView, SerialConfigView, TransportView};
 pub use workbench::{

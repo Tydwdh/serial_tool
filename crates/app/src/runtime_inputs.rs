@@ -279,6 +279,7 @@ impl Showcase {
 
     pub(crate) fn tick_plugins(&mut self, _cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        changed |= self.poll_marketplace_reenables();
         // 恢复配置中启用的插件：每个插件初始只尝试一次，避免失败后每帧重试。
         for plugin_id in self.settings.enabled_plugins.clone() {
             if self.plugin_restore_attempted.contains(&plugin_id) {
@@ -548,6 +549,8 @@ impl Showcase {
             if let Some(handle) = job.handle.take() {
                 if handle.is_finished() {
                     let id = job.plugin_id.clone();
+                    let was_active = job.was_active;
+                    let target_version = job.target_version.clone();
                     self.market.installing_ids.remove(&id);
                     self.market.progress.remove(&id);
                     match handle.join() {
@@ -555,13 +558,29 @@ impl Showcase {
                             let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
                                 roots: vec![config::user_plugins_dir()],
                             });
-                            self.status_message = format!("插件 {id} 安装成功，可在「已安装」启用");
+                            if was_active {
+                                self.market
+                                    .pending_reenable
+                                    .insert(id.clone(), target_version);
+                                self.status_message = format!("插件 {id} 更新成功，正在恢复启用…");
+                            } else {
+                                self.status_message =
+                                    format!("插件 {id} 安装成功，可在「已安装」启用");
+                            }
                         }
                         Ok(Err(error)) => {
-                            self.status_message = format!("安装 {id} 失败：{error}");
+                            if was_active {
+                                self.restore_plugin_after_failed_update(&id, &error);
+                            } else {
+                                self.status_message = format!("安装 {id} 失败：{error}");
+                            }
                         }
                         Err(_) => {
-                            self.status_message = format!("安装 {id} 线程异常退出");
+                            if was_active {
+                                self.restore_plugin_after_failed_update(&id, "线程异常退出");
+                            } else {
+                                self.status_message = format!("安装 {id} 线程异常退出");
+                            }
                         }
                     }
                     changed = true;
@@ -616,6 +635,9 @@ impl Showcase {
             self.workbench.plugin_state(plugin_id),
             Some(PluginStateView::Running | PluginStateView::Enabled)
         );
+        let target_version = entry.version.clone();
+        self.market.pending_reenable.remove(plugin_id);
+        self.pending_plugin_reloads.remove(plugin_id);
         if was_active {
             let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
                 plugin_id: plugin_id.to_owned(),
@@ -652,6 +674,8 @@ impl Showcase {
         });
         self.market.install_job = Some(MarketplaceInstallJob {
             plugin_id: plugin_id.to_owned(),
+            target_version,
+            was_active,
             progress,
             handle: Some(handle),
         });

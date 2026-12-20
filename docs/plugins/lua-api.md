@@ -285,7 +285,7 @@ end
 |---|---|---|
 | `open_file(config?)` | string? | 打开文件对话框，返回选中路径或 nil |
 
-`crates/lua_host/src/api/dialog.rs:14`。`config` 可选 `title`、`filters`（`{name, extensions}[]`）；未声明或为空时使用“所有文件”兜底过滤器。宿主以 100ms 轮询等待结果，插件停止时立即返回 `nil`。通过该对话框选择的文件会被授权给当前插件读取（供 `ctx.fs` 使用）。
+`crates/lua_host/src/api/dialog.rs:14`。`config` 可选 `title`、`filters`（`{name, extensions}[]`）；未声明或为空时使用“所有文件”兜底过滤器。宿主以 100ms 轮询等待结果，插件停止时立即返回 `nil`。通过该对话框选择的文件会被授权给当前插件读取（供 `ctx.fs` 使用）。桌面 GPUI 宿主把请求转换为平台无关的 `PluginDialogRequest` 并排队显示原生文件对话框（保留标题与过滤器）；取消或插件在对话框打开期间停止时回传 `nil` 并清理授权。
 
 ```lua
 local path = ctx.dialog.open_file({

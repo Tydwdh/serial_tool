@@ -3,6 +3,8 @@
 //! Native and browser Lua plugins use the same manifest, source and DTOs.
 //! Runtime adapters convert into these DTOs before they reach the UI.
 
+use std::path::PathBuf;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginStateView {
     Discovered,
@@ -71,6 +73,64 @@ pub struct PluginSettingView {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginDialogFilter {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+/// Platform-neutral file dialog request raised by a plugin via `ctx.dialog.open_file`.
+///
+/// The UI decides when to display the dialog and calls [`PluginDialogRequest::respond`]
+/// with the chosen path (or `None` when cancelled) so the blocked Lua task can resume.
+pub struct PluginDialogRequest {
+    pub plugin_id: String,
+    pub title: String,
+    pub filters: Vec<PluginDialogFilter>,
+    responder: crossbeam_channel::Sender<Option<PathBuf>>,
+}
+
+impl PluginDialogRequest {
+    pub(crate) fn new(
+        plugin_id: String,
+        title: String,
+        filters: Vec<PluginDialogFilter>,
+        responder: crossbeam_channel::Sender<Option<PathBuf>>,
+    ) -> Self {
+        Self {
+            plugin_id,
+            title,
+            filters,
+            responder,
+        }
+    }
+
+    /// Deliver the dialog outcome to the waiting plugin task.
+    ///
+    /// Returns `false` when the plugin stopped while the dialog was open.
+    pub fn respond(self, path: Option<PathBuf>) -> bool {
+        self.responder.send(path).is_ok()
+    }
+}
+
+impl From<tool_lua_host::DialogRequest> for PluginDialogRequest {
+    fn from(request: tool_lua_host::DialogRequest) -> Self {
+        Self::new(
+            request.plugin_id,
+            request.title,
+            request
+                .filters
+                .into_iter()
+                .map(|filter| PluginDialogFilter {
+                    name: filter.name,
+                    extensions: filter.extensions,
+                })
+                .collect(),
+            request.response_sender,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PluginContributesView {
     pub commands: Vec<PluginCommandView>,
@@ -128,4 +188,49 @@ pub enum PluginCommand {
         command_id: String,
         context: serde_json::Value,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_dialog_request_round_trips_pick_and_cancel() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let request = PluginDialogRequest::new(
+            "gcode-sender".to_owned(),
+            "选择 G-code 文件".to_owned(),
+            vec![PluginDialogFilter {
+                name: "Marlin G-code".to_owned(),
+                extensions: vec!["gcode".to_owned()],
+            }],
+            tx,
+        );
+        let picked = PathBuf::from("C:/jobs/test.gcode");
+        assert!(request.respond(Some(picked.clone())));
+        assert_eq!(rx.try_recv(), Ok(Some(picked)));
+
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let request = PluginDialogRequest::new(
+            "gcode-sender".to_owned(),
+            "选择 G-code 文件".to_owned(),
+            Vec::new(),
+            tx,
+        );
+        assert!(request.respond(None));
+        assert_eq!(rx.try_recv(), Ok(None));
+    }
+
+    #[test]
+    fn plugin_dialog_request_disconnected_receiver_reports_false() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        drop(rx);
+        let request = PluginDialogRequest::new(
+            "stopped-plugin".to_owned(),
+            "选择文件".to_owned(),
+            Vec::new(),
+            tx,
+        );
+        assert!(!request.respond(None));
+    }
 }

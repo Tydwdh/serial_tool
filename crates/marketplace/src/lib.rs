@@ -355,6 +355,51 @@ pub fn find_plugin_root_in_extracted(extract_dir: &Path, plugin_id: &str) -> Opt
     None
 }
 
+/// Parse a dotted numeric plugin version with an optional pre-release suffix.
+fn parse_version(version: &str) -> Option<(Vec<u64>, Option<String>)> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (core, prerelease) = match trimmed.split_once(['-', '+']) {
+        Some((core, suffix)) => (core, (!suffix.is_empty()).then(|| suffix.to_owned())),
+        None => (trimmed, None),
+    };
+    let numbers = core
+        .split('.')
+        .map(|part| part.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!numbers.is_empty()).then_some((numbers, prerelease))
+}
+
+/// Whether `candidate` (a marketplace version) should be offered as an update over `installed`.
+///
+/// Numeric segments compare numerically (`0.10.0 > 0.9.0`); missing segments are zero;
+/// a release version beats a pre-release of the same numeric core.
+pub fn is_newer_version(candidate: &str, installed: &str) -> bool {
+    let Some((mut candidate_numbers, candidate_pre)) = parse_version(candidate) else {
+        return candidate.trim().trim_start_matches(['v', 'V'])
+            > installed.trim().trim_start_matches(['v', 'V']);
+    };
+    let Some((mut installed_numbers, installed_pre)) = parse_version(installed) else {
+        return candidate.trim().trim_start_matches(['v', 'V'])
+            > installed.trim().trim_start_matches(['v', 'V']);
+    };
+    let length = candidate_numbers.len().max(installed_numbers.len());
+    candidate_numbers.resize(length, 0);
+    installed_numbers.resize(length, 0);
+    match candidate_numbers.cmp(&installed_numbers) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => match (candidate_pre, installed_pre) {
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some(candidate), Some(installed)) => candidate > installed,
+            (None, None) => false,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +428,88 @@ mod tests {
             }
         ]
     }"#;
+
+    #[test]
+    fn version_comparison_drives_update_detection() {
+        assert!(is_newer_version("0.10.0", "0.9.0"));
+        assert!(is_newer_version("v2.0.0", "1.9.9"));
+        assert!(is_newer_version("1.2", "1.1.9"));
+        assert!(is_newer_version("1.0.0", "1.0.0-rc1"));
+        assert!(!is_newer_version("0.9.0", "0.9.0"));
+        assert!(!is_newer_version("1.0", "1.0.0"));
+        assert!(!is_newer_version("1.0.0-rc1", "1.0.0"));
+        assert!(!is_newer_version("0.9.0", "0.10.0"));
+    }
+
+    fn sample_gcode_entry() -> RegistryPlugin {
+        serde_json::from_str::<Registry>(SAMPLE_REGISTRY)
+            .unwrap()
+            .plugins
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    #[test]
+    fn replace_plugin_dir_swaps_existing_install_and_cleans_old_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_dir = dir.path().join("plugins");
+        let dest = install_dir.join("gcode-sender");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(
+            dest.join("plugin.json"),
+            r#"{"id":"gcode-sender","version":"0.0.9"}"#,
+        )
+        .unwrap();
+        let extracted = dir.path().join("extract").join("gcode-sender");
+        std::fs::create_dir_all(&extracted).unwrap();
+        std::fs::write(
+            extracted.join("plugin.json"),
+            r#"{"id":"gcode-sender","version":"0.1.0"}"#,
+        )
+        .unwrap();
+
+        let entry = sample_gcode_entry();
+        let replaced = replace_plugin_dir(&install_dir, &entry, &extracted).unwrap();
+        assert_eq!(replaced, dest);
+        assert!(!extracted.exists(), "新版本目录应当被移动而不是复制");
+        let manifest = std::fs::read_to_string(dest.join("plugin.json")).unwrap();
+        assert!(
+            manifest.contains("0.1.0"),
+            "目录应替换为市场版本：{manifest}"
+        );
+        let leftover_old = install_dir.join(format!("gcode-sender.old.{}", std::process::id()));
+        assert!(!leftover_old.exists(), "旧版本目录应尽力清理");
+    }
+
+    #[test]
+    fn replace_plugin_dir_rolls_back_old_version_when_new_root_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_dir = dir.path().join("plugins");
+        let dest = install_dir.join("gcode-sender");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(
+            dest.join("plugin.json"),
+            r#"{"id":"gcode-sender","version":"0.0.9"}"#,
+        )
+        .unwrap();
+        let missing = dir.path().join("extract").join("gcode-sender");
+        let entry = sample_gcode_entry();
+
+        let error = replace_plugin_dir(&install_dir, &entry, &missing).unwrap_err();
+        assert!(error.contains("安装插件 gcode-sender 失败"), "{error}");
+        let manifest = std::fs::read_to_string(dest.join("plugin.json")).unwrap();
+        assert!(
+            manifest.contains("0.0.9"),
+            "回滚后旧版本必须仍在：{manifest}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&install_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".old."))
+            .collect();
+        assert!(leftovers.is_empty(), "回滚后不应残留 .old 目录");
+    }
 
     #[test]
     fn parse_registry_sample() {
