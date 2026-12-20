@@ -12,6 +12,8 @@ mod contributions;
 mod devices;
 mod dock;
 mod dock_legacy;
+mod dock_panels;
+mod dock_tabs;
 mod dock_view;
 mod dynamic;
 mod entry;
@@ -19,6 +21,7 @@ mod export;
 mod fonts;
 mod helpers;
 mod layout;
+mod layout_menu;
 mod logging;
 mod logs;
 mod logs_menu;
@@ -95,8 +98,8 @@ use tool_ui::components::{
 use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::text_input::{
-    Backspace, Copy, Cut, Delete, Down, End, Enter, Escape, Home, Left, Paste, Right, SelectAll,
-    SelectLeft, SelectRight, ShowCharacterPalette, Submit, Up,
+    Backspace, Copy, Cut, Delete, Down, End, Enter, Escape, Home, Left, Paste, Redo, Right,
+    SelectAll, SelectLeft, SelectRight, ShowCharacterPalette, Submit, Undo, Up,
 };
 use tool_ui::theme::{
     ACCENT, ACCENT_SOFT, ACCENT_SOFT_BG, AMBER, BG_APP, BG_ELEVATED, BG_SELECTED, BORDER,
@@ -629,7 +632,6 @@ struct SerialUi {
 
 #[derive(Clone, Copy)]
 enum ResizeTarget {
-    Sender,
     Split { id: u64, axis: dock::Axis },
 }
 
@@ -722,11 +724,11 @@ struct Showcase {
     status_message: String,
     notification_ui: NotificationUi,
     sender_error: Option<String>,
-    main_ratio: f32,
-    sender_visible: bool,
     window_state: WindowUiState,
     resize: Option<ResizeTarget>,
     dock: DockTree,
+    layout_menu: layout_menu::LayoutMenuState,
+    sender_panel_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     dragging_tab: Option<TabDrag>,
     split_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     overlay: Option<OverlayPage>,

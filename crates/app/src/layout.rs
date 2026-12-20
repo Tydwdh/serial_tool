@@ -22,22 +22,14 @@ use crate::dock::PanelKind;
 /// GPUI 工作区配置当前 schema 版本。
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// 顶栏高度（px）。
-pub const TOP_BAR_HEIGHT: f32 = 56.0;
-/// 状态栏高度（px）。
-pub const STATUS_BAR_HEIGHT: f32 = 34.0;
 /// 中央 Dock 区的上下内边距（px）。
 pub const DOCK_V_PADDING: f32 = 9.0;
-/// 主区域与发送器之间的可拖拽分割条高度（px）。
-pub const DIVIDER_HEIGHT: f32 = 8.0;
-/// 主区域最小占比（发送器最大占比）。
+/// 旧版独立发送器布局的占比下限；仅用于迁移旧配置。
 pub const MIN_MAIN_RATIO: f32 = 0.35;
-/// 主区域最大占比（发送器最小占比）。
+/// 旧版独立发送器的占比上限；仅用于迁移旧配置。
 pub const MAX_MAIN_RATIO: f32 = 0.82;
-/// 默认主区域占比，与原工程 `TilesLayout::current_default` 的 0.72 对齐。
+/// 默认主区域占比，与旧版 `TilesLayout::current_default` 的 0.72 对齐。
 pub const DEFAULT_MAIN_RATIO: f32 = 0.72;
-/// 发送器折叠后的提示条高度（px）。
-pub const COLLAPSED_SENDER_HEIGHT: f32 = 34.0;
 /// 默认/最小窗口尺寸（逻辑像素）。
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1320.0;
 pub const DEFAULT_WINDOW_HEIGHT: f32 = 850.0;
@@ -180,63 +172,12 @@ impl LayoutState {
         self.schema_version = SCHEMA_VERSION;
         self.main_ratio = ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO);
         self.dock = self.dock.sanitized();
+        self.dock
+            .ensure_sender_panel(self.sender_visible, self.main_ratio);
         self.settings = self.settings.sanitized();
         self.window = self.window.and_then(WindowGeometry::sanitized);
         self
     }
-}
-
-/// 供 Dock 列布局使用的竖向几何（窗口视口高度为输入）。
-///
-/// `available` 是扣除顶栏、状态栏、上下内边距与分割条后，主区域与发送器可分配的高度。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DockGeometry {
-    pub available: f32,
-    pub main_height: f32,
-    pub sender_height: f32,
-}
-
-pub fn dock_geometry(viewport_height: f32, main_ratio: f32, sender_visible: bool) -> DockGeometry {
-    let dock_height =
-        (viewport_height - TOP_BAR_HEIGHT - STATUS_BAR_HEIGHT - DOCK_V_PADDING * 2.0).max(0.0);
-    let available = if sender_visible {
-        (dock_height - DIVIDER_HEIGHT).max(0.0)
-    } else {
-        dock_height
-    };
-    let ratio = if main_ratio.is_finite() {
-        main_ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO)
-    } else {
-        DEFAULT_MAIN_RATIO
-    };
-    let sender_height = if sender_visible {
-        available * (1.0 - ratio)
-    } else {
-        0.0
-    };
-    let main_height = if sender_visible {
-        available * ratio
-    } else {
-        available
-    };
-    DockGeometry {
-        available,
-        main_height,
-        sender_height,
-    }
-}
-
-/// 拖动分割条时，由窗口内指针 Y 坐标反推主区域占比。
-///
-/// 分割条中心跟随指针：发送器底边固定在 Dock 底部，因此
-/// `sender_height = dock_bottom - (pointer_y + DIVIDER_HEIGHT / 2)`。
-pub fn ratio_from_pointer(pointer_y: f32, viewport_height: f32) -> f32 {
-    let dock_top = TOP_BAR_HEIGHT + DOCK_V_PADDING;
-    let dock_bottom = (viewport_height - STATUS_BAR_HEIGHT - DOCK_V_PADDING).max(dock_top);
-    let available = (dock_bottom - dock_top - DIVIDER_HEIGHT).max(1.0);
-    let sender_height = (dock_bottom - pointer_y - DIVIDER_HEIGHT * 0.5).clamp(0.0, available);
-    let ratio = 1.0 - sender_height / available;
-    ratio.clamp(MIN_MAIN_RATIO, MAX_MAIN_RATIO)
 }
 
 /// 布局文件路径：`HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖；默认写入平台配置目录的
@@ -348,6 +289,7 @@ pub fn save_layout(path: &Path, state: &LayoutState) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dock::{Axis, DockNode, DockTree, SplitNode, TabPane};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(tag: &str) -> PathBuf {
@@ -367,6 +309,7 @@ mod tests {
         assert_eq!(state.main_ratio, DEFAULT_MAIN_RATIO);
         assert!(state.sender_visible);
         assert!(state.dock.active_contains(PanelKind::Terminal));
+        assert!(state.dock.contains(PanelKind::Sender));
     }
 
     #[test]
@@ -501,16 +444,63 @@ mod tests {
     }
 
     #[test]
-    fn geometry_respects_chrome_and_visibility() {
-        let visible = dock_geometry(850.0, 0.72, true);
-        assert!((visible.available - (850.0 - 56.0 - 34.0 - 18.0 - 8.0)).abs() < 0.01);
-        assert!((visible.main_height + visible.sender_height - visible.available).abs() < 0.01);
-        assert!(visible.sender_height > 0.0);
+    fn legacy_sender_fields_inject_docked_sender_panel() {
+        let legacy_dock = || DockTree {
+            root: DockNode::Tabs(TabPane {
+                id: 1,
+                tabs: vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices],
+                active: 0,
+            }),
+            next_id: 2,
+        };
+        let visible = LayoutState {
+            main_ratio: 0.6,
+            sender_visible: true,
+            dock: legacy_dock(),
+            ..Default::default()
+        }
+        .sanitized();
+        let DockNode::Split(split) = &visible.dock.root else {
+            panic!("legacy visible sender should become a vertical split");
+        };
+        assert_eq!(split.axis, Axis::Vertical);
+        assert!((split.ratio - 0.6).abs() < 0.001);
+        let DockNode::Tabs(sender) = split.second.as_ref() else {
+            panic!("sender pane");
+        };
+        assert_eq!(sender.tabs, vec![PanelKind::Sender]);
 
-        let hidden = dock_geometry(850.0, 0.72, false);
-        assert_eq!(hidden.sender_height, 0.0);
-        assert!((hidden.available - (850.0 - 56.0 - 34.0 - 18.0)).abs() < 0.01);
-        assert!((hidden.main_height - hidden.available).abs() < 0.01);
+        let hidden = LayoutState {
+            sender_visible: false,
+            dock: legacy_dock(),
+            ..Default::default()
+        }
+        .sanitized();
+        let DockNode::Tabs(main) = &hidden.dock.root else {
+            panic!("legacy hidden sender should join main tabs");
+        };
+        assert_eq!(main.active_panel(), Some(PanelKind::Terminal));
+        assert!(main.tabs.contains(&PanelKind::Sender));
+
+        let legacy_split = LayoutState {
+            dock: DockTree {
+                root: DockNode::Split(SplitNode {
+                    id: 3,
+                    axis: Axis::Vertical,
+                    ratio: 0.5,
+                    first: Box::new(legacy_dock().root),
+                    second: Box::new(DockNode::Tabs(TabPane {
+                        id: 4,
+                        tabs: vec![PanelKind::Sender],
+                        active: 0,
+                    })),
+                }),
+                next_id: 5,
+            },
+            ..Default::default()
+        }
+        .sanitized();
+        assert!(legacy_split.dock.contains(PanelKind::Sender));
     }
 
     #[test]
@@ -568,19 +558,5 @@ mod tests {
             maximized: false,
         };
         assert!(bad.sanitized().is_none());
-    }
-
-    #[test]
-    fn pointer_ratio_tracks_divider_and_clamps() {
-        // 850 视口：dock_top=65，dock_bottom=807，available=734。
-        // 指针放在让主区域为 72%、发送器为 28% 的位置。
-        let sender = 734.0 * 0.28;
-        let pointer = 807.0 - sender - DIVIDER_HEIGHT * 0.5;
-        let ratio = ratio_from_pointer(pointer, 850.0);
-        assert!((ratio - 0.72).abs() < 0.001, "ratio was {ratio}");
-
-        // 指针越靠上 → 发送器越高 → 主区域占比越小。
-        assert_eq!(ratio_from_pointer(0.0, 850.0), MIN_MAIN_RATIO);
-        assert_eq!(ratio_from_pointer(10_000.0, 850.0), MAX_MAIN_RATIO);
     }
 }

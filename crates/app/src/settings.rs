@@ -265,8 +265,8 @@ impl Showcase {
 
     pub(crate) fn reset_workspace_layout(&mut self) {
         self.dock.reset();
-        self.main_ratio = layout::DEFAULT_MAIN_RATIO;
-        self.sender_visible = true;
+        self.layout_menu.open = false;
+        self.layout_menu.closed_at = Some(Instant::now());
         self.dragging_tab = None;
         self.resize = None;
         self.persist();

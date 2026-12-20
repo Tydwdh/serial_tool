@@ -5,9 +5,8 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, EntityInputHandler, FocusHandle,
-    Focusable, Font, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Role, ShapedLine, SharedString, UTF16Selection, Window, actions, div, point,
-    prelude::*, px, relative,
+    Focusable, Font, FontWeight, Hsla, MouseButton, Pixels, Point, Role, ShapedLine, SharedString,
+    UTF16Selection, Window, actions, div, point, prelude::*, px, relative,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,12 +14,16 @@ use crate::theme;
 
 mod element;
 mod helpers;
+mod history;
+mod ime;
+mod pointer;
 mod scroll;
 use element::TextElement;
 use helpers::{
     cursor_at_first_line, cursor_at_last_line, line_index_for_offset, line_ranges, normalize_paste,
     scroll_line_for_cursor, visible_rows_for_height,
 };
+use history::{EditHistory, EditKind, TextSnapshot};
 
 actions!(
     text_input,
@@ -43,6 +46,8 @@ actions!(
         Enter,
         Submit,
         Escape,
+        Undo,
+        Redo,
     ]
 );
 
@@ -63,6 +68,7 @@ pub struct TextInput {
     last_visible_rows: usize,
     manual_scroll: Option<(usize, usize)>,
     is_selecting: bool,
+    history: EditHistory,
     multiline: bool,
     max_lines: usize,
     masked: bool,
@@ -102,6 +108,7 @@ impl TextInput {
             last_visible_rows: 1,
             manual_scroll: None,
             is_selecting: false,
+            history: EditHistory::new(),
             multiline: false,
             max_lines: 1,
             masked: false,
@@ -176,6 +183,8 @@ impl TextInput {
         self.last_lines.clear();
         self.last_scroll_line = 0;
         self.manual_scroll = None;
+        self.is_selecting = false;
+        self.history.clear();
         cx.notify();
     }
 
@@ -192,6 +201,8 @@ impl TextInput {
         self.last_lines.clear();
         self.last_scroll_line = 0;
         self.manual_scroll = None;
+        self.is_selecting = false;
+        self.history.clear();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
     }
@@ -227,7 +238,7 @@ impl TextInput {
             return;
         }
         if self.multiline {
-            self.replace_text_in_range(None, "\n", window, cx);
+            self.replace_selected("\n", EditKind::Other, window, cx);
         }
     }
 
@@ -301,56 +312,45 @@ impl TextInput {
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let prev = self.previous_boundary(self.cursor_offset());
-            if self.cursor_offset() == prev {
+            let cursor = self.cursor_offset();
+            let prev = self.previous_boundary(cursor);
+            if cursor == prev {
                 window.play_system_bell();
                 return;
             }
-            self.select_to(prev, window, cx)
+            self.replace_range_with(prev..cursor, "", EditKind::DeleteBackward, window, cx);
+            return;
         }
-        self.replace_text_in_range(None, "", window, cx)
+        let range = self.selected_range.clone();
+        self.replace_range_with(range, "", EditKind::Other, window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
-            let next = self.next_boundary(self.cursor_offset());
-            if self.cursor_offset() == next {
+            let cursor = self.cursor_offset();
+            let next = self.next_boundary(cursor);
+            if cursor == next {
                 window.play_system_bell();
                 return;
             }
-            self.select_to(next, window, cx)
+            self.replace_range_with(cursor..next, "", EditKind::DeleteForward, window, cx);
+            return;
         }
-        self.replace_text_in_range(None, "", window, cx)
+        let range = self.selected_range.clone();
+        self.replace_range_with(range, "", EditKind::Other, window, cx);
     }
 
-    fn on_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.is_selecting = true;
-        window.request_virtual_keyboard();
-
-        if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
-        } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.snapshot();
+        if let Some(previous) = self.history.undo(current) {
+            self.restore_snapshot(previous, window, cx);
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.snapshot();
+        if let Some(next) = self.history.redo(current) {
+            self.restore_snapshot(next, window, cx);
         }
     }
 
@@ -366,7 +366,7 @@ impl TextInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let normalized = normalize_paste(&text, self.multiline);
-            self.replace_text_in_range(None, &normalized, window, cx);
+            self.replace_selected(&normalized, EditKind::Other, window, cx);
         }
     }
 
@@ -382,13 +382,97 @@ impl TextInput {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-            self.replace_text_in_range(None, "", window, cx)
+            self.replace_selected("", EditKind::Other, window, cx);
         }
+    }
+
+    fn snapshot(&self) -> TextSnapshot {
+        TextSnapshot {
+            content: self.content.to_string(),
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+        }
+    }
+
+    fn record_history_before(&mut self, kind: EditKind, range: &Range<usize>, new_text: &str) {
+        let before = self.snapshot();
+        self.history.record(before, kind, range, new_text);
+    }
+
+    fn restore_snapshot(
+        &mut self,
+        snapshot: TextSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = snapshot.content.into();
+        self.selected_range = snapshot.selected_range;
+        self.selection_reversed = snapshot.selection_reversed;
+        self.marked_range = None;
+        self.last_lines.clear();
+        self.last_scroll_line = 0;
+        self.manual_scroll = None;
+        self.is_selecting = false;
+        self.history.break_coalescing();
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn apply_replaced(
+        &mut self,
+        range: Range<usize>,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.content =
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
+        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.manual_scroll = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_range_with(
+        &mut self,
+        range: Range<usize>,
+        new_text: &str,
+        kind: EditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.record_history_before(kind, &range, new_text);
+        self.apply_replaced(range, new_text, window, cx);
+    }
+
+    fn replace_selected(
+        &mut self,
+        new_text: &str,
+        kind: EditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self
+            .marked_range
+            .clone()
+            .unwrap_or_else(|| self.selected_range.clone());
+        if self.marked_range.is_none() {
+            self.record_history_before(kind, &range, new_text);
+        } else {
+            self.history.break_coalescing();
+        }
+        self.apply_replaced(range, new_text, window, cx);
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.history.break_coalescing();
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
     }
@@ -469,6 +553,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.history.break_coalescing();
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -545,174 +630,10 @@ impl TextInput {
         self.last_scroll_line = 0;
         self.manual_scroll = None;
         self.is_selecting = false;
+        self.history.clear();
         window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
-    }
-}
-
-impl EntityInputHandler for TextInput {
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        actual_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selected_range),
-            reversed: self.selection_reversed,
-        })
-    }
-
-    fn set_selected_text_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
-        self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
-    }
-
-    fn text_length_utf16(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        Some(self.content.encode_utf16().count())
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        self.marked_range
-            .as_ref()
-            .map(|range| self.range_to_utf16(range))
-    }
-
-    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.selection_reversed = false;
-        self.marked_range.take();
-        self.manual_scroll = None;
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
-        } else {
-            self.marked_range = None;
-        }
-        let insertion_start_utf16 = self.offset_to_utf16(range.start);
-        let inserted_length_utf16 = new_text.encode_utf16().count();
-        self.selected_range = new_selected_range_utf16
-            .map(|selected| {
-                self.range_from_utf16(
-                    &(insertion_start_utf16 + selected.start.min(inserted_length_utf16)
-                        ..insertion_start_utf16 + selected.end.min(inserted_length_utf16)),
-                )
-            })
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
-        self.selection_reversed = false;
-        self.manual_scroll = None;
-
-        window.notify_text_input_changed(&self.focus_handle);
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        if self.last_lines.is_empty() {
-            return None;
-        }
-        let range = self.range_from_utf16(&range_utf16);
-        let start = self.point_for_offset(range.start, &bounds)?;
-        let end = self.point_for_offset(range.end, &bounds)?;
-        Some(Bounds::from_corners(
-            start,
-            point(end.x, end.y + self.line_height),
-        ))
-    }
-
-    fn selection_bounds_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Bounds<Pixels>> {
-        self.bounds_for_range(range_utf16, bounds, window, cx)
-            .into_iter()
-            .collect()
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        point: gpui::Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        let _ = self.last_bounds?;
-        Some(self.offset_to_utf16(self.index_for_point(point)))
     }
 }
 
@@ -773,11 +694,12 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .font(self.font.clone())
             .text_size(self.text_size)
             .line_height(self.line_height)

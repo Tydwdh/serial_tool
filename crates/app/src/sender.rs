@@ -2,75 +2,32 @@ use super::*;
 mod history;
 
 impl Showcase {
-    pub(crate) fn collapsed_sender_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("sender-expand")
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(layout::COLLAPSED_SENDER_HEIGHT))
-            .flex_shrink_0()
-            .px(px(12.))
-            .rounded(px(tool_ui::theme::RADIUS_MD))
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .cursor_pointer()
-            .hover(|style| {
-                style
-                    .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
-                    .border_color(tool_ui::theme::c(BORDER_STRONG))
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.sender_visible = true;
-                this.persist();
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_size(px(11.5))
-                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    .child(icon(icons::SEND, 12.5, tool_ui::theme::c(TEXT_MUTED)))
-                    .child("发送器已折叠"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child("展开")
-                    .child(icon(icons::CHEVRON_UP, 11.0, tool_ui::theme::c(TEXT_MUTED))),
-            )
-    }
-
     pub(crate) fn sender_panel(
         &self,
         window: &mut Window,
-        sender_height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let bounds_store = self.sender_panel_bounds.clone();
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
+            .min_w(px(0.))
+            .min_h(px(0.))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *bounds_store.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(self.sender_header(cx))
             .child(self.sender_input_area(window, cx))
             .child(self.sender_footer(cx))
-            .when(
-                self.sender.show_history && !self.settings.send_history.is_empty(),
-                |el| el.child(self.sender_history_popup(window, sender_height, cx)),
-            )
     }
 
     pub(crate) fn close_sender_history(&mut self, cx: &mut Context<Self>) {
@@ -92,18 +49,13 @@ impl Showcase {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(40.))
+            .min_h(px(38.))
             .flex_shrink_0()
+            .flex_wrap()
             .px(px(12.))
+            .py(px(4.))
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(
-                div()
-                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_size(px(13.))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    .child("发送"),
-            )
             .child(self.sender_mode_toggle(cx))
             .when(self.sender.hex_mode, |el| {
                 el.child(self.sender_hex_strict_toggle(cx))
@@ -147,18 +99,6 @@ impl Showcase {
             )
             .child(self.contributions_row("send.toolbar", cx))
             .child(div().flex_1())
-            .child(icon_button(
-                "send-collapse",
-                icons::CHEVRON_DOWN,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.sender.show_history = false;
-                    this.sender_history_clear_armed = false;
-                    this.sender_visible = false;
-                    this.persist();
-                    cx.notify();
-                }),
-            ))
     }
 
     fn sender_mode_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1,6 +1,7 @@
 //! 发送历史悬浮菜单：Apple 风格的分组浮层、过滤框、可滚动条目与两步清空。
 
 use crate::*;
+use gpui::point;
 
 const HISTORY_POPUP_WIDTH: f32 = 384.0;
 const HISTORY_ROW_HEIGHT: f32 = 34.0;
@@ -9,10 +10,9 @@ const HISTORY_SCROLLBAR_WIDTH: f32 = 3.0;
 const HISTORY_POPUP_CHROME: f32 = 144.0;
 
 impl Showcase {
-    pub(super) fn sender_history_popup(
+    pub(crate) fn sender_history_popup(
         &self,
         window: &mut Window,
-        sender_height: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let entries = self.history_entries(cx);
@@ -28,16 +28,20 @@ impl Showcase {
         } else {
             format!("{total} 条")
         };
-        let viewport_height = window.viewport_size().height.as_f32();
-        let card_top =
-            viewport_height - layout::STATUS_BAR_HEIGHT - layout::DOCK_V_PADDING - sender_height;
-        let above = card_top - (layout::TOP_BAR_HEIGHT + layout::DOCK_V_PADDING);
-        let list_max_height = (above - HISTORY_POPUP_CHROME).clamp(76.0, 320.0);
-        div()
+        let viewport = window.viewport_size();
+        let sender_bounds = self
+            .sender_panel_bounds
+            .borrow()
+            .unwrap_or_else(|| Bounds::new(point(px(14.), px(240.)), viewport));
+        let available_above = (sender_bounds.top() - px(8.)).as_f32();
+        let list_max_height = (available_above - HISTORY_POPUP_CHROME).clamp(76.0, 320.0);
+        let place_above = available_above >= 150.0;
+        let left = (sender_bounds.origin.x + px(12.))
+            .min((viewport.width - px(HISTORY_POPUP_WIDTH + 8.)).max(px(8.)));
+        let mut popup = div()
             .occlude()
             .absolute()
-            .left(px(12.))
-            .bottom(px(sender_height + 6.0))
+            .left(left)
             .w(px(HISTORY_POPUP_WIDTH))
             .flex()
             .flex_col()
@@ -59,7 +63,13 @@ impl Showcase {
             .child(self.history_popup_header(count_label, cx))
             .child(self.history_popup_search(window, cx))
             .child(self.history_popup_body(entries, list_max_height, cx))
-            .child(self.history_popup_footer(cx))
+            .child(self.history_popup_footer(cx));
+        if place_above {
+            popup = popup.bottom(viewport.height - sender_bounds.origin.y + px(6.));
+        } else {
+            popup = popup.top(sender_bounds.origin.y + sender_bounds.size.height + px(6.));
+        }
+        popup
     }
 
     fn history_entries(&self, cx: &Context<Self>) -> Vec<String> {

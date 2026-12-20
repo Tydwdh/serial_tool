@@ -626,38 +626,4 @@ impl Showcase {
             .iter()
             .find(|status| status.port_name.as_deref() == Some(port))
     }
-
-    pub(crate) fn divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let resizing = matches!(self.resize, Some(ResizeTarget::Sender));
-        div()
-            .id("dock-divider")
-            .group("dock-divider")
-            .w_full()
-            .h(px(layout::DIVIDER_HEIGHT))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_row_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.resize = Some(ResizeTarget::Sender);
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(2.))
-                    .rounded_full()
-                    .bg(if resizing {
-                        tool_ui::theme::c(ACCENT)
-                    } else {
-                        tool_ui::theme::c(BORDER_SUBTLE)
-                    })
-                    .group_hover("dock-divider", |style| style.bg(tool_ui::theme::c(ACCENT))),
-            )
-    }
 }

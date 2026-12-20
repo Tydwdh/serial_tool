@@ -150,26 +150,32 @@ pub(crate) struct TabDragGhost {
 impl Render for TabDragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .pl(self.position.x - px(50.))
-            .pt(self.position.y - px(16.))
+            .pl(self.position.x - px(42.))
+            .pt(self.position.y - px(17.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(7.))
                     .px(px(11.))
                     .py(px(7.))
-                    .rounded(px(8.))
+                    .rounded(px(9.))
                     .bg(tool_ui::theme::c(BG_ELEVATED))
                     .border_1()
-                    .border_color(tool_ui::theme::c(ACCENT))
+                    .border_color(tool_ui::theme::accent_with_alpha(0.55))
                     .shadow(vec![
-                        gpui::BoxShadow::new(px(0.), px(6.), tool_ui::theme::a(0x00000066).into())
-                            .blur_radius(px(18.)),
+                        gpui::BoxShadow::new(px(0.), px(10.), tool_ui::theme::a(0x00000080).into())
+                            .blur_radius(px(24.)),
                     ])
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(ACCENT)),
+                    )
                     .child(self.label.clone()),
             )
     }

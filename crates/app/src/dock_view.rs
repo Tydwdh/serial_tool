@@ -2,6 +2,19 @@ use super::*;
 
 use gpui::{anchored, deferred, point};
 
+fn connection_dot(connected: bool, connecting: bool) -> Div {
+    div()
+        .size(px(7.))
+        .rounded_full()
+        .bg(tool_ui::theme::c(if connected {
+            GREEN
+        } else if connecting {
+            AMBER
+        } else {
+            TEXT_FAINT
+        }))
+}
+
 impl Showcase {
     pub(crate) fn connecting_in_progress(&self) -> bool {
         self.view.connecting
@@ -36,7 +49,7 @@ impl Showcase {
             .child(self.top_serial_controls(cx))
             .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
-            .child(self.top_reset_layout_button(cx))
+            .child(self.top_layout_button(cx))
             .child(self.top_overlay_button("top-plugins", "插件", OverlayPage::Plugins, cx))
             .child(self.top_overlay_button("top-settings", "设置", OverlayPage::Settings, cx))
             .child(self.contributions_row("top_bar.right", cx))
@@ -83,21 +96,11 @@ impl Showcase {
                 this.port_menu_open = !just_closed && !this.port_menu_open;
                 if this.port_menu_open {
                     this.port_menu_closed_at = None;
+                    this.close_layout_menu(cx);
                 }
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(tool_ui::theme::c(if connected {
-                        GREEN
-                    } else if connecting {
-                        AMBER
-                    } else {
-                        TEXT_FAINT
-                    })),
-            )
+            .child(connection_dot(connected, connecting))
             .child(
                 div()
                     .max_w(px(220.))
@@ -243,27 +246,6 @@ impl Showcase {
             .when_some(reconnect_chip, |el, chip| el.child(chip))
     }
 
-    fn top_reset_layout_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        ghost_button(
-            "top-reset-layout",
-            None,
-            if self.window_confirm_armed(WindowConfirm::ResetLayout) {
-                "确认重置布局"
-            } else {
-                "重置布局"
-            },
-            cx.listener(|this, _, _, cx| {
-                if this.arm_or_confirm_window_action(
-                    WindowConfirm::ResetLayout,
-                    "再次点击“确认重置布局”以重置面板位置",
-                ) {
-                    this.reset_workspace_layout();
-                }
-                cx.notify();
-            }),
-        )
-    }
-
     fn top_overlay_button(
         &self,
         id: &'static str,
@@ -281,32 +263,38 @@ impl Showcase {
                 } else {
                     Some(page)
                 };
+                this.layout_menu.open = false;
                 cx.notify();
             }),
         )
     }
 
-    pub(crate) fn dock_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn dock_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_1()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(self.render_dock_node(&self.dock.root, cx))
+            .child(self.render_dock_node(&self.dock.root, window, cx))
             .into_any_element()
     }
 
-    pub(crate) fn render_dock_node(&self, node: &DockNode, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_dock_node(
+        &self,
+        node: &DockNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
-            DockNode::Tabs(pane) => self.render_pane(pane, cx).into_any_element(),
+            DockNode::Tabs(pane) => self.render_pane(pane, window, cx).into_any_element(),
             DockNode::Split(split) => {
                 let id = split.id;
                 let axis = split.axis;
                 let ratio = split
                     .ratio
                     .clamp(dock::MIN_SPLIT_RATIO, dock::MAX_SPLIT_RATIO);
-                let first = self.render_dock_node(&split.first, cx);
-                let second = self.render_dock_node(&split.second, cx);
+                let first = self.render_dock_node(&split.first, window, cx);
+                let second = self.render_dock_node(&split.second, window, cx);
                 let divider = self.split_divider(id, axis, cx);
                 let bounds_map = self.split_bounds.clone();
                 let observer = canvas(
@@ -361,10 +349,17 @@ impl Showcase {
         }
     }
 
-    pub(crate) fn render_pane(&self, pane: &TabPane, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_pane(
+        &self,
+        pane: &TabPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let pane_id = pane.id;
         let active = pane.active_panel().unwrap_or(PanelKind::Terminal);
-        let dragging = self.dragging_tab.is_some();
+        let dragging = self
+            .dragging_tab
+            .is_some_and(|drag| drag.pane_id != pane_id || pane.tabs.len() >= 2);
         card()
             .size_full()
             .min_w(px(0.))
@@ -373,8 +368,8 @@ impl Showcase {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(40.))
+                    .gap(px(6.))
+                    .h(px(38.))
                     .flex_shrink_0()
                     .px(px(8.))
                     .border_b_1()
@@ -383,14 +378,24 @@ impl Showcase {
                         this.handle_tab_drop(*drag, pane_id, DropZone::Center, cx);
                     }))
                     .child(
-                        div().flex().items_center().gap(px(2.)).children(
-                            pane.tabs
-                                .iter()
-                                .map(|panel| self.pane_tab(pane_id, *panel, *panel == active, cx)),
-                        ),
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(
+                                pane.tabs.iter().map(|panel| {
+                                    self.pane_tab(pane_id, *panel, *panel == active, cx)
+                                }),
+                            ),
                     )
                     .child(
                         div()
+                            .max_w(px(160.))
+                            .truncate()
+                            .flex_shrink_0()
                             .pr(px(4.))
                             .text_size(px(10.5))
                             .text_color(tool_ui::theme::c(TEXT_FAINT))
@@ -405,7 +410,7 @@ impl Showcase {
                     .flex_1()
                     .min_w(px(0.))
                     .min_h(px(0.))
-                    .child(self.render_panel(active, cx))
+                    .child(self.render_panel(active, window, cx))
                     .when(dragging, |el| el.child(self.pane_drop_zones(pane_id, cx))),
             )
     }
@@ -414,48 +419,57 @@ impl Showcase {
         div()
             .absolute()
             .inset_0()
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .p(px(8.))
+            .bg(tool_ui::theme::a(0x000000B3))
             .child(
-                self.drop_zone(pane_id, DropZone::Left, "左", cx)
-                    .left(px(0.))
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .w(px(44.)),
+                self.drop_zone(pane_id, DropZone::Left, "左侧拆分", cx)
+                    .w(relative(0.24))
+                    .h_full(),
             )
             .child(
-                self.drop_zone(pane_id, DropZone::Right, "右", cx)
-                    .right(px(0.))
-                    .top(px(0.))
-                    .bottom(px(0.))
-                    .w(px(44.)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .gap(px(6.))
+                    .child(
+                        self.drop_zone(pane_id, DropZone::Top, "上方拆分", cx)
+                            .flex_1()
+                            .w_full(),
+                    )
+                    .child(
+                        self.drop_zone(pane_id, DropZone::Center, "合并为标签页", cx)
+                            .flex_1()
+                            .w_full(),
+                    )
+                    .child(
+                        self.drop_zone(pane_id, DropZone::Bottom, "下方拆分", cx)
+                            .flex_1()
+                            .w_full(),
+                    ),
             )
             .child(
-                self.drop_zone(pane_id, DropZone::Top, "上", cx)
-                    .left(px(44.))
-                    .right(px(44.))
-                    .top(px(0.))
-                    .h(px(44.)),
-            )
-            .child(
-                self.drop_zone(pane_id, DropZone::Bottom, "下", cx)
-                    .left(px(44.))
-                    .right(px(44.))
-                    .bottom(px(0.))
-                    .h(px(44.)),
-            )
-            .child(
-                self.drop_zone(pane_id, DropZone::Center, "合并", cx)
-                    .left(px(44.))
-                    .right(px(44.))
-                    .top(px(44.))
-                    .bottom(px(44.)),
+                self.drop_zone(pane_id, DropZone::Right, "右侧拆分", cx)
+                    .w(relative(0.24))
+                    .h_full(),
             )
     }
 
-    pub(crate) fn render_panel(&self, panel: PanelKind, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_panel(
+        &self,
+        panel: PanelKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match panel {
             PanelKind::Terminal => self.terminal_view(cx).into_any_element(),
             PanelKind::Logs => self.logs_view(cx).into_any_element(),
             PanelKind::Devices => self.devices_view(cx).into_any_element(),
+            PanelKind::Sender => self.sender_panel(window, cx).into_any_element(),
             PanelKind::Plugin(id) => {
                 let ports: Vec<String> = self
                     .view
@@ -487,147 +501,6 @@ impl Showcase {
         }
     }
 
-    pub(crate) fn pane_tab(
-        &self,
-        pane_id: u64,
-        panel: PanelKind,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let drag = TabDrag { pane_id, panel };
-        let weak = cx.weak_entity();
-        let tab_key = match panel {
-            PanelKind::Terminal => 0_u64,
-            PanelKind::Logs => 1,
-            PanelKind::Devices => 2,
-            PanelKind::Plugin(id) => id,
-        };
-        let tab_title = self.panel_title(panel);
-        let ghost_title = tab_title.clone();
-        div()
-            .id(SharedString::from(format!("dock-tab-{pane_id}-{tab_key}")))
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .h(px(32.))
-            .px(px(9.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(12.))
-            .font(tool_ui::theme::ui_font(if active {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            }))
-            .when(active, |el| {
-                el.bg(tool_ui::theme::accent_with_alpha(0.10))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-            })
-            .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
-            .hover(|style| {
-                style
-                    .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.handle_pane_tab_click(pane_id, panel, cx);
-            }))
-            .on_drag(drag, move |info: &TabDrag, position, _, cx| {
-                weak.update(cx, |this, cx| {
-                    this.dragging_tab = Some(*info);
-                    cx.notify();
-                })
-                .ok();
-                cx.new(|_| TabDragGhost {
-                    label: ghost_title.clone(),
-                    position,
-                })
-            })
-            .when(active, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .bottom(px(0.))
-                        .left(px(8.))
-                        .right(px(8.))
-                        .h(px(2.))
-                        .rounded_full()
-                        .bg(tool_ui::theme::c(ACCENT)),
-                )
-            })
-            .child(tab_title)
-    }
-
-    fn handle_pane_tab_click(&mut self, pane_id: u64, panel: PanelKind, cx: &mut Context<Self>) {
-        if self.dock.activate(pane_id, panel) {
-            self.follow_activated_panel(panel);
-            self.persist();
-        }
-        self.dragging_tab = None;
-        cx.notify();
-    }
-
-    fn follow_activated_panel(&mut self, panel: PanelKind) {
-        match panel {
-            PanelKind::Terminal if self.terminal.auto_follow => {
-                self.terminal.scroll.set_follow_mode(FollowMode::Tail);
-                self.terminal.scroll.scroll_to_end();
-            }
-            PanelKind::Logs if self.logs.auto_follow => {
-                self.logs.scroll.set_follow_mode(FollowMode::Tail);
-                self.logs.scroll.scroll_to_end();
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn drop_zone(
-        &self,
-        pane_id: u64,
-        zone: DropZone,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let key = pane_id * 10 + zone as u64;
-        div()
-            .id(("dock-drop-zone", key))
-            .absolute()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(tool_ui::theme::accent_with_alpha(0.20))
-            .bg(tool_ui::theme::accent_with_alpha(0.05))
-            .text_size(px(10.5))
-            .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-            .text_color(tool_ui::theme::accent_with_alpha(0.70))
-            .hover(|style| {
-                style
-                    .bg(tool_ui::theme::accent_with_alpha(0.20))
-                    .border_color(tool_ui::theme::c(ACCENT))
-            })
-            .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                this.handle_tab_drop(*drag, pane_id, zone, cx);
-            }))
-            .child(label)
-    }
-
-    pub(crate) fn handle_tab_drop(
-        &mut self,
-        drag: TabDrag,
-        target_pane: u64,
-        zone: DropZone,
-        cx: &mut Context<Self>,
-    ) {
-        if self.dock.drop_tab(drag, target_pane, zone) {
-            self.persist();
-        }
-        self.dragging_tab = None;
-        cx.notify();
-    }
-
     pub(crate) fn split_divider(
         &self,
         id: u64,
@@ -638,13 +511,15 @@ impl Showcase {
             self.resize,
             Some(ResizeTarget::Split { id: active_id, .. }) if active_id == id
         );
+        let group = format!("split-divider-{id}");
         let base = div()
             .id(("dock-split-divider", id))
+            .group(group.clone())
+            .relative()
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .hover(|style| style.bg(tool_ui::theme::accent_with_alpha(0.10)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -657,15 +532,60 @@ impl Showcase {
             dock::Axis::Horizontal => base.w(px(8.)).h_full().cursor_col_resize(),
             dock::Axis::Vertical => base.h(px(8.)).w_full().cursor_row_resize(),
         };
-        base.child(
-            div()
-                .when(axis == dock::Axis::Horizontal, |el| el.w(px(2.)).h_full())
-                .when(axis == dock::Axis::Vertical, |el| el.h(px(2.)).w_full())
-                .bg(if active {
-                    tool_ui::theme::c(ACCENT)
-                } else {
-                    tool_ui::theme::c(BORDER_SUBTLE)
-                }),
-        )
+        let line = div()
+            .rounded_full()
+            .bg(if active {
+                tool_ui::theme::accent_with_alpha(0.55)
+            } else {
+                tool_ui::theme::c(BORDER_SUBTLE)
+            })
+            .when(axis == dock::Axis::Horizontal, |el| el.w(px(1.)).h_full())
+            .when(axis == dock::Axis::Vertical, |el| el.h(px(1.)).w_full());
+        base.child(line)
+            .child(Self::split_divider_grip(axis, active, group))
+    }
+
+    fn split_divider_grip(axis: dock::Axis, active: bool, group: String) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(if active { 1.0 } else { 0.0 })
+            .group_hover(group, |style| style.opacity(1.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(2.))
+                    .rounded_full()
+                    .bg(tool_ui::theme::c(ACCENT))
+                    .when(axis == dock::Axis::Horizontal, |el| {
+                        el.flex_col().w(px(5.)).h(px(30.))
+                    })
+                    .when(axis == dock::Axis::Vertical, |el| {
+                        el.flex_row().h(px(5.)).w(px(30.))
+                    })
+                    .child(
+                        div()
+                            .size(px(1.5))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(BG_APP)),
+                    )
+                    .child(
+                        div()
+                            .size(px(1.5))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(BG_APP)),
+                    )
+                    .child(
+                        div()
+                            .size(px(1.5))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(BG_APP)),
+                    ),
+            )
     }
 }

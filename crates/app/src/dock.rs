@@ -17,6 +17,7 @@ pub enum PanelKind {
     Terminal,
     Logs,
     Devices,
+    Sender,
     Plugin(u64),
 }
 
@@ -26,6 +27,7 @@ impl PanelKind {
             PanelKind::Terminal => "接收",
             PanelKind::Logs => "日志",
             PanelKind::Devices => "设备",
+            PanelKind::Sender => "发送",
             PanelKind::Plugin(_) => "插件",
         }
     }
@@ -36,6 +38,7 @@ impl PanelKind {
             PanelKind::Terminal => "terminal",
             PanelKind::Logs => "logs",
             PanelKind::Devices => "devices",
+            PanelKind::Sender => "sender",
             PanelKind::Plugin(_) => "plugin",
         }
     }
@@ -45,8 +48,18 @@ impl PanelKind {
             PanelKind::Terminal => "串口收发",
             PanelKind::Logs => "系统日志",
             PanelKind::Devices => "端口与参数",
+            PanelKind::Sender => "指令与周期发送",
             PanelKind::Plugin(_) => "插件面板",
         }
+    }
+
+    pub fn builtin_panels() -> [PanelKind; 4] {
+        [
+            PanelKind::Terminal,
+            PanelKind::Logs,
+            PanelKind::Devices,
+            PanelKind::Sender,
+        ]
     }
 }
 
@@ -118,16 +131,29 @@ pub struct DockTree {
 pub const MIN_SPLIT_RATIO: f32 = 0.15;
 pub const MAX_SPLIT_RATIO: f32 = 0.85;
 const DEFAULT_PANE_ID: u64 = 1;
+pub(crate) const DEFAULT_SENDER_RATIO: f32 = 0.66;
 
 impl Default for DockTree {
     fn default() -> Self {
+        let main = DockNode::Tabs(TabPane {
+            id: DEFAULT_PANE_ID,
+            tabs: vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices],
+            active: 0,
+        });
+        let sender = DockNode::Tabs(TabPane {
+            id: DEFAULT_PANE_ID + 1,
+            tabs: vec![PanelKind::Sender],
+            active: 0,
+        });
         Self {
-            root: DockNode::Tabs(TabPane {
-                id: DEFAULT_PANE_ID,
-                tabs: vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices],
-                active: 0,
+            root: DockNode::Split(SplitNode {
+                id: DEFAULT_PANE_ID + 2,
+                axis: Axis::Vertical,
+                ratio: DEFAULT_SENDER_RATIO,
+                first: Box::new(main),
+                second: Box::new(sender),
             }),
-            next_id: DEFAULT_PANE_ID + 1,
+            next_id: DEFAULT_PANE_ID + 3,
         }
     }
 }
@@ -220,7 +246,7 @@ impl DockTree {
         id
     }
 
-    fn collapse(&mut self) {
+    pub(crate) fn collapse(&mut self) {
         let root = std::mem::replace(&mut self.root, DockNode::Tabs(empty_pane(0)));
         match prune_node(root) {
             Some(node) => self.root = node,
@@ -264,7 +290,6 @@ impl DockTree {
         active_contains_node(&self.root, panel)
     }
 
-    #[cfg(test)]
     pub fn contains(&self, panel: PanelKind) -> bool {
         contains_node(&self.root, panel)
     }
@@ -498,7 +523,7 @@ impl DockTree {
     }
 }
 
-trait DockNodePanes {
+pub(crate) trait DockNodePanes {
     fn panes(&self) -> Vec<&TabPane>;
     fn panes_mut(&mut self) -> Vec<&mut TabPane>;
 }
@@ -540,6 +565,7 @@ fn legacy_parse_panel(name: &str) -> Option<PanelKind> {
         "terminal" => Some(PanelKind::Terminal),
         "logs" => Some(PanelKind::Logs),
         "devices" => Some(PanelKind::Devices),
+        "sender" => Some(PanelKind::Sender),
         _ => None,
     }
 }
@@ -612,7 +638,6 @@ fn find_split_node_mut(node: &mut DockNode, split_id: u64) -> Option<&mut SplitN
     }
 }
 
-#[cfg(test)]
 fn contains_node(node: &DockNode, panel: PanelKind) -> bool {
     match node {
         DockNode::Tabs(pane) => pane.tabs.contains(&panel),
@@ -767,21 +792,84 @@ mod tests {
             .unwrap_or(0)
     }
 
+    fn three_tab_tree() -> DockTree {
+        DockTree {
+            root: DockNode::Tabs(TabPane {
+                id: 1,
+                tabs: vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices],
+                active: 0,
+            }),
+            next_id: 2,
+        }
+    }
+
     #[test]
-    fn default_has_single_pane_with_three_tabs() {
+    fn default_has_main_tabs_and_docked_sender_below() {
         let tree = DockTree::default();
-        let pane = tree.find_pane(DEFAULT_PANE_ID).expect("default pane");
+        let DockNode::Split(split) = &tree.root else {
+            panic!("default layout must split main and sender");
+        };
+        assert_eq!(split.axis, Axis::Vertical);
+        assert!((split.ratio - DEFAULT_SENDER_RATIO).abs() < f32::EPSILON);
+        let DockNode::Tabs(main) = split.first.as_ref() else {
+            panic!("main pane");
+        };
         assert_eq!(
-            pane.tabs,
+            main.tabs,
             vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
         );
-        assert_eq!(pane.active, 0);
+        assert_eq!(main.active, 0);
+        let DockNode::Tabs(sender) = split.second.as_ref() else {
+            panic!("sender pane");
+        };
+        assert_eq!(sender.tabs, vec![PanelKind::Sender]);
         assert!(tree.active_contains(PanelKind::Terminal));
+        assert!(tree.contains(PanelKind::Sender));
+    }
+
+    #[test]
+    fn sender_migration_and_reinsert_follow_legacy_visibility() {
+        let mut tree = three_tab_tree();
+        assert!(tree.ensure_sender_panel(true, 0.6));
+        let DockNode::Split(split) = &tree.root else {
+            panic!("visible sender should split below legacy tree");
+        };
+        assert_eq!(split.axis, Axis::Vertical);
+        assert!((split.ratio - 0.6).abs() < 0.001);
+        assert!(!tree.ensure_sender_panel(true, 0.5));
+
+        let mut hidden = three_tab_tree();
+        assert!(hidden.ensure_sender_panel(false, 0.6));
+        assert!(!hidden.ensure_sender_panel(true, 0.5));
+        let DockNode::Tabs(pane) = &hidden.root else {
+            panic!("hidden sender should join existing tabs");
+        };
+        assert_eq!(pane.active_panel(), Some(PanelKind::Terminal));
+        assert!(pane.tabs.contains(&PanelKind::Sender));
+
+        let mut tree = DockTree::default();
+        assert!(tree.remove_panel(PanelKind::Sender));
+        assert!(!tree.contains(PanelKind::Sender));
+        assert!(matches!(tree.root, DockNode::Tabs(_)));
+        assert!(tree.ensure_builtin_panel(PanelKind::Sender));
+        assert!(tree.contains(PanelKind::Sender));
+        assert!(matches!(tree.root, DockNode::Split(_)));
+    }
+
+    #[test]
+    fn remove_panel_refuses_to_leave_layout_empty() {
+        let mut tree = three_tab_tree();
+        assert!(tree.remove_panel(PanelKind::Terminal));
+        assert!(tree.remove_panel(PanelKind::Logs));
+        assert!(!tree.remove_panel(PanelKind::Devices));
+        assert!(tree.contains(PanelKind::Devices));
+        assert!(tree.ensure_builtin_panel(PanelKind::Logs));
+        assert!(tree.contains(PanelKind::Logs));
     }
 
     #[test]
     fn drag_to_center_moves_tab_between_panes() {
-        let mut tree = DockTree::default();
+        let mut tree = three_tab_tree();
         let drag = TabDrag {
             pane_id: 1,
             panel: PanelKind::Logs,
@@ -822,7 +910,7 @@ mod tests {
 
     #[test]
     fn edge_drop_on_same_single_tab_pane_is_noop() {
-        let mut tree = DockTree::default();
+        let mut tree = three_tab_tree();
         // 主窗格有 3 个标签，拖 设备 到左侧边缘可拆出；拖唯一标签则不可。
         let drag = TabDrag {
             pane_id: 1,
@@ -852,7 +940,7 @@ mod tests {
 
     #[test]
     fn nested_splits_survive_and_serialize_roundtrip() {
-        let mut tree = DockTree::default();
+        let mut tree = three_tab_tree();
         assert!(tree.drop_tab(
             TabDrag {
                 pane_id: 1,
@@ -975,8 +1063,12 @@ mod tests {
         let stripped = tree.without_plugin_panels();
         assert!(!stripped.active_contains(PanelKind::Plugin(7)));
         assert!(stripped.contains(PanelKind::Terminal));
-        let DockNode::Tabs(pane) = &stripped.root else {
-            panic!("plugin-only pane should collapse");
+        assert!(stripped.contains(PanelKind::Sender));
+        let DockNode::Split(split) = &stripped.root else {
+            panic!("main and sender panes should remain split");
+        };
+        let DockNode::Tabs(pane) = split.first.as_ref() else {
+            panic!("plugin-only pane should collapse into main");
         };
         assert_eq!(
             pane.tabs,
@@ -998,8 +1090,12 @@ mod tests {
             DropZone::Right,
         ));
         tree.reset();
-        let DockNode::Tabs(pane) = &tree.root else {
-            panic!("reset must return to the default single pane");
+        assert!(matches!(tree.root, DockNode::Split(_)));
+        let DockNode::Split(split) = &tree.root else {
+            panic!("reset must restore split default layout");
+        };
+        let DockNode::Tabs(pane) = split.first.as_ref() else {
+            panic!("main pane");
         };
         assert_eq!(
             pane.tabs,
@@ -1011,6 +1107,10 @@ mod tests {
                 PanelKind::Plugin(9),
             ]
         );
+        let DockNode::Tabs(sender) = split.second.as_ref() else {
+            panic!("sender pane");
+        };
+        assert_eq!(sender.tabs, vec![PanelKind::Sender]);
     }
 
     #[test]

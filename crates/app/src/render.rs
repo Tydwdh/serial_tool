@@ -11,13 +11,6 @@ impl Drop for Showcase {
 
 impl Render for Showcase {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport_height = window.viewport_size().height.as_f32();
-        let geometry = layout::dock_geometry(viewport_height, self.main_ratio, self.sender_visible);
-        let main_height = if self.sender_visible {
-            geometry.main_height
-        } else {
-            (geometry.available - layout::COLLAPSED_SENDER_HEIGHT).max(0.0)
-        };
         let overlay = self.overlay.map(|page| self.render_overlay(page, cx));
         div()
             .id("workbench-root")
@@ -50,30 +43,16 @@ impl Render for Showcase {
                         .px(px(14.))
                         .py(px(layout::DOCK_V_PADDING))
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .w_full()
-                                .h(px(main_height))
-                                .flex_1()
-                                .min_h(px(0.))
-                                .child(self.dock_panel(cx)),
-                        )
-                        .when(self.sender_visible, |el| {
-                            el.child(self.divider(cx)).child(
-                                div()
-                                    .h(px(geometry.sender_height))
-                                    .flex_shrink_0()
-                                    .child(self.sender_panel(window, geometry.sender_height, cx)),
-                            )
-                        })
-                        .when(!self.sender_visible, |el| {
-                            el.child(self.collapsed_sender_bar(cx))
-                        }),
+                        .child(self.dock_panel(window, cx)),
                 ),
             )
             .child(self.status_bar(cx))
+            .when(
+                self.sender.show_history
+                    && !self.settings.send_history.is_empty()
+                    && self.dock.active_contains(PanelKind::Sender),
+                |el| el.child(self.sender_history_popup(window, cx)),
+            )
             .when_some(self.resize, |el, target| {
                 el.child(Self::resize_overlay(target, cx))
             })
@@ -103,13 +82,7 @@ impl Showcase {
             .when(column, |it| it.cursor_col_resize())
             .when(!column, |it| it.cursor_row_resize())
             .on_mouse_move(cx.listener(
-                move |this, event: &MouseMoveEvent, window, cx| match target {
-                    ResizeTarget::Sender => {
-                        let viewport_height = window.viewport_size().height.as_f32();
-                        this.main_ratio =
-                            layout::ratio_from_pointer(event.position.y.as_f32(), viewport_height);
-                        cx.notify();
-                    }
+                move |this, event: &MouseMoveEvent, _window, cx| match target {
                     ResizeTarget::Split { id, axis } => {
                         let bounds = this
                             .split_bounds
@@ -119,14 +92,22 @@ impl Showcase {
                             .unwrap_or_else(Bounds::default);
                         let width = bounds.size.width.as_f32().max(1.0);
                         let height = bounds.size.height.as_f32().max(1.0);
-                        let ratio = match axis {
+                        let (ratio, span) = match axis {
                             dock::Axis::Horizontal => {
-                                (event.position.x - bounds.origin.x).as_f32() / width
+                                ((event.position.x - bounds.origin.x).as_f32() / width, width)
                             }
-                            dock::Axis::Vertical => {
-                                (event.position.y - bounds.origin.y).as_f32() / height
-                            }
+                            dock::Axis::Vertical => (
+                                (event.position.y - bounds.origin.y).as_f32() / height,
+                                height,
+                            ),
                         };
+                        let min_pane = if axis == dock::Axis::Horizontal {
+                            160.0
+                        } else {
+                            132.0
+                        };
+                        let min_ratio = (min_pane / span.max(1.0)).min(0.40);
+                        let ratio = ratio.clamp(min_ratio, 1.0 - min_ratio);
                         if this.dock.set_split_ratio(id, ratio) {
                             cx.notify();
                         }

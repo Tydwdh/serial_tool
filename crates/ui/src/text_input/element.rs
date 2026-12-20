@@ -6,9 +6,10 @@ use super::{
     TextInput, line_index_for_offset, line_ranges, scroll_line_for_cursor, visible_rows_for_height,
 };
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
-    InspectorElementId, LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun,
-    TextStyle, UnderlineStyle, Window, fill, point, px, relative, size,
+    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
+    ShapedLine, SharedString, Style, TextRun, TextStyle, UnderlineStyle, Window, fill, point, px,
+    relative, size,
 };
 
 pub(super) struct TextElement {
@@ -103,6 +104,31 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
+        window.on_mouse_event({
+            let input = self.input.clone();
+            move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !input.read(cx).is_selecting {
+                    return;
+                }
+                input.update(cx, |input, cx| {
+                    input.on_window_mouse_move(event, window, cx);
+                });
+            }
+        });
+        window.on_mouse_event({
+            let input = self.input.clone();
+            move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture
+                    || event.button != MouseButton::Left
+                    || !input.read(cx).is_selecting
+                {
+                    return;
+                }
+                input.update(cx, |input, cx| {
+                    input.finish_selection(event.position, window, cx);
+                });
+            }
+        });
         paint_lines(prepaint, bounds, line_height, window, cx);
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
