@@ -101,6 +101,8 @@ impl Showcase {
             )
             .child(
                 div()
+                    .max_w(px(220.))
+                    .truncate()
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
                     .text_size(px(12.))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))

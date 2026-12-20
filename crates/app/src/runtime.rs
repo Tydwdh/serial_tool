@@ -48,6 +48,7 @@ impl Showcase {
             auto_reconnect: settings.auto_reconnect,
             dtr: true,
             rts: true,
+            port_meta_editor: None,
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
         let sender_focus = inputs.sender.focus_handle(cx);

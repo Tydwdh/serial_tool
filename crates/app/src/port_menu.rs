@@ -82,7 +82,7 @@ impl Showcase {
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .overflow_hidden()
+                    .truncate()
                     .font(tool_ui::theme::mono_font(FontWeight::MEDIUM))
                     .text_size(px(12.))
                     .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))

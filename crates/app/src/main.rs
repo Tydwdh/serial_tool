@@ -27,6 +27,7 @@ mod notifications;
 mod plugins_overlay;
 mod plugins_settings;
 mod port_menu;
+mod port_meta;
 mod render;
 mod runtime;
 mod runtime_inputs;
@@ -623,6 +624,7 @@ struct SerialUi {
     auto_reconnect: bool,
     dtr: bool,
     rts: bool,
+    port_meta_editor: Option<port_meta::PortMetaEditor>,
 }
 
 #[derive(Clone, Copy)]

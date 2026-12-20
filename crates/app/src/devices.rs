@@ -89,16 +89,22 @@ impl Showcase {
         connecting: bool,
     ) -> impl IntoElement {
         let settings = self.serial_settings();
-        let label = connected.clone().unwrap_or_else(|| {
-            if connecting {
-                "正在连接…".to_owned()
-            } else {
-                "未连接".to_owned()
-            }
-        });
         let target_port = connected
             .clone()
             .or_else(|| connecting.then(|| self.selected_port.clone()).flatten());
+        let alias = target_port
+            .as_deref()
+            .and_then(|port| self.settings.port_aliases.get(port))
+            .map(|alias| alias.trim())
+            .filter(|alias| !alias.is_empty())
+            .map(str::to_owned);
+        let label = match (&alias, connected.is_some(), connecting) {
+            (Some(alias), true, _) => alias.clone(),
+            (Some(alias), false, true) => format!("{alias} · 正在连接…"),
+            (None, _, true) => "正在连接…".to_owned(),
+            (_, true, false) => connected.clone().unwrap_or_default(),
+            (_, false, false) => "未连接".to_owned(),
+        };
         let network_target = target_port
             .as_deref()
             .is_some_and(|name| self.is_network_port(name));
@@ -117,6 +123,10 @@ impl Showcase {
                 parity_label(settings.parity),
                 settings.stop_bits,
             )
+        };
+        let detail = match (alias.as_ref(), target_port.as_deref()) {
+            (Some(_), Some(port)) => format!("{port} · {detail}"),
+            _ => detail,
         };
         div()
             .flex()
@@ -203,6 +213,36 @@ impl Showcase {
             })
             .cloned()
             .collect();
+        let (grouped, buckets) = port_meta::group_port_indices(
+            self.view
+                .ports
+                .iter()
+                .enumerate()
+                .map(|(index, port)| (index, port.id.as_str())),
+            &self.settings.port_groups,
+        );
+        let mut port_children: Vec<AnyElement> = Vec::new();
+        if grouped {
+            for (group, indices) in buckets {
+                port_children
+                    .push(port_meta::port_group_heading(&group, indices.len()).into_any_element());
+                for index in indices {
+                    if let Some(port) = self.view.ports.get(index) {
+                        port_children.push(
+                            self.devices_port_row(index, port, connecting, cx)
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        } else {
+            for (index, port) in self.view.ports.iter().enumerate() {
+                port_children.push(
+                    self.devices_port_row(index, port, connecting, cx)
+                        .into_any_element(),
+                );
+            }
+        }
         div()
             .flex()
             .flex_col()
@@ -224,13 +264,7 @@ impl Showcase {
                         .child("未发现串口；点击顶栏刷新按钮重新枚举（每 2 秒自动刷新）"),
                 )
             })
-            .children(
-                self.view
-                    .ports
-                    .iter()
-                    .enumerate()
-                    .map(|(index, port)| self.devices_port_row(index, port, connecting, cx)),
-            )
+            .children(port_children)
     }
 
     fn devices_stale_ports(&self, stale: &[String], cx: &mut Context<Self>) -> impl IntoElement {
@@ -311,6 +345,7 @@ impl Showcase {
         connecting: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let port_id = port.id.as_str().to_owned();
         let name = port.label.clone();
         let action_name = name.clone();
         let status = self.port_status(&name).cloned();
@@ -319,19 +354,43 @@ impl Showcase {
         let is_connecting = status_connecting
             || (self.selected_port.as_deref() == Some(name.as_str()) && connecting && !open);
         let detail = port.detail.to_string();
-        let kind_detail = match port.kind {
+        let mut kind_detail = match port.kind {
             tool_platform::PortKind::Network => "网络 · WebSocket".to_owned(),
             tool_platform::PortKind::Serial if detail.is_empty() => "串口".to_owned(),
             tool_platform::PortKind::Serial => format!("串口 · {detail}"),
             tool_platform::PortKind::Unknown => "未知".to_owned(),
         };
-        let button_id = format!("port-connect-{index}");
-        port_row(
-            &name,
+        let alias = self
+            .settings
+            .port_aliases
+            .get(&port_id)
+            .map(|alias| alias.trim())
+            .filter(|alias| !alias.is_empty())
+            .map(str::to_owned);
+        let primary = alias.clone().unwrap_or_else(|| name.clone());
+        if alias.is_some() {
+            kind_detail = format!("{name} · {kind_detail}");
+        }
+        let editing = self.port_meta_editing(&port_id);
+        let meta_id = port_id.clone();
+        let meta_label = name.clone();
+        let meta_button = Some(
+            mini_button(
+                format!("port-meta-{index}"),
+                "资料",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.toggle_port_meta_editor(meta_id.clone(), meta_label.clone(), cx);
+                }),
+            )
+            .aria_label("端口别名与分组"),
+        );
+        let row = port_row(
+            &primary,
             &kind_detail,
             open,
             is_connecting,
-            button_id,
+            meta_button,
             cx,
             move |this| {
                 if is_connecting {
@@ -344,7 +403,12 @@ impl Showcase {
                     this.connect_port(action_name.clone());
                 }
             },
-        )
+        );
+        if editing {
+            div().flex().flex_col().child(self.port_meta_editor(cx))
+        } else {
+            row
+        }
     }
 
     fn devices_network_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -457,6 +521,14 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> Div {
         let display = config.display_name();
+        let label = self
+            .settings
+            .port_aliases
+            .get(&display)
+            .map(|alias| alias.trim())
+            .filter(|alias| !alias.is_empty())
+            .map(|alias| format!("{alias} ({display})"))
+            .unwrap_or_else(|| display.clone());
         let remove_name = display.clone();
         let id = format!("net-remove-{index}");
         div()
@@ -472,7 +544,7 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    .child(display),
+                    .child(label),
             )
             .child(mini_button(
                 id,

@@ -38,10 +38,11 @@ pub(crate) fn port_row(
     kind_detail: &str,
     open: bool,
     connecting: bool,
-    action_id: impl Into<gpui::ElementId>,
+    meta_button: Option<Stateful<Div>>,
     cx: &mut Context<Showcase>,
     on_action: impl Fn(&mut Showcase) + 'static,
 ) -> Div {
+    let action_id = format!("port-connect-{name}");
     div()
         .flex()
         .items_center()
@@ -63,6 +64,7 @@ pub(crate) fn port_row(
         .child(port_dot(open, connecting))
         .child(port_labels(name, kind_detail))
         .child(port_state_label(open, connecting))
+        .when_some(meta_button, |el, button| el.child(button))
         .child(mini_button(
             action_id,
             if connecting {
@@ -101,8 +103,11 @@ fn port_labels(name: &str, kind_detail: &str) -> Div {
         .flex_col()
         .gap(px(2.))
         .flex_1()
+        .min_w(px(0.))
         .child(
             div()
+                .w_full()
+                .truncate()
                 .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
                 .text_size(px(12.))
                 .text_color(tool_ui::theme::c(TEXT_PRIMARY))
@@ -110,6 +115,8 @@ fn port_labels(name: &str, kind_detail: &str) -> Div {
         )
         .child(
             div()
+                .w_full()
+                .truncate()
                 .text_size(px(10.5))
                 .text_color(tool_ui::theme::c(TEXT_MUTED))
                 .child(kind_detail.to_owned()),

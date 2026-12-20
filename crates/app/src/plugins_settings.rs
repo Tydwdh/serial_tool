@@ -537,6 +537,7 @@ impl Showcase {
         self.settings = defaults.clone();
         self.window_state.confirm = None;
         self.dock.reset();
+        self.serial.port_meta_editor = None;
         self.main_ratio = layout::DEFAULT_MAIN_RATIO;
         self.sender_visible = true;
         self.dragging_tab = None;

@@ -19,6 +19,16 @@ pub const MAX_ENTRIES: usize = 200_000;
 pub const MAX_SEND_HISTORY: usize = 200;
 pub const MIN_MERGE_WINDOW_MS: u64 = 0;
 pub const MAX_MERGE_WINDOW_MS: u64 = 100;
+pub const MAX_PORT_ALIAS_CHARS: usize = 14;
+pub const MAX_PORT_GROUP_CHARS: usize = 24;
+
+pub(crate) fn clean_port_alias(value: &str) -> String {
+    value.trim().chars().take(MAX_PORT_ALIAS_CHARS).collect()
+}
+
+pub(crate) fn clean_port_group(value: &str) -> String {
+    value.trim().chars().take(MAX_PORT_GROUP_CHARS).collect()
+}
 
 fn default_baud() -> String {
     DEFAULT_BAUD.to_owned()
@@ -211,6 +221,22 @@ impl AppSettings {
             .into_iter()
             .filter(|(port, _)| !port.trim().is_empty())
             .map(|(port, profile)| (port, profile.sanitized()))
+            .collect();
+        self.port_aliases = std::mem::take(&mut self.port_aliases)
+            .into_iter()
+            .filter_map(|(port, alias)| {
+                let port = port.trim();
+                let alias = clean_port_alias(&alias);
+                (!port.is_empty() && !alias.is_empty()).then(|| (port.to_owned(), alias))
+            })
+            .collect();
+        self.port_groups = std::mem::take(&mut self.port_groups)
+            .into_iter()
+            .filter_map(|(port, group)| {
+                let port = port.trim();
+                let group = clean_port_group(&group);
+                (!port.is_empty() && !group.is_empty()).then(|| (port.to_owned(), group))
+            })
             .collect();
         self
     }
@@ -427,6 +453,52 @@ mod tests {
         assert_eq!(invalid.stop_bits, "1");
         assert_eq!(invalid.parity, "none");
         assert_eq!(settings.theme_path.as_deref(), Some("themes/linear.json"));
+    }
+
+    #[test]
+    fn port_metadata_is_trimmed_clamped_and_pruned() {
+        let long_alias = "温".repeat(MAX_PORT_ALIAS_CHARS + 10);
+        let long_group = "组".repeat(MAX_PORT_GROUP_CHARS + 10);
+        let settings = AppSettings {
+            port_aliases: BTreeMap::from([
+                (" COM2 ".into(), " 主控板 ".into()),
+                ("COM3".into(), "   ".into()),
+                ("COM4".into(), long_alias),
+                ("  ".into(), "忽略".into()),
+            ]),
+            port_groups: BTreeMap::from([
+                ("COM2".into(), " 主板 ".into()),
+                ("COM3".into(), " ".into()),
+                ("COM4".into(), long_group),
+            ]),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(
+            settings.port_aliases.get("COM2").map(String::as_str),
+            Some("主控板")
+        );
+        assert!(!settings.port_aliases.contains_key("COM3"));
+        assert_eq!(
+            settings
+                .port_aliases
+                .get("COM4")
+                .map(|value| value.chars().count()),
+            Some(MAX_PORT_ALIAS_CHARS)
+        );
+        assert!(!settings.port_aliases.contains_key(""));
+        assert_eq!(
+            settings.port_groups.get("COM2").map(String::as_str),
+            Some("主板")
+        );
+        assert!(!settings.port_groups.contains_key("COM3"));
+        assert_eq!(
+            settings
+                .port_groups
+                .get("COM4")
+                .map(|value| value.chars().count()),
+            Some(MAX_PORT_GROUP_CHARS)
+        );
     }
 
     #[test]
