@@ -494,6 +494,7 @@ mod tests {
                     username: " pi ".into(),
                     key_path: "  ~/.ssh/id_ed25519 ".into(),
                     remote_command: "  picocom -b 115200 /dev/ttyUSB0 ".into(),
+                    password: None,
                 },
                 tool_core::SshSerialConfig {
                     host: "-oProxyCommand=bad".into(),
@@ -520,6 +521,20 @@ mod tests {
         assert_eq!(settings.ssh_ports[0].host, "new.lab");
         assert_eq!(settings.ssh_ports[0].username, "admin");
         assert_eq!(settings.ssh_ports[1].display_name(), "fallback.local");
+        let mut secret = settings.ssh_ports[0].clone();
+        secret.password = Some("topsecret".into());
+        assert!(!format!("{secret:?}").contains("topsecret"));
+        let wire = serde_json::to_string(&secret).unwrap();
+        assert!(wire.contains("topsecret"));
+        let restored: tool_core::SshSerialConfig = serde_json::from_str(&wire).unwrap();
+        assert_eq!(restored.password.as_deref(), Some("topsecret"));
+        let mut in_memory = settings.clone();
+        in_memory.ssh_ports[0] = secret.clone();
+        let resanitized = in_memory.sanitized();
+        assert_eq!(
+            resanitized.ssh_ports[0].password.as_deref(),
+            Some("topsecret")
+        );
         let json = serde_json::to_value(&settings).unwrap();
         let restored: AppSettings = serde_json::from_value(json).unwrap();
         assert_eq!(restored.ssh_ports, settings.ssh_ports);

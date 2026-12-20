@@ -98,7 +98,6 @@ impl Showcase {
             terminal_max_entries: settings.terminal_max_entries,
             log_max_entries: settings.log_max_entries,
             network_ports: settings.network_ports.clone(),
-            ssh_ports: settings.ssh_ports.clone(),
             port_aliases: settings
                 .port_aliases
                 .iter()
@@ -547,9 +546,9 @@ impl Showcase {
                 && !self
                     .selected_port
                     .as_deref()
-                    .is_some_and(|name| self.is_network_port(name) || self.is_ssh_port(name))
+                    .is_some_and(|name| self.is_network_port(name))
             {
-                // 异步网络/SSH 端口的失败由 closed(connect_failed) 事件确认；
+                // 异步网络端口的失败由 closed(connect_failed) 事件确认；
                 // 这里只处理同步串口打开失败，避免快速异步连接在视图刷新前误报。
                 self.pending_connect_port = None;
                 self.status_message = format!("{port} 连接失败，请查看系统日志");

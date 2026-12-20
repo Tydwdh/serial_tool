@@ -1229,4 +1229,79 @@ mod tests {
         );
         assert_eq!(pane.active_panel(), Some(PanelKind::Logs));
     }
+
+    #[test]
+    fn tab_reorder_within_pane_updates_order_and_active_tab() {
+        let mut tree = three_tab_tree();
+        let terminal = TabDrag {
+            pane_id: 1,
+            panel: PanelKind::Terminal,
+        };
+        assert!(tree.move_tab_to_index(terminal, 1, 2));
+        assert_eq!(
+            tree.find_pane(1).unwrap().tabs,
+            vec![PanelKind::Logs, PanelKind::Terminal, PanelKind::Devices]
+        );
+        assert_eq!(tree.find_pane(1).unwrap().active, 1);
+        assert!(!tree.move_tab_to_index(terminal, 1, 2));
+        assert!(tree.move_tab_to_index(
+            TabDrag {
+                pane_id: 1,
+                panel: PanelKind::Devices,
+            },
+            1,
+            0,
+        ));
+        assert_eq!(
+            tree.find_pane(1).unwrap().tabs,
+            vec![PanelKind::Devices, PanelKind::Logs, PanelKind::Terminal]
+        );
+        assert_eq!(tree.find_pane(1).unwrap().active, 0);
+    }
+
+    #[test]
+    fn tab_reorder_to_end_and_across_panes_inserts_at_index() {
+        let mut tree = three_tab_tree();
+        assert!(tree.move_tab_to_end(TabDrag {
+            pane_id: 1,
+            panel: PanelKind::Terminal,
+        }));
+        assert_eq!(
+            tree.find_pane(1).unwrap().tabs,
+            vec![PanelKind::Logs, PanelKind::Devices, PanelKind::Terminal]
+        );
+        assert!(!tree.move_tab_to_end(TabDrag {
+            pane_id: 1,
+            panel: PanelKind::Terminal,
+        }));
+        assert!(tree.drop_tab(
+            TabDrag {
+                pane_id: 1,
+                panel: PanelKind::Logs,
+            },
+            1,
+            DropZone::Right,
+        ));
+        let other = tree
+            .root
+            .panes()
+            .iter()
+            .find(|pane| pane.id != 1)
+            .map(|pane| pane.id)
+            .expect("new pane");
+        assert!(tree.move_tab_to_index(
+            TabDrag {
+                pane_id: 1,
+                panel: PanelKind::Terminal,
+            },
+            other,
+            0,
+        ));
+        assert_eq!(
+            tree.find_pane(other).unwrap().tabs,
+            vec![PanelKind::Terminal, PanelKind::Logs]
+        );
+        assert_eq!(tree.find_pane(other).unwrap().active, 0);
+        assert_eq!(tree.find_pane(1).unwrap().tabs, vec![PanelKind::Devices]);
+    }
 }

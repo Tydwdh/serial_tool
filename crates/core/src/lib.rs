@@ -386,10 +386,11 @@ impl NetworkSerialConfig {
 
 /// Configuration for an interactive serial-over-SSH session.
 ///
-/// Authentication intentionally delegates to the system OpenSSH client
-/// (SSH Agent, default keys, `~/.ssh/config`, or an explicit private key).
-/// Passwords are never stored in the workspace configuration.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Authentication delegates to the system OpenSSH client (SSH Agent, default
+/// keys, `~/.ssh/config`, an explicit private key, or a remembered password).
+/// Remembered passwords stay in the local workspace config and are redacted
+/// from Debug output.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshSerialConfig {
     #[serde(default)]
     pub name: String,
@@ -404,6 +405,24 @@ pub struct SshSerialConfig {
     /// Optional command run on the remote host; empty opens an interactive shell.
     #[serde(default)]
     pub remote_command: String,
+    /// Optional login password remembered in the local workspace config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for SshSerialConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SshSerialConfig")
+            .field("name", &self.name)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("key_path", &self.key_path)
+            .field("remote_command", &self.remote_command)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish()
+    }
 }
 
 const fn default_ssh_port() -> u16 {
@@ -419,6 +438,7 @@ impl Default for SshSerialConfig {
             username: String::new(),
             key_path: String::new(),
             remote_command: String::new(),
+            password: None,
         }
     }
 }
@@ -430,6 +450,7 @@ impl SshSerialConfig {
         self.username = self.username.trim().to_owned();
         self.key_path = self.key_path.trim().to_owned();
         self.remote_command = self.remote_command.trim().to_owned();
+        self.password = self.password.filter(|password| !password.is_empty());
         self
     }
 
@@ -500,6 +521,13 @@ impl SshSerialConfig {
         }
         if self.remote_command.contains('\0') {
             return Err("远程命令不能包含 NUL 字符".to_owned());
+        }
+        if self
+            .password
+            .as_deref()
+            .is_some_and(|password| password.contains(['\n', '\r', '\0']))
+        {
+            return Err("SSH 密码不能包含换行或空字符".to_owned());
         }
         Ok(())
     }

@@ -49,6 +49,14 @@ impl Showcase {
             .child(self.top_serial_controls(cx))
             .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
+            .child(ghost_button(
+                "top-ssh-window",
+                Some(icons::TERMINAL),
+                "SSH",
+                cx.listener(|this, _, window, cx| {
+                    this.open_ssh_window(window, cx);
+                }),
+            ))
             .child(self.top_layout_button(cx))
             .child(self.top_overlay_button("top-plugins", "插件", OverlayPage::Plugins, cx))
             .child(self.top_overlay_button("top-settings", "设置", OverlayPage::Settings, cx))
@@ -75,7 +83,6 @@ impl Showcase {
         let port_label = self.top_port_label();
         let settings = self.serial_settings();
         let network_port = self.active_port_is_network();
-        let ssh_port = self.active_port_is_ssh();
         div()
             .id("top-connection")
             .flex()
@@ -116,9 +123,7 @@ impl Showcase {
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                     .text_size(px(11.))
                     .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(if ssh_port {
-                        "SSH".to_owned()
-                    } else if network_port {
+                    .child(if network_port {
                         "WebSocket".to_owned()
                     } else {
                         format!(
@@ -378,7 +383,7 @@ impl Showcase {
                     .border_b_1()
                     .border_color(tool_ui::theme::c(BORDER_SUBTLE))
                     .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                        this.handle_tab_drop(*drag, pane_id, DropZone::Center, cx);
+                        this.handle_pane_header_drop(*drag, pane_id, cx);
                     }))
                     .child(
                         div()
@@ -388,11 +393,9 @@ impl Showcase {
                             .overflow_hidden()
                             .items_center()
                             .gap(px(2.))
-                            .children(
-                                pane.tabs.iter().map(|panel| {
-                                    self.pane_tab(pane_id, *panel, *panel == active, cx)
-                                }),
-                            ),
+                            .children(pane.tabs.iter().enumerate().map(|(index, panel)| {
+                                self.pane_tab(pane_id, index, *panel, *panel == active, cx)
+                            })),
                     )
                     .child(
                         div()

@@ -16,7 +16,7 @@ use tool_platform::storage::native::NativeFileService;
 use tool_transport::{SerialPortDescriptor, TransportManager};
 
 use crate::command::CommandOutcome;
-use crate::query::{NetworkPortConfig, SshPortConfig};
+use crate::query::NetworkPortConfig;
 use crate::task::{TaskId, TaskManager};
 
 mod command;
@@ -41,7 +41,6 @@ pub struct ApplicationConfig {
     pub terminal_max_entries: usize,
     pub log_max_entries: usize,
     pub network_ports: Vec<NetworkPortConfig>,
-    pub ssh_ports: Vec<SshPortConfig>,
     pub port_aliases: HashMap<String, String>,
     pub port_groups: HashMap<String, String>,
     pub enabled_plugins: Vec<String>,
@@ -61,7 +60,6 @@ impl Default for ApplicationConfig {
             terminal_max_entries: 50_000,
             log_max_entries: 50_000,
             network_ports: Vec::new(),
-            ssh_ports: Vec::new(),
             port_aliases: HashMap::new(),
             port_groups: HashMap::new(),
             enabled_plugins: Vec::new(),
@@ -154,8 +152,4 @@ fn pending(task_id: TaskId, message: impl Into<String>) -> CommandOutcome {
 fn network_config_matches(config: &NetworkPortConfig, port_name: &str) -> bool {
     config.display_name() == port_name
         || tool_platform::network_port_id(config).to_string() == port_name
-}
-
-fn ssh_config_matches(config: &SshPortConfig, port_name: &str) -> bool {
-    config.display_name() == port_name || config.port_id() == port_name
 }

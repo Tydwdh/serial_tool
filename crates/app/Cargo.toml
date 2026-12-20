@@ -30,8 +30,10 @@ tool-core = { path = "../core" }
 tool-databus = { path = "../databus" }
 tool-marketplace = { path = "../marketplace" }
 tool-platform = { path = "../platform" }
+tool-transport = { path = "../transport" }
 tool-ui = { path = "../ui" }
 tool-updater = { path = "../updater" }
+vt100 = "0.15.2"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

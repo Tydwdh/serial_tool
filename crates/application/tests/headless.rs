@@ -9,7 +9,7 @@ use tool_application::{AppCommand, AppError, CommandOutcome, TaskId, TaskState, 
 use tool_core::{Direction, Event, LogLevel, Payload, topics};
 use tool_databus::{DataBus, TopicFilter};
 use tool_platform::storage::FileHandle;
-use tool_platform::{NetworkSerialConfig, PortId, SerialSettings, SshSerialConfig};
+use tool_platform::{NetworkSerialConfig, PortId, SerialSettings};
 use tungstenite::Message;
 
 #[test]
@@ -2592,52 +2592,5 @@ fn network_port_commands_in_the_id_form_share_the_canonical_port() {
         wb.query_transport().config.port_name,
         display,
         "重连写回的名字必须是规范名 `host:port`，否则下一句发送就在 `enqueue_command` 上拿到 PortNotOpen"
-    );
-}
-
-#[test]
-fn ssh_ports_register_remove_and_expose_kind_in_transport_view() {
-    use tool_application::query::PortTypeView;
-    use tool_platform::PortKind;
-
-    let mut wb = Workbench::new(DataBus::new());
-    wb.dispatch(AppCommand::RegisterSshPort {
-        config: SshSerialConfig {
-            name: "板端串口".into(),
-            host: "lab.local".into(),
-            port: 2222,
-            username: "pi".into(),
-            key_path: "~/.ssh/id_ed25519".into(),
-            remote_command: String::new(),
-        },
-    })
-    .unwrap();
-    let view = wb.query_transport();
-    let port = view
-        .ports
-        .iter()
-        .find(|port| port.label == "板端串口")
-        .expect("SSH 端口应出现在端口列表中");
-    assert_eq!(port.kind, PortKind::Ssh);
-    assert_eq!(port.detail, PortTypeView::Ssh);
-
-    // SSH 与网络端口一样不支持 DTR/RTS，错误文案保持各自的类别。
-    let dtr_error = wb
-        .dispatch(AppCommand::SetDtr {
-            port: PortId::new("板端串口"),
-            value: true,
-        })
-        .unwrap_err();
-    assert!(dtr_error.to_string().contains("SSH 端口不支持 DTR/RTS"));
-
-    wb.dispatch(AppCommand::RemoveSshPort {
-        port: PortId::new("ssh://板端串口"),
-    })
-    .unwrap();
-    assert!(
-        !wb.query_transport()
-            .ports
-            .iter()
-            .any(|port| port.label == "板端串口")
     );
 }

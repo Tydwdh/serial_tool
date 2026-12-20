@@ -24,7 +24,6 @@ use crate::descriptor::{
 };
 use crate::error::{TransportError, TransportResult};
 use crate::network::{self, NetworkSerialConfig};
-use crate::ssh::{self, SshSerialConfig};
 use crate::virtual_port::{VirtualSerialPort, execute_virtual_command};
 use crate::wait_for_completion;
 #[cfg(windows)]
@@ -520,80 +519,6 @@ impl TransportManager {
             })),
         ));
 
-        Ok(port_name)
-    }
-
-    // ── 交互式 SSH 串口（系统 OpenSSH 透传）──
-
-    /// 打开一个交互式 SSH 串口会话。端口名使用 `SshSerialConfig::display_name()`，
-    /// 认证由本机 OpenSSH（Agent/默认密钥/`ssh -i`）完成；stdin/stdout 作为
-    /// 双向串口接入与真实串口相同的 DataBus 事件。
-    pub fn open_ssh_serial(&self, config: SshSerialConfig) -> TransportResult<String> {
-        self.reap_closing();
-        let port_name = config.display_name();
-
-        {
-            let guard = self.ports.lock();
-            if let Some(existing) = guard.get(&port_name)
-                && !port_is_dead(existing)
-            {
-                return Ok(port_name);
-            }
-        }
-
-        self.close_port_blocking(&port_name, Duration::from_millis(100))?;
-
-        let (writer, command_rx) = bounded::<SerialCommand>(1024);
-        let stop = Arc::new(AtomicBool::new(false));
-        let alive = Arc::new(AtomicBool::new(true));
-        let connecting = Arc::new(AtomicBool::new(true));
-        let source = format!("serial:{port_name}");
-        let waker = self.repaint_waker.lock().clone();
-        let join = ssh::spawn_ssh_worker(ssh::SshWorkerContext {
-            config: config.clone(),
-            command_rx,
-            stop: Arc::clone(&stop),
-            alive: Arc::clone(&alive),
-            connecting: Arc::clone(&connecting),
-            bus: self.bus.clone(),
-            source: source.clone(),
-            waker,
-            program: ssh::default_ssh_program(),
-            base_args: Vec::new(),
-        })?;
-
-        self.ports.lock().insert(
-            port_name.clone(),
-            PortHandle {
-                config: SerialConfig {
-                    port_name: port_name.clone(),
-                    baud_rate: config.port as u32,
-                    ..SerialConfig::default()
-                },
-                connecting,
-                writer,
-                #[cfg(windows)]
-                wake: None,
-                stop,
-                alive,
-                join: Some(join),
-            },
-        );
-
-        self.bus.publish(Event::system_log(
-            LogLevel::Info,
-            "transport.ssh",
-            format!("正在连接 {port_name}（SSH）"),
-        ));
-        self.bus.publish(Event::new(
-            tool_core::topics::SERIAL_OPENED,
-            source,
-            Direction::Internal,
-            Payload::Json(serde_json::json!({
-                "port": port_name,
-                "ssh": true,
-            })),
-        ));
         Ok(port_name)
     }
 

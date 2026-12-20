@@ -132,7 +132,6 @@ impl Showcase {
         let kind = match port.kind {
             tool_platform::PortKind::Serial => "串口",
             tool_platform::PortKind::Network => "网络",
-            tool_platform::PortKind::Ssh => "SSH",
             tool_platform::PortKind::Unknown => "未知",
         };
         let (state, color) = if is_connected {

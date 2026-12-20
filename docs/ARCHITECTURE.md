@@ -11,7 +11,7 @@
 | `tool-core` | `Event`/`Payload`/`LogLevel`、topic 常量、hex 解析、原子写、时间助手 | `crates/core/src/lib.rs` |
 | `tool-databus` | 唯一事件总线：订阅模式、历史、性能计数 | `crates/databus/src/lib.rs` |
 | `tool-platform` | 平台抽象：存储、native 端点 | `crates/platform/src/lib.rs` |
-| `tool-transport` | 端口 worker：本地串口 / 网络串口 / SSH 串口 / 虚拟串口 | `crates/transport/src/lib.rs` |
+| `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口；独立 SSH 终端会话（PTY + OpenSSH） | `crates/transport/src/lib.rs` |
 | `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench/` |
 | `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
@@ -28,7 +28,7 @@
 crates/app ──────────> crates/ui ──────────────> crates/application
      │                                              │
      └──────────────────────────────────────────────┤
-                                                    ├─> transport（本地/网络/SSH/虚拟串口）
+                                                    ├─> transport（本地/网络/虚拟串口 + SSH PTY 会话）
                                                     ├─> extension + lua_host（插件）
                                                     ├─> marketplace（市场安装）
                                                     └─> updater（自动更新）
@@ -88,13 +88,16 @@ crates/app ──────────> crates/ui ─────────
 
 ## 5. 传输层
 
-- 四种端口：**本地串口**（serialport；Windows 走 overlapped IO + 可取消唤醒，其他平台 portable worker 循环）、
+- 三种串口传输端口：**本地串口**（serialport；Windows 走 overlapped IO + 可取消唤醒，其他平台 portable worker 循环）、
   **网络串口**（WebSocket + JSON-RPC 2.0 接 Moonraker/Klipper：`server.connection.identify` 握手、
   TX = `printer.gcode.script`、RX = `notify_gcode_response`；无 DTR/RTS；端口名 `host:port`）、
-  **SSH 串口**（系统 OpenSSH 子进程，`-tt -v -e none`，stdin/stdout 当串口；Agent/密钥认证；
-  远程命令留空进入交互 Shell；`-v` stderr 的 `Authenticated to` / `Entering interactive session`
-  标记用于区分 `connecting` 与断连；无 DTR/RTS；端口名 `display_name()`）、
   **虚拟串口**（内存实现，供插件场景测试与 CI）。
+- **独立 SSH 终端窗口**不属于 `TransportManager` / 串口端口 / 插件 serial API，而是由顶栏「SSH」打开的第二个
+  原生 GPUI 窗口承担：`hardware-workbench-app::ssh_window` 管理连接配置与交互，`tool_transport::SshTerminalSession`
+  通过 `portable-pty` 启动系统 OpenSSH（本地 PTY；`-tt -e none`、`StrictHostKeyChecking=accept-new`、
+  密钥/Agent 或 `SSH_ASKPASS` 密码），窗口/侧栏尺寸变化调用 `MasterPty::resize` 让 OpenSSH 透传远程
+  `window-change`；输出交给 `crates/app/src/ssh_terminal.rs` 的 `vt100::Parser`（光标寻址、备用屏、ANSI 颜色、
+  宽字符、滚动回退），渲染为等宽字符网格；Windows ConPTY 的 `ESC[6n` 光标位置查询由引擎回报。
 - 错误翻译：`translate_error` 产出可操作中文（判定读 kind、文案降级为细节）；`Serial` 臂的残留见
   [known-gaps.md](known-gaps.md)。
 - `TransportManager` 本身实现 `tool_platform::TransportBackend`；`Workbench` 不再另持
@@ -150,7 +153,7 @@ crates/app ──────────> crates/ui ─────────
 
 ## 9. 状态与持久化
 
-- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络/SSH 端口、发送历史与自研 Dock 布局；
+- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络端口、SSH 终端连接配置（含本机保存的掩码显示密码）、发送历史与自研 Dock 布局；
   原子写；首次启动从旧 `workspace.json` 迁移可识别字段与中心/右侧/底部 Dock 结构
   （`crates/app/src/layout.rs`、`config.rs`）。
 - 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/logging.rs` 安装

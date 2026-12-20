@@ -16,7 +16,6 @@ pub enum PortTypeView {
     Bluetooth,
     Pci,
     Network,
-    Ssh,
     Unknown,
 }
 
@@ -34,7 +33,6 @@ impl std::fmt::Display for PortTypeView {
             Self::Bluetooth => write!(f, "Bluetooth"),
             Self::Pci => write!(f, "PCI"),
             Self::Network => write!(f, "网络"),
-            Self::Ssh => write!(f, "SSH"),
             Self::Unknown => Ok(()),
         }
     }
@@ -47,7 +45,6 @@ impl From<tool_transport::PortType> for PortTypeView {
             tool_transport::PortType::Bluetooth => Self::Bluetooth,
             tool_transport::PortType::Pci => Self::Pci,
             tool_transport::PortType::Network => Self::Network,
-            tool_transport::PortType::Ssh => Self::Ssh,
             tool_transport::PortType::Unknown => Self::Unknown,
         }
     }
@@ -88,7 +85,6 @@ impl From<PortDescriptor> for PortView {
     fn from(port: PortDescriptor) -> Self {
         let detail = match port.kind {
             PortKind::Network => PortTypeView::Network,
-            PortKind::Ssh => PortTypeView::Ssh,
             PortKind::Serial | PortKind::Unknown => PortTypeView::Unknown,
         };
         Self {
@@ -106,10 +102,10 @@ impl From<PortDescriptor> for PortView {
 impl From<tool_transport::SerialPortDescriptor> for PortView {
     fn from(port: tool_transport::SerialPortDescriptor) -> Self {
         let detail = PortTypeView::from(port.port_type);
-        let kind = match detail {
-            PortTypeView::Network => PortKind::Network,
-            PortTypeView::Ssh => PortKind::Ssh,
-            _ => PortKind::Serial,
+        let kind = if detail.is_network() {
+            PortKind::Network
+        } else {
+            PortKind::Serial
         };
         let label = port.port_name.clone();
         Self {
@@ -274,16 +270,6 @@ mod tests {
         view.remove_port(&port);
         assert_eq!(view.connected, None);
         assert!(!view.connecting);
-    }
-
-    #[test]
-    fn ssh_descriptor_maps_to_ssh_kind_and_detail() {
-        let ssh = PortView::from(SerialPortDescriptor {
-            port_name: "ssh://板端串口".to_owned(),
-            port_type: tool_transport::PortType::Ssh,
-        });
-        assert_eq!(ssh.kind, PortKind::Ssh);
-        assert_eq!(ssh.detail.to_string(), "SSH");
     }
 
     #[test]

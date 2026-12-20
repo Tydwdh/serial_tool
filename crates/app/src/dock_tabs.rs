@@ -28,6 +28,7 @@ impl Showcase {
     pub(crate) fn pane_tab(
         &self,
         pane_id: u64,
+        tab_index: usize,
         panel: PanelKind,
         active: bool,
         cx: &mut Context<Self>,
@@ -49,7 +50,44 @@ impl Showcase {
                     pane_id, &tab_key, group, &title, panel, cx,
                 ))
             })
+            .when(self.dragging_tab.is_some(), |el| {
+                el.child(self.tab_reorder_zone(pane_id, tab_index, false, cx))
+                    .child(self.tab_reorder_zone(pane_id, tab_index + 1, true, cx))
+            })
             .into_any_element()
+    }
+
+    fn tab_reorder_zone(
+        &self,
+        pane_id: u64,
+        insert_index: usize,
+        right_half: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = if right_half {
+            "dock-tab-reorder-right"
+        } else {
+            "dock-tab-reorder-left"
+        };
+        div()
+            .id(SharedString::from(format!("{id}-{pane_id}-{insert_index}")))
+            .absolute()
+            .top(px(0.))
+            .bottom(px(0.))
+            .when(right_half, |el| el.right(px(0.)))
+            .when(!right_half, |el| el.left(px(0.)))
+            .w(relative(0.5))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(tool_ui::theme::a(0x00000000))
+            .drag_over::<TabDrag>(|style, _, _, _| {
+                style
+                    .bg(tool_ui::theme::accent_with_alpha(0.16))
+                    .border_color(tool_ui::theme::c(ACCENT))
+            })
+            .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
+                this.handle_tab_reorder_drop(*drag, pane_id, insert_index, cx);
+            }))
     }
 
     fn pane_tab_inner(
@@ -225,6 +263,40 @@ impl Showcase {
                 this.handle_tab_drop(*drag, pane_id, zone, cx);
             }))
             .child(label)
+    }
+
+    pub(crate) fn handle_tab_reorder_drop(
+        &mut self,
+        drag: TabDrag,
+        target_pane: u64,
+        insert_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.panel == PanelKind::Sender {
+            self.close_sender_history(cx);
+        }
+        if self.dock.move_tab_to_index(drag, target_pane, insert_index) {
+            self.persist();
+        }
+        self.dragging_tab = None;
+        cx.notify();
+    }
+
+    pub(crate) fn handle_pane_header_drop(
+        &mut self,
+        drag: TabDrag,
+        target_pane: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.pane_id != target_pane {
+            self.handle_tab_drop(drag, target_pane, DropZone::Center, cx);
+            return;
+        }
+        if self.dock.move_tab_to_end(drag) {
+            self.persist();
+        }
+        self.dragging_tab = None;
+        cx.notify();
     }
 
     pub(crate) fn handle_tab_drop(

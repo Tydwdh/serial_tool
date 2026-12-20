@@ -38,15 +38,23 @@
 - `network_config_matches` 已把 `display_name()` / `port_id()` 两种形态收敛到一处，
   路由输入保持 bool 是最小表示。
 
-## SSH 串口边界（v1）
+## 独立 SSH 终端边界（v1）
 
-- 状态：保留。Owner：`tool-transport` / `hardware-workbench-app`。关闭条件：需要密码/键盘交互认证或完整 VT 终端模拟时。
-- 认证：使用系统 OpenSSH 的 SSH Agent、默认密钥、`~/.ssh/config` 或 `ssh -i`；固定 `BatchMode=yes`
-  以避免无 TTY 桌面进程卡在密码提示，因此**不保存也不支持密码/交互式 2FA 认证**。
-- 远程命令：原样作为一个参数交给 `ssh`，适合 `picocom` / `screen` / `minicom` / Shell；不额外注入任何命令。
-- 终端呈现：接收区是行式日志终端，`format_terminal_text` 会剥离 CSI/OSC ANSI 序列并应用退格，
-  但不做光标寻址/全屏重绘；`vim`/`htop` 等全屏 TUI 不在支持范围内，交互 Shell 与逐行工具可用。
-- 进程：Windows 使用 `CREATE_NO_WINDOW` 隐藏 OpenSSH 控制台；退出/kill/停止由 worker 负责回收子进程。
+- 状态：保留。Owner：`tool-transport` / `hardware-workbench-app`。归属独立原生窗口（顶栏「SSH」），
+  不进入串口端口列表、发送器、Dock 或插件 serial API；关闭条件：需要多标签会话、鼠标/图形终端协议时才升级。
+- 仿真：使用成熟 `vt100` crate 的 `vt100::Parser`（光标寻址、备用屏、ANSI 16/256/真彩色、粗体/斜体/
+  下划线/反显、宽字符、滚动回退、应用光标键），GPUI 仅做等宽字符网格渲染；Windows ConPTY 的
+  `ESC[6n` 光标位置查询由引擎回报，输入按键支持应用光标模式 `ESC O A..D`。
+- PTY 与缩放：`portable-pty` 创建本地真实 PTY（Windows ConPTY / Unix openpty），OpenSSH 在 PTY 内以
+  `-tt -e none` 运行；窗口或连接侧栏宽度变化会调用 `MasterPty::resize` 触发远端 `window-change`。
+- 认证：SSH Agent、默认密钥、`~/.ssh/config`、`ssh -i` 或登录密码。密码通过本程序隐藏
+  `SSH_ASKPASS` 入口（`SSH_ASKPASS_REQUIRE=force`，需 OpenSSH 8.4+）传入子进程环境，不进入 argv。
+- 密码按用户要求保存在本机工作区 JSON（本机明文，界面 TextInput 掩码显示，Debug 输出脱敏）；
+  请按本机账户权限保护工作区配置文件。暂不支持多轮验证码/OTP 或交互式键盘菜单。
+- 远程命令：原样作为一个参数交给 `ssh`，适合 `picocom` / `screen` / `minicom` / Shell；留空进入交互 Shell。
+- 未覆盖：Sixel/Kitty 图形协议、终端鼠标上报、内嵌图片与多标签/分屏 SSH 会话；当前单窗口单会话，
+  可重复打开多个 SSH 窗口；滚动回退保留最近 4000 行；复制为整屏文本复制（无鼠标拖选高亮）。
+- 进程：打开本地 PTY 并由会话析构负责 kill/wait 与线程回收；Windows 不加载控制台窗口。
 
 ## 平台与构建
 

@@ -1,56 +1,244 @@
-//! 交互式 SSH 串口：把本机 OpenSSH 客户端作为端口 worker 的子进程，
-//! 把 stdin/stdout 当作双向串口，终端/发送器/插件与真实串口使用同一套事件。
+//! Dedicated interactive SSH terminal session backed by a real local PTY,
+//! system OpenSSH, and a `vt100` terminal emulator in the UI window.
 //!
-//! 认证完全交给 OpenSSH：SSH Agent、默认密钥、`~/.ssh/config` 或显式私钥路径。
-//! 使用 `BatchMode=yes` 避免在无 TTY 的桌面进程中挂起等待密码提示；认证失败时
-//! OpenSSH 会立即退出并把原因写入 stderr，宿主将其转成可读错误日志。
+//! The SSH window owns the process; resizing the embedded terminal propagates
+//! `TIOCSWINSZ`/ConPTY size to the local PTY and remote PTY. Passwords are
+//! supplied through the hidden `SSH_ASKPASS` entrypoint only for process
+//! startup and are never included in argv.
 
-use crate::{
-    AliveGuard, RepaintWaker, SerialCommand, TransportResult, serial_rx_event, serial_tx_event,
-};
-use crossbeam_channel::Receiver;
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tool_core::{Event, LogLevel};
-use tool_databus::DataBus;
 
 pub use tool_core::SshSerialConfig;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const ASKPASS_MODE_ENV: &str = "HARDWARE_WORKBENCH_SSH_ASKPASS";
+pub const ASKPASS_PASSWORD_ENV: &str = "HARDWARE_WORKBENCH_SSH_PASSWORD";
 
-fn publish_ssh_error(bus: &DataBus, port_name: &str, detail: impl std::fmt::Display) {
-    bus.publish(Event::system_log(
-        LogLevel::Error,
-        "transport.ssh",
-        format!("{port_name} {detail}"),
-    ));
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SshTerminalEvent {
+    Connected,
+    Output(Vec<u8>),
+    Closed { detail: String, success: bool },
 }
 
-pub(crate) struct SshWorkerContext {
-    pub(crate) config: SshSerialConfig,
-    pub(crate) command_rx: Receiver<SerialCommand>,
-    pub(crate) stop: Arc<AtomicBool>,
-    pub(crate) alive: Arc<AtomicBool>,
-    pub(crate) connecting: Arc<AtomicBool>,
-    pub(crate) bus: DataBus,
-    pub(crate) source: String,
-    pub(crate) waker: Option<Arc<dyn RepaintWaker>>,
-    /// OpenSSH 可执行文件；默认 `ssh`，可通过环境变量或测试替换。
-    pub(crate) program: OsString,
-    /// 测试注入的前置参数（生产为空）。
-    pub(crate) base_args: Vec<OsString>,
+pub struct SshTerminalSession {
+    output_rx: std::sync::mpsc::Receiver<SshTerminalEvent>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
+    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    master: Option<Box<dyn MasterPty + Send>>,
+    stop: Arc<AtomicBool>,
+    joins: Vec<JoinHandle<()>>,
 }
 
-pub(crate) fn default_ssh_program() -> OsString {
+impl SshTerminalSession {
+    pub fn spawn(config: &SshSerialConfig, rows: u16, cols: u16) -> Result<Self, String> {
+        Self::spawn_with_program(config, default_ssh_program(), Vec::new(), rows, cols)
+    }
+
+    pub(crate) fn spawn_with_program(
+        config: &SshSerialConfig,
+        program: OsString,
+        base_args: Vec<OsString>,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Self, String> {
+        config.validate()?;
+        let (master, child, reader, writer) = spawn_pty(program, base_args, config, rows, cols)?;
+        let (output_tx, output_rx) = std::sync::mpsc::channel();
+        let child = Arc::new(Mutex::new(child));
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader_join = spawn_reader(reader, output_tx.clone());
+        let waiter_join = spawn_waiter(Arc::clone(&child), Arc::clone(&stop), output_tx);
+        Ok(Self {
+            output_rx,
+            writer: Arc::new(Mutex::new(Some(writer))),
+            child,
+            master: Some(master),
+            stop,
+            joins: vec![reader_join, waiter_join],
+        })
+    }
+
+    pub fn try_event(&self) -> Option<SshTerminalEvent> {
+        self.output_rx.try_recv().ok()
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        let mut guard = self
+            .writer
+            .lock()
+            .map_err(|_| "SSH 终端写入锁定失败".to_owned())?;
+        let writer = guard.as_mut().ok_or_else(|| "SSH 终端已关闭".to_owned())?;
+        writer
+            .write_all(bytes)
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("SSH 写入失败：{error}"))
+    }
+
+    /// Propagate the embedded terminal viewport size to the local PTY and the
+    /// remote SSH session (OpenSSH sends `window-change` on SIGWINCH).
+    pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
+        let Some(master) = self.master.as_ref() else {
+            return Err("SSH 终端已关闭".to_owned());
+        };
+        master
+            .resize(pty_size(rows, cols))
+            .map_err(|error| format!("调整 SSH 终端大小失败：{error}"))
+    }
+}
+
+impl Drop for SshTerminalSession {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.writer.lock().ok().map(|mut writer| writer.take());
+        self.master.take();
+        for join in self.joins.drain(..) {
+            let _ = join.join();
+        }
+    }
+}
+
+type PtyMaster = Box<dyn MasterPty + Send>;
+type PtyChild = Box<dyn portable_pty::Child + Send + Sync>;
+type PtyParts = (
+    PtyMaster,
+    PtyChild,
+    Box<dyn Read + Send>,
+    Box<dyn Write + Send>,
+);
+
+fn pty_size(rows: u16, cols: u16) -> PtySize {
+    PtySize {
+        rows: rows.max(2),
+        cols: cols.max(20),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn spawn_pty(
+    program: OsString,
+    base_args: Vec<OsString>,
+    config: &SshSerialConfig,
+    rows: u16,
+    cols: u16,
+) -> Result<PtyParts, String> {
+    let pair = native_pty_system()
+        .openpty(pty_size(rows, cols))
+        .map_err(|error| format!("创建 SSH 终端失败：{error}"))?;
+    let mut command = CommandBuilder::new(&program);
+    command.args(base_args);
+    command.args(ssh_arguments(config));
+    apply_askpass_env(&mut command, config)?;
+    let child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|error| format!("SSH 启动失败：{error}"))?;
+    drop(pair.slave);
+    let reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|error| format!("无法读取 SSH 终端：{error}"))?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|error| format!("无法写入 SSH 终端：{error}"))?;
+    Ok((pair.master, child, reader, writer))
+}
+
+fn spawn_reader(
+    mut reader: Box<dyn Read + Send>,
+    output_tx: std::sync::mpsc::Sender<SshTerminalEvent>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(size) => {
+                    if output_tx
+                        .send(SshTerminalEvent::Output(buffer[..size].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    })
+}
+
+fn spawn_waiter(
+    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    stop: Arc<AtomicBool>,
+    output_tx: std::sync::mpsc::Sender<SshTerminalEvent>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let started = Instant::now();
+        let mut announced = false;
+        loop {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let status = child
+                .lock()
+                .ok()
+                .and_then(|mut child| child.try_wait().ok().flatten());
+            if let Some(status) = status {
+                let detail = match status.signal() {
+                    Some(signal) => format!("信号 {signal}"),
+                    None => format!("退出码 {}", status.exit_code()),
+                };
+                let _ = output_tx.send(SshTerminalEvent::Closed {
+                    detail,
+                    success: status.success(),
+                });
+                break;
+            }
+            if !announced && started.elapsed() >= Duration::from_millis(250) {
+                announced = true;
+                let _ = output_tx.send(SshTerminalEvent::Connected);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    })
+}
+
+fn default_ssh_program() -> OsString {
     std::env::var_os("HARDWARE_WORKBENCH_SSH_BIN")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| OsString::from("ssh"))
+}
+
+fn apply_askpass_env(command: &mut CommandBuilder, config: &SshSerialConfig) -> Result<(), String> {
+    let Some(password) = config
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    else {
+        return Ok(());
+    };
+    let askpass =
+        std::env::current_exe().map_err(|error| format!("无法定位 SSH askpass 程序：{error}"))?;
+    let exe = askpass.to_string_lossy().into_owned();
+    command.env("SSH_ASKPASS", exe);
+    command.env("SSH_ASKPASS_REQUIRE", "force");
+    command.env("DISPLAY", ":0");
+    command.env(ASKPASS_MODE_ENV, "1");
+    command.env(ASKPASS_PASSWORD_ENV, password);
+    Ok(())
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
@@ -64,14 +252,31 @@ fn expand_tilde(path: &str) -> PathBuf {
 
 fn ssh_arguments(config: &SshSerialConfig) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
+    let password_auth = config
+        .password
+        .as_deref()
+        .is_some_and(|password| !password.is_empty());
+    for arg in ["-tt", "-e", "none", "-o"] {
+        args.push(OsString::from(arg));
+    }
+    if password_auth {
+        for arg in [
+            "BatchMode=no",
+            "-o",
+            "PubkeyAuthentication=no",
+            "-o",
+            "PreferredAuthentications=password,keyboard-interactive",
+            "-o",
+            "NumberOfPasswordPrompts=1",
+            "-o",
+        ] {
+            args.push(OsString::from(arg));
+        }
+    } else {
+        args.push(OsString::from("BatchMode=yes"));
+        args.push(OsString::from("-o"));
+    }
     for arg in [
-        "-tt",
-        "-v",
-        "-e",
-        "none",
-        "-o",
-        "BatchMode=yes",
-        "-o",
         "StrictHostKeyChecking=accept-new",
         "-o",
         "ConnectTimeout=10",
@@ -96,376 +301,6 @@ fn ssh_arguments(config: &SshSerialConfig) -> Vec<OsString> {
     args
 }
 
-/// OpenSSH `-v` 输出中确认认证/会话已建立的标记（大小写不敏感的英文原文）。
-fn is_authenticated_line(line: &str) -> bool {
-    line.contains("Authenticated to") || line.contains("Entering interactive session")
-}
-
-/// `-v` 的大量调试输出和已知的主机密钥提示不进入系统日志。
-fn should_publish_stderr(line: &str) -> bool {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if trimmed.contains("debug1:")
-        || trimmed.contains("debug2:")
-        || trimmed.contains("debug3:")
-        || trimmed.starts_with("OpenSSH_")
-        || trimmed.starts_with("OpenSSH_for_")
-        || trimmed.contains("Permanently added")
-        || (trimmed.starts_with("Connection to ") && trimmed.contains("closed."))
-    {
-        return false;
-    }
-    true
-}
-
-pub(crate) fn spawn_ssh_worker(context: SshWorkerContext) -> TransportResult<JoinHandle<()>> {
-    Ok(thread::spawn(move || ssh_worker_loop(context)))
-}
-
-struct SshRuntime {
-    command_rx: Receiver<SerialCommand>,
-    stop: Arc<AtomicBool>,
-    connecting: Arc<AtomicBool>,
-    bus: DataBus,
-    source: String,
-    port_name: String,
-    waker: Option<Arc<dyn RepaintWaker>>,
-    stderr_rx: Receiver<String>,
-}
-
-struct SshPumps {
-    stdout: Option<JoinHandle<()>>,
-    stderr: Option<JoinHandle<()>>,
-}
-
-struct SshDriveOutcome {
-    exit_status: Option<std::process::ExitStatus>,
-    had_stderr_error: bool,
-    write_failed: bool,
-    timed_out: bool,
-}
-
-fn spawn_ssh_process(
-    program: OsString,
-    base_args: Vec<OsString>,
-    config: &SshSerialConfig,
-) -> std::io::Result<std::process::Child> {
-    let mut command = Command::new(program);
-    command.args(base_args);
-    command.args(ssh_arguments(config));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-}
-
-fn spawn_ssh_pumps(
-    stdout: Option<std::process::ChildStdout>,
-    stderr: Option<std::process::ChildStderr>,
-    bus: &DataBus,
-    source: &str,
-    connecting: &Arc<AtomicBool>,
-    stop: &Arc<AtomicBool>,
-    waker: &Option<Arc<dyn RepaintWaker>>,
-) -> (SshPumps, Receiver<String>) {
-    let stdout = stdout.map(|stdout| {
-        let bus = bus.clone();
-        let source = source.to_owned();
-        let connecting = Arc::clone(connecting);
-        let stop = Arc::clone(stop);
-        let waker = waker.clone();
-        thread::spawn(move || pump_stdout(stdout, &bus, &source, &connecting, &stop, &waker))
-    });
-    let (stderr_tx, stderr_rx) = crossbeam_channel::unbounded::<String>();
-    let stderr = stderr.map(|stderr| {
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            let mut buffer = Vec::new();
-            loop {
-                buffer.clear();
-                match reader.read_until(b'\n', &mut buffer) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let line = String::from_utf8_lossy(&buffer)
-                            .trim_end_matches(['\r', '\n'])
-                            .to_owned();
-                        if stderr_tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-        })
-    });
-    (SshPumps { stdout, stderr }, stderr_rx)
-}
-
-fn ssh_worker_loop(context: SshWorkerContext) {
-    let SshWorkerContext {
-        config,
-        command_rx,
-        stop,
-        alive,
-        connecting,
-        bus,
-        source,
-        waker,
-        program,
-        base_args,
-    } = context;
-    let _alive_guard = AliveGuard(Arc::clone(&alive));
-    let port_name = crate::extract_port(&source);
-
-    if let Err(detail) = config.validate() {
-        publish_ssh_error(&bus, &port_name, format_args!("SSH 配置无效：{detail}"));
-        return;
-    }
-    let mut child = match spawn_ssh_process(program, base_args, &config) {
-        Ok(child) => child,
-        Err(error) => {
-            publish_ssh_error(&bus, &port_name, format_args!("SSH 启动失败：{error}"));
-            return;
-        }
-    };
-    let mut stdin = child.stdin.take();
-    let (pumps, stderr_rx) = spawn_ssh_pumps(
-        child.stdout.take(),
-        child.stderr.take(),
-        &bus,
-        &source,
-        &connecting,
-        &stop,
-        &waker,
-    );
-    let runtime = SshRuntime {
-        command_rx,
-        stop,
-        connecting,
-        bus,
-        source,
-        port_name,
-        waker,
-        stderr_rx,
-    };
-    let outcome = drive_ssh_child(&runtime, &mut child, &mut stdin, Instant::now());
-    drop(stdin);
-    if runtime.stop.load(Ordering::Acquire)
-        || outcome.timed_out
-        || outcome.write_failed
-        || outcome.exit_status.is_none()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if let Some(join) = pumps.stdout {
-        let _ = join.join();
-    }
-    if let Some(join) = pumps.stderr {
-        let _ = join.join();
-    }
-    let mut had_stderr_error = outcome.had_stderr_error;
-    drain_stderr_lines(
-        &runtime.stderr_rx,
-        &runtime.connecting,
-        &runtime.bus,
-        &runtime.port_name,
-        &mut had_stderr_error,
-    );
-    finish_ssh_session(&runtime, &outcome, had_stderr_error);
-}
-
-fn drive_ssh_child(
-    runtime: &SshRuntime,
-    child: &mut std::process::Child,
-    stdin: &mut Option<ChildStdin>,
-    started: Instant,
-) -> SshDriveOutcome {
-    let mut outcome = SshDriveOutcome {
-        exit_status: None,
-        had_stderr_error: false,
-        write_failed: false,
-        timed_out: false,
-    };
-    loop {
-        drain_stderr_lines(
-            &runtime.stderr_rx,
-            &runtime.connecting,
-            &runtime.bus,
-            &runtime.port_name,
-            &mut outcome.had_stderr_error,
-        );
-        while let Ok(command) = runtime.command_rx.try_recv() {
-            if !execute_ssh_command(
-                command,
-                stdin,
-                &runtime.bus,
-                &runtime.source,
-                &runtime.port_name,
-                &runtime.waker,
-                &mut outcome.write_failed,
-            ) {
-                break;
-            }
-        }
-        if outcome.write_failed || runtime.stop.load(Ordering::Acquire) {
-            break;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                outcome.exit_status = Some(status);
-                break;
-            }
-            Ok(None) => {}
-            Err(error) => {
-                publish_ssh_error(
-                    &runtime.bus,
-                    &runtime.port_name,
-                    format_args!("等待 SSH 进程失败：{error}"),
-                );
-                break;
-            }
-        }
-        if runtime.connecting.load(Ordering::Acquire) && started.elapsed() >= CONNECT_TIMEOUT {
-            outcome.timed_out = true;
-            publish_ssh_error(&runtime.bus, &runtime.port_name, "SSH 连接超时（15 秒）");
-            break;
-        }
-        thread::sleep(Duration::from_millis(3));
-    }
-    outcome
-}
-
-fn finish_ssh_session(runtime: &SshRuntime, outcome: &SshDriveOutcome, had_stderr_error: bool) {
-    if runtime.stop.load(Ordering::Acquire) || outcome.write_failed || outcome.timed_out {
-        return;
-    }
-    let status = outcome
-        .exit_status
-        .map(|status| status.to_string())
-        .unwrap_or_else(|| "未知状态".to_owned());
-    if runtime.connecting.load(Ordering::Acquire) {
-        if !had_stderr_error {
-            publish_ssh_error(
-                &runtime.bus,
-                &runtime.port_name,
-                format_args!("SSH 连接失败：{status}"),
-            );
-        }
-    } else {
-        publish_ssh_error(
-            &runtime.bus,
-            &runtime.port_name,
-            format_args!("SSH 会话断开：{status}"),
-        );
-    }
-}
-
-fn drain_stderr_lines(
-    stderr_rx: &Receiver<String>,
-    connecting: &AtomicBool,
-    bus: &DataBus,
-    port_name: &str,
-    had_stderr_error: &mut bool,
-) {
-    while let Ok(line) = stderr_rx.try_recv() {
-        if is_authenticated_line(&line) {
-            connecting.store(false, Ordering::Release);
-        } else if should_publish_stderr(&line) {
-            *had_stderr_error = true;
-            publish_ssh_error(bus, port_name, format_args!("{line}"));
-        }
-    }
-}
-
-/// 执行一条命令；返回 `false` 表示写入失败且 worker 必须退出。
-fn execute_ssh_command(
-    command: SerialCommand,
-    stdin: &mut Option<ChildStdin>,
-    bus: &DataBus,
-    source: &str,
-    port_name: &str,
-    waker: &Option<Arc<dyn RepaintWaker>>,
-    write_failed: &mut bool,
-) -> bool {
-    match command {
-        SerialCommand::Write { bytes, completion } => {
-            let result = match stdin.as_mut() {
-                Some(stdin) => stdin.write_all(&bytes).and_then(|()| stdin.flush()),
-                None => Err(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "SSH stdin 已关闭",
-                )),
-            };
-            match result {
-                Ok(()) => {
-                    bus.publish(serial_tx_event(source.to_owned(), bytes));
-                    if let Some(waker) = waker {
-                        waker.wake();
-                    }
-                    if let Some(completion) = completion {
-                        let _ = completion.send(Ok(()));
-                    }
-                    true
-                }
-                Err(error) => {
-                    publish_ssh_error(bus, port_name, format_args!("写入失败：{error}"));
-                    if let Some(completion) = completion {
-                        let _ = completion.send(Err(error));
-                    }
-                    *write_failed = true;
-                    false
-                }
-            }
-        }
-        SerialCommand::SetDtr { completion, .. } | SerialCommand::SetRts { completion, .. } => {
-            if let Some(completion) = completion {
-                let _ = completion.send(Err(std::io::Error::other("SSH 端口不支持 DTR/RTS")));
-            }
-            true
-        }
-    }
-}
-
-fn pump_stdout(
-    stdout: impl Read,
-    bus: &DataBus,
-    source: &str,
-    connecting: &AtomicBool,
-    stop: &AtomicBool,
-    waker: &Option<Arc<dyn RepaintWaker>>,
-) {
-    let mut reader = BufReader::new(stdout);
-    let mut buffer = [0_u8; 4096];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(size) => {
-                connecting.store(false, Ordering::Release);
-                bus.publish(serial_rx_event(source.to_owned(), buffer[..size].to_vec()));
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +313,7 @@ mod tests {
             username: "pi".into(),
             key_path: "~/.ssh/id_ed25519".into(),
             remote_command: "picocom -b 115200 /dev/ttyUSB0".into(),
+            password: None,
         }
     }
 
@@ -489,104 +325,69 @@ mod tests {
             .collect();
         assert!(args.contains(&"-tt".to_owned()));
         assert!(args.contains(&"BatchMode=yes".to_owned()));
+        assert!(!args.contains(&"-v".to_owned()));
+        assert!(args.contains(&"-i".to_owned()));
         assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_owned()));
         assert!(args.contains(&"ConnectTimeout=10".to_owned()));
         assert_eq!(args[args.len() - 2], "pi@192.168.1.20");
         assert_eq!(args[args.len() - 1], "picocom -b 115200 /dev/ttyUSB0");
         assert!(args.contains(&"-p".to_owned()));
-        assert!(args.contains(&"-i".to_owned()));
     }
 
     #[test]
-    fn authentication_marker_and_stderr_filtering_are_stable() {
-        assert!(is_authenticated_line(
-            "debug1: Authenticated to host (via loopback)."
-        ));
-        assert!(is_authenticated_line(
-            "debug1: Entering interactive session."
-        ));
-        assert!(!is_authenticated_line("Permission denied (publickey)."));
-        assert!(!should_publish_stderr("debug1: Authenticated to host"));
-        assert!(!should_publish_stderr(
-            "Warning: Permanently added 'host' to the list of known hosts."
-        ));
-        assert!(should_publish_stderr("Permission denied (publickey)."));
-        assert!(should_publish_stderr(
-            "ssh: connect to host 10.0.0.2 port 22: Connection refused"
-        ));
+    fn password_auth_disables_batch_mode_and_keeps_secret_out_of_arguments() {
+        let mut config = config();
+        config.password = Some("s3cret".into());
+        let args: Vec<String> = ssh_arguments(&config)
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"BatchMode=no".to_owned()));
+        assert!(args.contains(&"PubkeyAuthentication=no".to_owned()));
+        assert!(
+            args.contains(&"PreferredAuthentications=password,keyboard-interactive".to_owned())
+        );
+        assert!(!args.iter().any(|arg| arg.contains("s3cret")));
     }
 
     #[cfg(unix)]
     #[test]
-    fn worker_bridges_stdin_stdout_and_connection_state() {
-        use crate::serial_topics;
-        use tool_core::Payload;
-        use tool_databus::{DataBus, TopicFilter};
-
-        let bus = DataBus::new();
-        let rx = bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_RX));
-        let tx = bus.subscribe(TopicFilter::exact(serial_topics::SERIAL_TX));
-        let (writer, command_rx) = crossbeam_channel::bounded(16);
-        let stop = Arc::new(AtomicBool::new(false));
-        let alive = Arc::new(AtomicBool::new(true));
-        let connecting = Arc::new(AtomicBool::new(true));
-        let context = SshWorkerContext {
-            config: SshSerialConfig {
-                name: "echo".into(),
-                host: "interactive".into(),
-                ..SshSerialConfig::default()
-            },
-            command_rx,
-            stop: Arc::clone(&stop),
-            alive: Arc::clone(&alive),
-            connecting: Arc::clone(&connecting),
-            bus,
-            source: "serial:echo".into(),
-            waker: None,
-            program: OsString::from("/bin/sh"),
-            base_args: vec![
-                OsString::from("-c"),
-                OsString::from("printf 'debug1: Entering interactive session.\\n' >&2; cat"),
-            ],
+    fn pty_session_bridges_io_resizes_and_reports_exit() {
+        let config = SshSerialConfig {
+            host: "interactive".into(),
+            ..SshSerialConfig::default()
         };
-        let join = spawn_ssh_worker(context).unwrap();
+        let mut session = SshTerminalSession::spawn_with_program(
+            &config,
+            OsString::from("/bin/sh"),
+            vec![
+                OsString::from("-c"),
+                OsString::from("printf 'hello\\n'; cat; printf 'bye\\n'"),
+            ],
+            24,
+            80,
+        )
+        .unwrap();
+        session.resize(30, 100).unwrap();
+        session.write(b"ping\n").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while connecting.load(Ordering::Acquire) && Instant::now() < deadline {
+        let mut output = Vec::new();
+        let mut closed = None;
+        while closed.is_none() && Instant::now() < deadline {
+            while let Some(event) = session.try_event() {
+                match event {
+                    SshTerminalEvent::Output(bytes) => output.extend_from_slice(&bytes),
+                    SshTerminalEvent::Closed { detail, success } => {
+                        closed = Some((detail, success));
+                    }
+                    SshTerminalEvent::Connected => {}
+                }
+            }
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(
-            !connecting.load(Ordering::Acquire),
-            "stderr 认证标记应清除 connecting"
-        );
-
-        let (done_tx, done_rx) = crossbeam_channel::bounded(1);
-        writer
-            .send(SerialCommand::Write {
-                bytes: b"hello\n".to_vec(),
-                completion: Some(done_tx),
-            })
-            .unwrap();
-        done_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap()
-            .unwrap();
-        let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        match event.payload {
-            Payload::Bytes(bytes) => assert_eq!(bytes, b"hello\n"),
-            other => panic!("unexpected RX payload: {other:?}"),
-        }
-        let event = tx.recv_timeout(Duration::from_secs(2)).unwrap();
-        match event.payload {
-            Payload::Bytes(bytes) => assert_eq!(bytes, b"hello\n"),
-            other => panic!("unexpected TX payload: {other:?}"),
-        }
-
-        stop.store(true, Ordering::Release);
-        let _ = writer.send(SerialCommand::Write {
-            bytes: Vec::new(),
-            completion: None,
-        });
-        join.join().unwrap();
-        assert!(!alive.load(Ordering::Acquire));
+        let text = String::from_utf8_lossy(&output).into_owned();
+        assert!(text.contains("hello"), "output was {text:?}");
+        assert!(text.contains("bye"), "output was {text:?}");
+        assert!(closed.is_some_and(|(_, success)| success));
     }
 }

@@ -45,7 +45,9 @@ mod sender;
 mod serial_controls;
 mod serial_ingest;
 mod settings;
-mod ssh_panel;
+mod ssh_askpass;
+mod ssh_terminal;
+mod ssh_window;
 mod terminal;
 mod terminal_interactive;
 mod terminal_selection;
@@ -774,7 +776,9 @@ struct Showcase {
 }
 
 fn main() {
-    entry::main();
+    if !ssh_askpass::maybe_run_askpass() {
+        entry::main();
+    }
 }
 
 #[cfg(test)]

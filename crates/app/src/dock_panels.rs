@@ -1,7 +1,8 @@
 //! Built-in dock panel visibility, removal, and legacy sender injection.
 
 use crate::dock::{
-    Axis, DEFAULT_SENDER_RATIO, DockNode, DockNodePanes, DockTree, PanelKind, SplitNode, TabPane,
+    Axis, DEFAULT_SENDER_RATIO, DockNode, DockNodePanes, DockTree, PanelKind, SplitNode, TabDrag,
+    TabPane,
 };
 
 fn alloc_id(tree: &mut DockTree) -> u64 {
@@ -39,6 +40,97 @@ impl DockTree {
             self.collapse();
         }
         removed
+    }
+
+    /// 将标签移动到目标窗格指定插入位置；同窗格内即重排顺序。
+    pub fn move_tab_to_index(
+        &mut self,
+        drag: TabDrag,
+        target_pane: u64,
+        insert_index: usize,
+    ) -> bool {
+        if drag.pane_id == target_pane {
+            let Some(pane) = self
+                .root
+                .panes_mut()
+                .into_iter()
+                .find(|pane| pane.id == target_pane)
+            else {
+                return false;
+            };
+            let Some(old_index) = pane.tabs.iter().position(|tab| *tab == drag.panel) else {
+                return false;
+            };
+            let len = pane.tabs.len();
+            let mut dest = insert_index.min(len);
+            if old_index < dest {
+                dest -= 1;
+            }
+            if dest == old_index {
+                return false;
+            }
+            pane.tabs.remove(old_index);
+            pane.tabs.insert(dest, drag.panel);
+            pane.active = dest;
+            return true;
+        }
+        if self.find_pane(target_pane).is_none() || self.find_pane(drag.pane_id).is_none() {
+            return false;
+        }
+        let source_emptied = {
+            let Some(source) = self
+                .root
+                .panes_mut()
+                .into_iter()
+                .find(|pane| pane.id == drag.pane_id)
+            else {
+                return false;
+            };
+            let Some(old_index) = source.tabs.iter().position(|tab| *tab == drag.panel) else {
+                return false;
+            };
+            source.tabs.remove(old_index);
+            if source.tabs.is_empty() {
+                source.active = 0;
+            } else if old_index < source.active {
+                source.active -= 1;
+            } else if source.active >= source.tabs.len() {
+                source.active = source.tabs.len() - 1;
+            }
+            source.tabs.is_empty()
+        };
+        if source_emptied {
+            self.collapse();
+        }
+        let Some(target) = self
+            .root
+            .panes_mut()
+            .into_iter()
+            .find(|pane| pane.id == target_pane)
+        else {
+            return false;
+        };
+        if target.tabs.contains(&drag.panel) {
+            return false;
+        }
+        let index = insert_index.min(target.tabs.len());
+        target.tabs.insert(index, drag.panel);
+        target.active = index;
+        true
+    }
+
+    /// 将标签移动到所在窗格末尾。
+    pub fn move_tab_to_end(&mut self, drag: TabDrag) -> bool {
+        let Some(len) = self
+            .root
+            .panes()
+            .into_iter()
+            .find(|pane| pane.id == drag.pane_id)
+            .map(|pane| pane.tabs.len())
+        else {
+            return false;
+        };
+        self.move_tab_to_index(drag, drag.pane_id, len)
     }
 
     /// 把被隐藏的内置面板重新加入布局并激活。
