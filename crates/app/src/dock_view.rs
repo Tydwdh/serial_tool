@@ -34,7 +34,6 @@ impl Showcase {
             .child(self.top_connect_button(connected, connecting, cx))
             .child(self.top_reconnect_controls(cx))
             .child(self.top_serial_controls(cx))
-            .child(self.top_refresh_button(cx))
             .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
             .child(self.top_reset_layout_button(cx))
@@ -242,23 +241,6 @@ impl Showcase {
             .gap(px(6.))
             .when_some(reconnect_button, |el, button| el.child(button))
             .when_some(reconnect_chip, |el, chip| el.child(chip))
-    }
-
-    fn top_refresh_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        icon_button(
-            "top-refresh",
-            icons::REFRESH,
-            false,
-            cx.listener(|this, _, _, cx| {
-                let _ = this.workbench.dispatch(AppCommand::RefreshPorts);
-                this.status_message = "正在刷新端口…".to_owned();
-                cx.notify();
-            }),
-        )
-        .aria_label("刷新端口列表")
-        .tooltip(tooltip_view(
-            "刷新端口列表：重新扫描当前可用的串口".to_owned(),
-        ))
     }
 
     fn top_reset_layout_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
