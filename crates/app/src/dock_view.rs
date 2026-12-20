@@ -255,6 +255,10 @@ impl Showcase {
                 cx.notify();
             }),
         )
+        .aria_label("刷新端口列表")
+        .tooltip(tooltip_view(
+            "刷新端口列表：重新扫描当前可用的串口".to_owned(),
+        ))
     }
 
     fn top_reset_layout_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
