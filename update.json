@@ -1,12 +1,15 @@
 {
   "date": "2026-12-21",
-  "tag": "v4.0.2",
-  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.2/hardware-workbench-app.zip",
-  "version": "4.0.2",
+  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.3/hardware-workbench-app.zip",
   "changelog": [
-    "修复更新下载跟随 GitHub Release 302 跳转时被域名白名单拦截、显示「下载返回状态码 302 Found」的问题；",
-    "允许 GitHub 控制的 `*.githubusercontent.com` 资产域（包括 `release-assets.githubusercontent.com`），继续拒绝其他跳转域名；",
-    "由于 4.0.0 / 4.0.1 内置的旧白名单无法识别新跳转域，这些版本需手动安装一次 4.0.2，此后自动更新恢复正常；"
+    "接收区与日志表格的时间、端口/级别、方向徽标、来源和正文统一使用当前等宽字号，列宽随字号缩放，调整字号后不再出现前小后大；",
+    "接收区/日志/SSH 搜索框支持 `Ctrl+Z` 撤销与 `↑`/`↓` 切换匹配项，目标行保持选中并居中显示；双击跳转同样选中目标行并居中；",
+    "接收区与日志「清空」只清空已显示数据，不再清空搜索词、大小写开关、方向/级别/来源筛选；",
+    "修复搜索跳转与滚回尾部竞争导致的跳转偏移。",
+    "移除接收区「交互」模式及对应快捷键/工具栏按钮/后端口字节发送接口，保留 SSH 终端按键编码；",
+    "移除顶栏右上角多余的「SSH」入口，统一通过端口菜单「新建 SSH / 串口连接」打开 SSH 面板。"
   ],
-  "sha256": "5bf79696b548024d7b10e7711039f50d181b292bfdaec17e7d73964c64185437"
+  "tag": "v4.0.3",
+  "version": "4.0.3",
+  "sha256": "ffb22e8f1cfaa70d827531e320b3e9f8f3e50b0833ca90c1b802c3f4b1ac6454"
 }
