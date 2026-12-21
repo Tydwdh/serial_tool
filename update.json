@@ -1,15 +1,12 @@
 {
   "date": "2026-12-21",
-  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.3/hardware-workbench-app.zip",
+  "sha256": "5969bba5334bff660881dcbd2cbac04898535099e7c7a45a7435cf65d49cdfba",
+  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.4/hardware-workbench-app.zip",
   "changelog": [
-    "接收区与日志表格的时间、端口/级别、方向徽标、来源和正文统一使用当前等宽字号，列宽随字号缩放，调整字号后不再出现前小后大；",
-    "接收区/日志/SSH 搜索框支持 `Ctrl+Z` 撤销与 `↑`/`↓` 切换匹配项，目标行保持选中并居中显示；双击跳转同样选中目标行并居中；",
-    "接收区与日志「清空」只清空已显示数据，不再清空搜索词、大小写开关、方向/级别/来源筛选；",
-    "修复搜索跳转与滚回尾部竞争导致的跳转偏移。",
-    "移除接收区「交互」模式及对应快捷键/工具栏按钮/后端口字节发送接口，保留 SSH 终端按键编码；",
-    "移除顶栏右上角多余的「SSH」入口，统一通过端口菜单「新建 SSH / 串口连接」打开 SSH 面板。"
+    "接收区、系统日志与 SSH 终端的搜索框 `↑`/`↓` 不再逐条跳转匹配行或滚动终端，改为召回/切换历史搜索词；",
+    "历史搜索词在 `Enter` 提交或查询稳定约 650ms 后自动记录，`↑` 取更早搜索词、`↓` 返回较新词及当前草稿；",
+    "`Ctrl+Z` 撤销编辑与双击命中跳转居中行为保持不变。"
   ],
-  "tag": "v4.0.3",
-  "version": "4.0.3",
-  "sha256": "ffb22e8f1cfaa70d827531e320b3e9f8f3e50b0833ca90c1b802c3f4b1ac6454"
+  "version": "4.0.4",
+  "tag": "v4.0.4"
 }
