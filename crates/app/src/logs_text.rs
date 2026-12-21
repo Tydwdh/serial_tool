@@ -193,40 +193,6 @@ impl Showcase {
 }
 
 impl Showcase {
-    pub(crate) fn logs_step_search_match(&mut self, delta: i32, cx: &mut Context<Self>) {
-        self.logs.rebuild_visible();
-        let len = self.logs.selection.row_keys.len();
-        if len == 0 {
-            return;
-        }
-        let current = self.logs.search_match_row.and_then(|row_id| {
-            self.logs
-                .selection
-                .row_keys
-                .iter()
-                .position(|key| *key == row_id)
-        });
-        let next = match current {
-            Some(position) => ((position as i32 + delta).rem_euclid(len as i32)) as usize,
-            None if delta < 0 => len - 1,
-            None => 0,
-        };
-        let row_id = self.logs.selection.row_keys[next];
-        self.logs.search_match_row = Some(row_id);
-        self.logs.clear_armed_at = None;
-        self.logs.ctx_menu = None;
-        self.logs.message_selection.clear();
-        self.logs.selection.select_only(row_id);
-        self.logs.auto_follow = false;
-        self.logs.follow_paused_by_scroll = false;
-        self.logs.scroll.set_follow_mode(FollowMode::Normal);
-        self.logs.row_bounds.borrow_mut().remove(&row_id);
-        self.logs.scroll.scroll_to_reveal_item(next);
-        self.logs.center_pending = Some(row_id);
-        self.logs.nav_highlight = Some((row_id, Instant::now()));
-        cx.notify();
-    }
-
     pub(crate) fn logs_row_cells(&self, index: usize, row: &LogRow, fg: u32, bg: u32) -> Vec<Div> {
         let font_size = self.settings.monospace_font_size;
         let (time_w, level_w, source_w) = logs_column_widths(font_size);

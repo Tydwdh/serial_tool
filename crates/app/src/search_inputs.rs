@@ -1,4 +1,4 @@
-//! Polling search inputs for query, Escape, and Up/Down match navigation.
+//! Polling search inputs for query changes, Escape, and search-history recall.
 
 use super::*;
 
@@ -37,21 +37,32 @@ impl Showcase {
             self.term_search
                 .update(cx, |input, cx| input.set_text_silent("", cx));
         }
-        let query = self.term_search.read(cx).value().to_owned();
+        let (query, submit, up, down) = {
+            let input = self.term_search.read(cx);
+            (
+                input.value().to_owned(),
+                input.submit_count(),
+                input.history_up_count(),
+                input.history_down_count(),
+            )
+        };
         if query != self.terminal.query {
             self.terminal.set_query(query);
             self.terminal.clear_armed_at = None;
             self.terminal.text_selection.clear();
             changed = true;
         }
+        self.terminal
+            .search_history
+            .observe(&self.terminal.query, submit, Instant::now());
         let steps = navigation_steps(
-            self.term_search.read(cx).history_up_count(),
-            self.term_search.read(cx).history_down_count(),
+            up,
+            down,
             &mut self.terminal.search_up_seen,
             &mut self.terminal.search_down_seen,
         );
         if steps != 0 {
-            self.terminal_step_search_match(steps, cx);
+            self.recall_terminal_search_history(steps, cx);
             changed = true;
         }
         changed
@@ -71,7 +82,15 @@ impl Showcase {
             self.log_search
                 .update(cx, |input, cx| input.set_text_silent("", cx));
         }
-        let query = self.log_search.read(cx).value().to_owned();
+        let (query, submit, up, down) = {
+            let input = self.log_search.read(cx);
+            (
+                input.value().to_owned(),
+                input.submit_count(),
+                input.history_up_count(),
+                input.history_down_count(),
+            )
+        };
         if query != self.logs.query {
             self.logs.set_query(query);
             self.logs.clear_armed_at = None;
@@ -79,17 +98,49 @@ impl Showcase {
             self.logs.source_menu = false;
             changed = true;
         }
+        self.logs
+            .search_history
+            .observe(&self.logs.query, submit, Instant::now());
         let steps = navigation_steps(
-            self.log_search.read(cx).history_up_count(),
-            self.log_search.read(cx).history_down_count(),
+            up,
+            down,
             &mut self.logs.search_up_seen,
             &mut self.logs.search_down_seen,
         );
         if steps != 0 {
-            self.logs_step_search_match(steps, cx);
+            self.recall_log_search_history(steps, cx);
             changed = true;
         }
         changed
+    }
+
+    fn recall_terminal_search_history(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let current = self.term_search.read(cx).value().to_owned();
+        let Some(value) = self.terminal.search_history.step(&current, direction) else {
+            return;
+        };
+        self.term_search
+            .update(cx, |input, cx| input.set_text_silent(value.clone(), cx));
+        self.terminal.set_query(value);
+        self.terminal.clear_armed_at = None;
+        self.terminal.text_selection.clear();
+        self.terminal.rebuild_visible();
+        cx.notify();
+    }
+
+    fn recall_log_search_history(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let current = self.log_search.read(cx).value().to_owned();
+        let Some(value) = self.logs.search_history.step(&current, direction) else {
+            return;
+        };
+        self.log_search
+            .update(cx, |input, cx| input.set_text_silent(value.clone(), cx));
+        self.logs.set_query(value);
+        self.logs.clear_armed_at = None;
+        self.log_export_menu = false;
+        self.logs.source_menu = false;
+        self.logs.rebuild_visible();
+        cx.notify();
     }
 
     fn sync_sender_history_escape(&mut self, cx: &mut Context<Self>) -> bool {

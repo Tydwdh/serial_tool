@@ -209,11 +209,13 @@ impl Showcase {
         let term_search = cx.new(|cx| {
             TextInput::new("搜索内容 / HEX", "", cx)
                 .font_size(px(11.5))
+                .submit_on_enter()
                 .history_navigation()
         });
         let log_search = cx.new(|cx| {
             TextInput::new("搜索时间 / 来源 / 消息", "", cx)
                 .font_size(px(11.5))
+                .submit_on_enter()
                 .history_navigation()
         });
         let proxy = cx.new({

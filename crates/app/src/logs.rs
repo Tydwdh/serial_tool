@@ -357,7 +357,6 @@ impl Showcase {
             input.set_text_silent(String::new(), cx);
         });
         self.logs.rebuild_visible();
-        self.logs.search_match_row = None;
         let position = self.logs.visible.iter().position(|index| {
             self.logs
                 .rows

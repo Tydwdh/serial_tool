@@ -16,6 +16,7 @@ pub(super) struct SshSearchState {
     last_max: usize,
     last_up: u64,
     last_down: u64,
+    search_history: search_history::SearchHistory,
     refocus_terminal: bool,
     case_sensitive: bool,
     last_case_sensitive: bool,
@@ -92,15 +93,24 @@ impl SshTerminalPanel {
         let mut changed = false;
         if up != self.search.last_up {
             self.search.last_up = up;
-            self.search_step(-1, cx);
-            changed = true;
+            changed |= self.recall_search_history(-1, cx);
         }
         if down != self.search.last_down {
             self.search.last_down = down;
-            self.search_step(1, cx);
-            changed = true;
+            changed |= self.recall_search_history(1, cx);
         }
         changed
+    }
+
+    fn recall_search_history(&mut self, direction: i32, cx: &mut Context<Self>) -> bool {
+        let current = self.search.input.read(cx).value().to_owned();
+        let Some(value) = self.search.search_history.step(&current, direction) else {
+            return false;
+        };
+        self.search
+            .input
+            .update(cx, |input, cx| input.set_text_silent(value, cx));
+        true
     }
 
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) -> bool {
@@ -133,6 +143,9 @@ impl SshTerminalPanel {
                 changed = true;
             }
         }
+        self.search
+            .search_history
+            .observe(&self.search.query, submit, Instant::now());
         if self.search.case_sensitive != self.search.last_case_sensitive {
             self.search.last_case_sensitive = self.search.case_sensitive;
             self.search.last_revision = u64::MAX;
@@ -414,6 +427,7 @@ impl SshSearchState {
             last_max: 0,
             last_up: 0,
             last_down: 0,
+            search_history: Default::default(),
             refocus_terminal: false,
             case_sensitive: false,
             last_case_sensitive: false,

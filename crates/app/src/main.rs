@@ -43,6 +43,7 @@ mod runtime_serial;
 #[cfg(not(target_os = "linux"))]
 mod runtime_update;
 mod search;
+mod search_history;
 mod search_inputs;
 mod sender;
 mod serial_controls;
@@ -173,7 +174,7 @@ struct TerminalState {
     search_escape_seen: u64,
     search_up_seen: u64,
     search_down_seen: u64,
-    search_match_row: Option<u64>,
+    search_history: search_history::SearchHistory,
     center_pending: Option<u64>,
     list_height: Rc<Cell<f32>>,
     list_width: Rc<Cell<f32>>,
@@ -263,7 +264,6 @@ impl TerminalState {
         if self.query != query {
             self.query = query;
             self.dirty_visible = true;
-            self.search_match_row = None;
             self.center_pending = None;
             self.nav_highlight = None;
         }
@@ -313,7 +313,6 @@ impl TerminalState {
         self.limit_episode_reported = false;
         self.auto_follow = true;
         self.follow_paused_by_scroll = false;
-        self.search_match_row = None;
         self.center_pending = None;
         self.clear_armed_at = None;
         self.dirty_visible = false;
@@ -336,7 +335,7 @@ struct LogState {
     search_escape_seen: u64,
     search_up_seen: u64,
     search_down_seen: u64,
-    search_match_row: Option<u64>,
+    search_history: search_history::SearchHistory,
     center_pending: Option<u64>,
     source_filter: Option<String>,
     source_menu: bool,
@@ -373,7 +372,7 @@ impl Default for LogState {
             search_escape_seen: 0,
             search_up_seen: 0,
             search_down_seen: 0,
-            search_match_row: None,
+            search_history: Default::default(),
             center_pending: None,
             source_filter: None,
             source_menu: false,
@@ -440,7 +439,6 @@ impl LogState {
         if self.query != query {
             self.query = query;
             self.dirty_visible = true;
-            self.search_match_row = None;
             self.center_pending = None;
             self.nav_highlight = None;
         }
@@ -507,7 +505,6 @@ impl LogState {
         self.limit_episode_reported = false;
         self.auto_follow = true;
         self.follow_paused_by_scroll = false;
-        self.search_match_row = None;
         self.center_pending = None;
         self.clear_armed_at = None;
         self.dirty_visible = false;

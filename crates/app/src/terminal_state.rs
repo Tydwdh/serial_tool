@@ -21,7 +21,7 @@ impl Default for TerminalState {
             search_escape_seen: 0,
             search_up_seen: 0,
             search_down_seen: 0,
-            search_match_row: None,
+            search_history: Default::default(),
             center_pending: None,
             list_height: Rc::new(Cell::new(0.0)),
             list_width: Rc::new(Cell::new(0.0)),

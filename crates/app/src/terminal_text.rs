@@ -411,7 +411,6 @@ impl Showcase {
             input.set_text_silent(String::new(), cx);
         });
         self.terminal.rebuild_visible();
-        self.terminal.search_match_row = None;
         let position = self.terminal.visible.iter().position(|index| {
             self.terminal
                 .rows
@@ -429,40 +428,6 @@ impl Showcase {
             self.terminal.center_pending = None;
             self.terminal.nav_highlight = None;
         }
-        cx.notify();
-    }
-
-    pub(crate) fn terminal_step_search_match(&mut self, delta: i32, cx: &mut Context<Self>) {
-        self.terminal.rebuild_visible();
-        let len = self.terminal.selection.row_keys.len();
-        if len == 0 {
-            return;
-        }
-        let current = self.terminal.search_match_row.and_then(|row_id| {
-            self.terminal
-                .selection
-                .row_keys
-                .iter()
-                .position(|key| *key == row_id)
-        });
-        let next = match current {
-            Some(position) => ((position as i32 + delta).rem_euclid(len as i32)) as usize,
-            None if delta < 0 => len - 1,
-            None => 0,
-        };
-        let row_id = self.terminal.selection.row_keys[next];
-        self.terminal.search_match_row = Some(row_id);
-        self.terminal.clear_armed_at = None;
-        self.terminal.ctx_menu = None;
-        self.terminal.text_selection.clear();
-        self.terminal.selection.select_only(row_id);
-        self.terminal.auto_follow = false;
-        self.terminal.follow_paused_by_scroll = false;
-        self.terminal.scroll.set_follow_mode(FollowMode::Normal);
-        self.terminal.row_bounds.borrow_mut().remove(&row_id);
-        self.terminal.scroll.scroll_to_reveal_item(next);
-        self.terminal.center_pending = Some(row_id);
-        self.terminal.nav_highlight = Some((row_id, Instant::now()));
         cx.notify();
     }
 
