@@ -136,7 +136,6 @@ const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
 const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
-pub(crate) const MAX_PENDING_SERIAL_BYTES: usize = 4096;
 
 struct TermRow {
     id: u64,

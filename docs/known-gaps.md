@@ -173,9 +173,9 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 
 2026-12-05 关闭：`crates/app/src/logging.rs` 在 `main` 启动时安装按大小轮转的文件
 logger（默认 `info`，环境变量 `HARDWARE_WORKBENCH_LOG` 可调），写入
-`<用户数据目录>/logs/workbench.log`，单文件上限 4 MiB、保留一份 `.1` 备份；
-`perf.rs` 每 5 秒的诊断行现在可以落盘。单元测试：
-`cargo test -p hardware-workbench-app logging::`。
+`<用户数据目录>/logs/workbench.log`，单文件上限 4 MiB、保留一份 `.1` 备份。
+GPUI 迁移后不再有每 5 秒的常驻性能诊断行；性能采集方式见
+[performance.md](performance.md)。
 
 ### 已关闭：`vendor/egui_tiles/Cargo.toml` 不在 lint 豁免扫描
 

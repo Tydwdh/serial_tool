@@ -28,6 +28,14 @@ impl Showcase {
         let bounds_store = self.sender_panel_bounds.clone();
         div()
             .relative()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.sender.input.focus_handle(cx).is_focused(window) {
+                        window.prevent_default();
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .size_full()

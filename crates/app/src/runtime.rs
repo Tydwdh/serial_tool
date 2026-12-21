@@ -45,6 +45,10 @@ pub(crate) fn next_periodic_deadline(
     next
 }
 
+pub(crate) fn sort_serial_batch(events: &mut [Event]) {
+    events.sort_by_key(|event| (event.timestamp_ms, event.id));
+}
+
 impl Showcase {
     pub(crate) fn new(
         window: &mut Window,
@@ -488,13 +492,15 @@ impl Showcase {
         let mut changed = false;
         let mut terminal_rows = false;
         let mut log_rows = false;
+        let mut serial_events = Vec::new();
         while let Some(event) = self.rx.try_recv() {
-            if self.ingest_serial_event(event) {
-                terminal_rows = true;
-                changed = true;
-            }
+            serial_events.push(event);
         }
         while let Some(event) = self.tx.try_recv() {
+            serial_events.push(event);
+        }
+        sort_serial_batch(&mut serial_events);
+        for event in serial_events {
             if self.ingest_serial_event(event) {
                 terminal_rows = true;
                 changed = true;
@@ -757,5 +763,54 @@ impl WorkbenchHandles {
             self.ui_events,
             self.view,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serial_batch_orders_by_timestamp_across_channels() {
+        let tx = Event::with_timestamp(
+            1_000,
+            "transport.serial.default.tx",
+            "serial:COM8",
+            Direction::Tx,
+            Payload::Bytes(b"N1 M114*38".to_vec()),
+        );
+        let rx = Event::with_timestamp(
+            1_006,
+            "transport.serial.default.rx",
+            "serial:COM8",
+            Direction::Rx,
+            Payload::Bytes(b"ok\n".to_vec()),
+        );
+        let mut events = vec![rx.clone(), tx.clone()];
+        sort_serial_batch(&mut events);
+        assert_eq!(events, vec![tx, rx]);
+    }
+
+    #[test]
+    fn serial_batch_breaks_same_millisecond_ties_by_bus_id() {
+        let mut first = Event::with_timestamp(
+            1_000,
+            "transport.serial.default.tx",
+            "serial:COM8",
+            Direction::Tx,
+            Payload::Bytes(b"N1\n".to_vec()),
+        );
+        first.id = 3;
+        let mut second = Event::with_timestamp(
+            1_000,
+            "transport.serial.default.rx",
+            "serial:COM8",
+            Direction::Rx,
+            Payload::Bytes(b"ok\n".to_vec()),
+        );
+        second.id = 4;
+        let mut events = vec![second.clone(), first.clone()];
+        sort_serial_batch(&mut events);
+        assert_eq!(events, vec![first, second]);
     }
 }

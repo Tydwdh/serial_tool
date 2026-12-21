@@ -1,6 +1,6 @@
 //! 硬件调试工作台 · GPUI 视觉原型。
 //!
-//! 布局对齐原工程（`crates/app/src/shared_shell.rs` / `docs/design/ui-review-v2.html`）：
+//! 布局对齐原工程布局（`crates/app/src/dock.rs`、`crates/app/src/dock_view.rs`）：
 //! 顶栏 → 中央 Dock（接收/日志 + 底部发送器）→ 右侧「设备与连接」抽屉 → 状态栏。
 //! 验证「裸 GPUI + 自研设计系统」能否达到前端级视觉质量。
 
@@ -1916,7 +1916,7 @@ impl Showcase {
             .child("TX 0.8 KB/s")
             .child("12,480 行")
             .child(div().flex_1())
-            .child("v3.0.0")
+            .child("v4.0.0")
             .child("GPUI 0.3.0")
     }
 }

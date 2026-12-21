@@ -18,8 +18,7 @@ impl Showcase {
             return false;
         }
         let key = (port.clone(), is_rx);
-        let (complete, leftover, pending_timestamp, leftover_ends_cr, carried_partial) = {
-            let window = self.settings.terminal_merge_window_ms;
+        let (complete, leftover, leftover_ends_cr, carried_partial) = {
             let pending =
                 self.serial_lines
                     .entry(key.clone())
@@ -41,28 +40,16 @@ impl Showcase {
             pending.bytes.extend_from_slice(slice);
             pending.last_instant = Instant::now();
             let complete = drain_complete_lines(&mut pending.bytes);
-            let flush_now = !pending.bytes.is_empty()
-                && (window == 0 || pending.bytes.len() >= MAX_PENDING_SERIAL_BYTES);
-            let leftover = if flush_now {
-                std::mem::take(&mut pending.bytes)
-            } else {
-                Vec::new()
-            };
+            let leftover = std::mem::take(&mut pending.bytes);
             let ends_cr = leftover.last() == Some(&b'\r');
             let carried_partial = pending.partial_row_id.take();
-            (
-                complete,
-                leftover,
-                pending.timestamp.clone(),
-                ends_cr,
-                carried_partial,
-            )
+            (complete, leftover, ends_cr, carried_partial)
         };
         let (changed, partial_row) = self.commit_serial_chunk(
             complete,
             &leftover,
             carried_partial,
-            &pending_timestamp,
+            &timestamp,
             &port,
             direction,
         );
@@ -151,7 +138,8 @@ impl Showcase {
             .serial_lines
             .iter()
             .filter(|(_, pending)| {
-                !pending.bytes.is_empty() && now.duration_since(pending.last_instant) >= window
+                (!pending.bytes.is_empty() || pending.partial_row_id.is_some())
+                    && now.duration_since(pending.last_instant) >= window
             })
             .map(|(key, _)| key.clone())
             .collect();
