@@ -224,7 +224,7 @@ impl SshTerminalPanel {
         if !self.connected {
             return;
         }
-        let Some(bytes) = terminal_interactive::interactive_key_bytes(event) else {
+        let Some(bytes) = terminal_keys::terminal_key_bytes(event) else {
             return;
         };
         let bytes = if self.terminal.application_cursor() {

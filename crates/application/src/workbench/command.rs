@@ -321,21 +321,6 @@ impl Workbench {
         self.find_network_port(port_name).is_some()
     }
 
-    /// 低延迟原始字节写入：交互式串口逐按键直接入队当前端口 worker，不创建任务。
-    pub fn send_interactive_bytes(
-        &self,
-        port_name: &str,
-        bytes: Vec<u8>,
-    ) -> Result<(), crate::command::CommandError> {
-        let canonical = self
-            .find_network_port(port_name)
-            .map(NetworkPortConfig::display_name)
-            .unwrap_or_else(|| port_name.to_owned());
-        self.transport.send_to(&canonical, bytes).map_err(|error| {
-            crate::command::CommandError::Transport(tool_transport::translate_error(&error))
-        })
-    }
-
     /// 按 `plan_send` 算出的种类与字节投递。走哪个后端由 `PlannedSend::targets_network_port()`
     /// 决定（那是 `send_plan` 里被单测钉住的判定），本平台不再比一次字符串，
     /// 也不再对照一次端口名单。

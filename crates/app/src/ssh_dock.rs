@@ -58,24 +58,6 @@ impl Showcase {
         }
     }
 
-    pub(crate) fn open_ssh_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dock.ensure_builtin_panel(PanelKind::Ssh) {
-            self.persist();
-        }
-        self.ssh_panel.update(cx, |panel, cx| {
-            panel.prepare_open();
-            if panel.sidebar_visible() {
-                panel.focus_sidebar_host(window, cx);
-            } else {
-                panel.focus_panel(window, cx);
-            }
-        });
-        if !self.serial_connection_busy() {
-            self.remember_ssh_context(cx);
-        }
-        cx.notify();
-    }
-
     pub(crate) fn apply_ssh_deferred(&mut self, cx: &mut Context<Self>) {
         let (status, mode_ssh, profiles) = self
             .ssh_panel

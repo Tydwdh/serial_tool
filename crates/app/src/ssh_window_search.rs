@@ -14,6 +14,8 @@ pub(super) struct SshSearchState {
     last_escape: u64,
     last_offset: usize,
     last_max: usize,
+    last_up: u64,
+    last_down: u64,
     refocus_terminal: bool,
     case_sensitive: bool,
     last_case_sensitive: bool,
@@ -75,18 +77,37 @@ impl SshTerminalPanel {
         refocus
     }
 
+    fn search_input_snapshot(&self, cx: &Context<Self>) -> (String, u64, u64, u64, u64) {
+        let input = self.search.input.read(cx);
+        (
+            input.value().to_owned(),
+            input.submit_count(),
+            input.escape_count(),
+            input.history_up_count(),
+            input.history_down_count(),
+        )
+    }
+
+    fn apply_search_nav_keys(&mut self, up: u64, down: u64, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if up != self.search.last_up {
+            self.search.last_up = up;
+            self.search_step(-1, cx);
+            changed = true;
+        }
+        if down != self.search.last_down {
+            self.search.last_down = down;
+            self.search_step(1, cx);
+            changed = true;
+        }
+        changed
+    }
+
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.search.open {
             return false;
         }
-        let (query, submit, escape) = {
-            let input = self.search.input.read(cx);
-            (
-                input.value().to_owned(),
-                input.submit_count(),
-                input.escape_count(),
-            )
-        };
+        let (query, submit, escape, up, down) = self.search_input_snapshot(cx);
         if escape != self.search.last_escape {
             self.search.last_escape = escape;
             self.close_search(cx);
@@ -138,6 +159,9 @@ impl SshTerminalPanel {
             if self.search.current >= self.search.matches.len() {
                 self.search.current = 0;
             }
+            changed = true;
+        }
+        if self.apply_search_nav_keys(up, down, cx) {
             changed = true;
         }
         if jump && self.jump_to_search_match(cx) {
@@ -375,6 +399,7 @@ impl SshSearchState {
                 .mono()
                 .font_size(px(11.5))
                 .submit_on_enter()
+                .history_navigation()
         });
         Self {
             open: false,
@@ -387,6 +412,8 @@ impl SshSearchState {
             last_escape: 0,
             last_offset: 0,
             last_max: 0,
+            last_up: 0,
+            last_down: 0,
             refocus_terminal: false,
             case_sensitive: false,
             last_case_sensitive: false,

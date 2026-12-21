@@ -4,8 +4,8 @@
 //! 但用 GPUI 自绘实现更精细的层级、状态与过渡。
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Toggled, Window,
-    div, prelude::*, px,
+    App, ClickEvent, Div, FontWeight, MouseButton, Pixels, Role, SharedString, Stateful, Toggled,
+    Window, div, prelude::*, px,
 };
 
 use crate::icons;
@@ -296,6 +296,10 @@ pub fn checkbox(
 }
 
 pub fn badge(label: &'static str, fg: u32, bg: u32) -> Div {
+    badge_sized(label, fg, bg, px(10.))
+}
+
+pub fn badge_sized(label: &'static str, fg: u32, bg: u32, text_size: Pixels) -> Div {
     div()
         .flex()
         .items_center()
@@ -306,7 +310,7 @@ pub fn badge(label: &'static str, fg: u32, bg: u32) -> Div {
         .bg(theme::a(bg))
         .text_color(theme::c(fg))
         .font(theme::mono_font(FontWeight::SEMIBOLD))
-        .text_size(px(10.))
+        .text_size(text_size)
         .child(label)
 }
 

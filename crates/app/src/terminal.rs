@@ -32,6 +32,7 @@ impl Showcase {
         let list_height = self.terminal.list_height.clone();
         let list_width = self.terminal.list_width.clone();
         let list_left = self.terminal.list_left.clone();
+        let list_top = self.terminal.list_top.clone();
         let char_width = self.terminal.char_width.clone();
         let scroll = self.terminal.scroll.clone();
         let weak = cx.weak_entity();
@@ -39,6 +40,7 @@ impl Showcase {
         canvas(
             move |bounds, window, _| {
                 list_left.set(bounds.origin.x.as_f32());
+                list_top.set(bounds.origin.y.as_f32());
                 let height = bounds.size.height.as_f32();
                 let mut refresh = false;
                 if (list_height.get() - height).abs() > 0.5 {
@@ -305,24 +307,10 @@ impl Showcase {
 
     fn terminal_toolbar_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let auto_follow = self.terminal.auto_follow;
-        let interactive = self.terminal.interactive;
         div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(
-                chip(
-                    "term-interactive",
-                    "交互",
-                    interactive,
-                    cx.listener(|this, _, window, cx| {
-                        this.toggle_terminal_interactive(window, cx);
-                    }),
-                )
-                .tooltip(tooltip_view(
-                    "交互模式：按键直接发送到当前端口，Ctrl+Shift+X 退出".to_owned(),
-                )),
-            )
             .child(chip(
                 "term-follow",
                 "跟随尾部",
@@ -484,6 +472,8 @@ impl Showcase {
 
     fn terminal_header(&self) -> impl IntoElement {
         let hex_mode = self.terminal.view_mode == TerminalMode::Hex;
+        let font_size = self.settings.monospace_font_size;
+        let (time_w, port_w, dir_w) = crate::terminal_text::terminal_column_widths(font_size);
         div()
             .flex()
             .items_center()
@@ -495,11 +485,11 @@ impl Showcase {
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-            .text_size(px(10.))
+            .text_size(px(font_size))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
-            .child(div().w(px(86.)).flex_shrink_0().child("时间"))
-            .child(div().w(px(54.)).flex_shrink_0().child("端口"))
-            .child(div().w(px(38.)).flex_shrink_0().child("方向"))
+            .child(div().w(px(time_w)).flex_shrink_0().child("时间"))
+            .child(div().w(px(port_w)).flex_shrink_0().child("端口"))
+            .child(div().w(px(dir_w)).flex_shrink_0().child("方向"))
             .when(hex_mode, |el| {
                 el.child(
                     div()
@@ -541,6 +531,8 @@ impl Showcase {
         let focus_left = focus.clone();
         let focus_right = focus.clone();
         let row_id = row.id;
+        let font_size = self.settings.monospace_font_size;
+        let (time_w, port_w, dir_w) = crate::terminal_text::terminal_column_widths(font_size);
         let weak_left = weak.clone();
         let weak_move = weak.clone();
         let weak_right = weak;
@@ -582,9 +574,9 @@ impl Showcase {
                 });
             })
             .child(record_row_bounds(row_id, self.terminal.row_bounds.clone()))
-            .child(self.terminal_time_cell(&row.timestamp))
-            .child(self.terminal_port_cell(&row.port, row.id))
-            .child(self.terminal_direction_cell(dir_label, fg, bg))
+            .child(self.terminal_time_cell(&row.timestamp, time_w))
+            .child(self.terminal_port_cell(&row.port, row.id, port_w))
+            .child(self.terminal_direction_cell(dir_label, fg, bg, dir_w))
             .child(self.terminal_body_cell(body, body_color, text_range, preview));
         self.terminal_row_surface(row, selected, nav_bg)
     }
@@ -606,27 +598,27 @@ impl Showcase {
         }
     }
 
-    fn terminal_time_cell(&self, timestamp: &str) -> Div {
+    fn terminal_time_cell(&self, timestamp: &str, width: f32) -> Div {
         div()
-            .w(px(86.))
+            .w(px(width))
             .flex_shrink_0()
             .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-            .text_size(px(10.5))
+            .text_size(px(self.settings.monospace_font_size))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
             .child(timestamp.to_owned())
     }
 
-    fn terminal_port_cell(&self, port: &str, row_id: u64) -> impl IntoElement {
+    fn terminal_port_cell(&self, port: &str, row_id: u64, width: f32) -> impl IntoElement {
         let display = short_port_display(port, &self.settings.port_aliases);
         let shortened = display != port;
         let cell = div()
             .id(("term-port", row_id))
-            .w(px(54.))
+            .w(px(width))
             .flex_shrink_0()
             .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-            .text_size(px(10.))
+            .text_size(px(self.settings.monospace_font_size))
             .text_color(tool_ui::theme::c(TEXT_MUTED));
         if shortened {
             cell.tooltip(tooltip_view(format!("完整端口：{port}")))
@@ -640,8 +632,13 @@ impl Showcase {
         self.terminal.char_width.set(0.0);
     }
 
-    fn terminal_direction_cell(&self, label: &'static str, fg: u32, bg: u32) -> Div {
-        div().w(px(38.)).flex_shrink_0().child(badge(label, fg, bg))
+    fn terminal_direction_cell(&self, label: &'static str, fg: u32, bg: u32, width: f32) -> Div {
+        div().w(px(width)).flex_shrink_0().child(badge_sized(
+            label,
+            fg,
+            bg,
+            px(self.settings.monospace_font_size),
+        ))
     }
 
     fn terminal_body_cell(

@@ -120,65 +120,6 @@ impl Showcase {
         true
     }
 
-    fn sync_search_inputs(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut changed = false;
-        let term_escape = self.term_search.read(cx).escape_count();
-        if term_escape != self.terminal.search_escape_seen {
-            self.terminal.search_escape_seen = term_escape;
-            if !self.terminal.query.is_empty() {
-                self.terminal.query.clear();
-                self.terminal.invalid_regex = false;
-                self.terminal.dirty_visible = true;
-                changed = true;
-            }
-            self.term_search
-                .update(cx, |input, cx| input.set_text_silent("", cx));
-        }
-        if self.terminal.search_reset_pending {
-            self.terminal.search_reset_pending = false;
-            self.terminal.query.clear();
-            self.term_search
-                .update(cx, |input, cx| input.set_text_silent("", cx));
-            changed = true;
-        }
-        let log_escape = self.log_search.read(cx).escape_count();
-        if log_escape != self.logs.search_escape_seen {
-            self.logs.search_escape_seen = log_escape;
-            if !self.logs.query.is_empty() {
-                self.logs.query.clear();
-                self.logs.invalid_regex = false;
-                self.logs.dirty_visible = true;
-                changed = true;
-            }
-            self.log_search
-                .update(cx, |input, cx| input.set_text_silent("", cx));
-        }
-        let history_escape = self.sender_history_search.read(cx).escape_count();
-        if history_escape != self.sender.search_escape_seen {
-            self.sender.search_escape_seen = history_escape;
-            if self.sender.show_history {
-                self.close_sender_history(cx);
-                changed = true;
-            }
-        }
-        let term_query = self.term_search.read(cx).value().to_owned();
-        if term_query != self.terminal.query {
-            self.terminal.set_query(term_query);
-            self.terminal.clear_armed_at = None;
-            self.terminal.text_selection.clear();
-            changed = true;
-        }
-        let log_query = self.log_search.read(cx).value().to_owned();
-        if log_query != self.logs.query {
-            self.logs.set_query(log_query);
-            self.logs.clear_armed_at = None;
-            self.log_export_menu = false;
-            self.logs.source_menu = false;
-            changed = true;
-        }
-        changed
-    }
-
     fn sync_network_inputs(&mut self, cx: &Context<Self>) -> bool {
         let mut changed = false;
         let proxy = self.proxy_input.read(cx).value().to_owned();

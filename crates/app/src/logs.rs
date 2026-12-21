@@ -1,5 +1,4 @@
 use super::*;
-use gpui::{HighlightStyle, StyledText};
 
 const LOG_NAV_HIGHLIGHT_DURATION: f32 = 1.5;
 const LOG_NAV_HIGHLIGHT_FADE: f32 = 0.3;
@@ -26,11 +25,13 @@ fn logs_row_surface(
 fn logs_metrics_canvas(
     list_height: Rc<Cell<f32>>,
     list_width: Rc<Cell<f32>>,
+    list_top: Rc<Cell<f32>>,
     scroll: ListState,
     weak: gpui::WeakEntity<Showcase>,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
+            list_top.set(bounds.origin.y.as_f32());
             let height = bounds.size.height.as_f32();
             let width = bounds.size.width.as_f32();
             let mut changed = false;
@@ -76,6 +77,7 @@ impl Showcase {
         let count = self.logs.visible.len();
         let list_height = self.logs.list_height.clone();
         let list_width = self.logs.list_width.clone();
+        let list_top = self.logs.list_top.clone();
         let weak = cx.weak_entity();
         let mut list_area = div()
             .id("logs-list")
@@ -106,6 +108,7 @@ impl Showcase {
             .child(logs_metrics_canvas(
                 list_height,
                 list_width,
+                list_top,
                 self.logs.scroll.clone(),
                 weak.clone(),
             ));
@@ -313,9 +316,6 @@ impl Showcase {
             self.logs.source_menu = false;
             self.logs.source_menu_names.clear();
             self.log_export_menu = false;
-            self.log_search.update(cx, |input, cx| {
-                input.set_text_silent(String::new(), cx);
-            });
             self.status_message = "已清空系统日志".to_owned();
         } else {
             self.logs.clear_armed_at = Some(Instant::now());
@@ -357,6 +357,7 @@ impl Showcase {
             input.set_text_silent(String::new(), cx);
         });
         self.logs.rebuild_visible();
+        self.logs.search_match_row = None;
         let position = self.logs.visible.iter().position(|index| {
             self.logs
                 .rows
@@ -364,9 +365,14 @@ impl Showcase {
                 .is_some_and(|row| row.id == row_id)
         });
         if let Some(position) = position {
+            self.logs.selection.select_only(row_id);
+            self.logs.scroll.set_follow_mode(FollowMode::Normal);
+            self.logs.row_bounds.borrow_mut().remove(&row_id);
             self.logs.scroll.scroll_to_reveal_item(position);
+            self.logs.center_pending = Some(row_id);
             self.logs.nav_highlight = Some((row_id, Instant::now()));
         } else {
+            self.logs.center_pending = None;
             self.logs.nav_highlight = None;
         }
         cx.notify();
@@ -391,11 +397,20 @@ impl Showcase {
     }
 
     pub(crate) fn tick_logs_nav_highlight(&mut self) -> bool {
+        crate::app_types::center_pending_row(
+            &mut self.logs.center_pending,
+            &self.logs.row_bounds,
+            &self.logs.list_top,
+            &self.logs.list_height,
+            &self.logs.scroll,
+        );
         let Some((_, start)) = self.logs.nav_highlight else {
+            self.logs.center_pending = None;
             return false;
         };
         if start.elapsed() >= Duration::from_secs_f32(LOG_NAV_HIGHLIGHT_DURATION) {
             self.logs.nav_highlight = None;
+            self.logs.center_pending = None;
         }
         true
     }
@@ -654,6 +669,8 @@ impl Showcase {
     }
 
     fn logs_header(&self) -> impl IntoElement {
+        let font_size = self.settings.monospace_font_size;
+        let (time_w, level_w, source_w) = crate::logs_text::logs_column_widths(font_size);
         div()
             .flex()
             .items_center()
@@ -665,11 +682,11 @@ impl Showcase {
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-            .text_size(px(10.))
+            .text_size(px(font_size))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
-            .child(div().w(px(86.)).flex_shrink_0().child("时间"))
-            .child(div().w(px(48.)).flex_shrink_0().child("级别"))
-            .child(div().w(px(108.)).flex_shrink_0().child("来源"))
+            .child(div().w(px(time_w)).flex_shrink_0().child("时间"))
+            .child(div().w(px(level_w)).flex_shrink_0().child("级别"))
+            .child(div().w(px(source_w)).flex_shrink_0().child("来源"))
             .child(div().flex_1().min_w(px(0.)).child("消息"))
     }
 
@@ -741,60 +758,5 @@ impl Showcase {
             })
             .child(record_row_bounds(row_id, self.logs.row_bounds.clone()))
             .children(self.logs_row_cells(index, row, fg, bg))
-    }
-
-    fn logs_row_cells(&self, index: usize, row: &LogRow, fg: u32, bg: u32) -> Vec<Div> {
-        vec![
-            div()
-                .w(px(86.))
-                .flex_shrink_0()
-                .truncate()
-                .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                .text_size(px(10.5))
-                .text_color(tool_ui::theme::c(TEXT_FAINT))
-                .child(row.timestamp.clone()),
-            div()
-                .w(px(48.))
-                .flex_shrink_0()
-                .child(badge(level_label(row.level), fg, bg)),
-            div()
-                .w(px(108.))
-                .flex_shrink_0()
-                .truncate()
-                .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                .text_size(px(11.))
-                .text_color(tool_ui::theme::c(TEXT_MUTED))
-                .child(row.source.clone()),
-            {
-                let color = if row.level == LogLevel::Error {
-                    RED
-                } else if row.level == LogLevel::Warn {
-                    AMBER
-                } else {
-                    TEXT_PRIMARY
-                };
-                let message = div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .text_size(px(self.settings.monospace_font_size))
-                    .text_color(tool_ui::theme::c(color));
-                match self.logs_text_range_for_row(index, row.id) {
-                    Some(range) => message.child(
-                        StyledText::new(row.message.clone())
-                            .with_highlights([(
-                                range,
-                                HighlightStyle {
-                                    background_color: Some(
-                                        tool_ui::theme::accent_with_alpha(0.30).into(),
-                                    ),
-                                    ..Default::default()
-                                },
-                            )])
-                            .into_any_element(),
-                    ),
-                    None => message.child(row.message.clone()),
-                }
-            },
-        ]
     }
 }

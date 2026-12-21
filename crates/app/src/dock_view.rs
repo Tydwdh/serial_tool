@@ -77,19 +77,6 @@ impl Showcase {
             .when(ssh_mode, |el| el.child(self.top_ssh_controls(cx)))
             .child(self.contributions_row("top_bar.left", cx))
             .child(div().flex_1())
-            .when(
-                !ssh_mode && !self.dock.active_contains(PanelKind::Ssh),
-                |el| {
-                    el.child(ghost_button(
-                        "top-ssh-window",
-                        Some(icons::TERMINAL),
-                        "SSH",
-                        cx.listener(|this, _, window, cx| {
-                            this.open_ssh_panel(window, cx);
-                        }),
-                    ))
-                },
-            )
             .when_some(self.top_update_entry(cx), |el, entry| el.child(entry))
             .child(self.top_layout_button(cx))
             .child(self.top_overlay_button("top-plugins", "插件", OverlayPage::Plugins, cx))

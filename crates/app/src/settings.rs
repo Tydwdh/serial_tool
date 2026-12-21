@@ -547,6 +547,10 @@ impl Showcase {
         self.settings.monospace_font_size =
             size.clamp(config::MIN_FONT_SIZE, config::MAX_FONT_SIZE);
         self.terminal_invalidate_text_metrics();
+        self.terminal.scroll.remeasure();
+        self.logs.scroll.remeasure();
+        self.terminal.row_bounds.borrow_mut().clear();
+        self.logs.row_bounds.borrow_mut().clear();
         self.persist();
     }
 

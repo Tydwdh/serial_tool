@@ -57,6 +57,32 @@ pub(crate) fn record_row_bounds(
     .inset_0()
 }
 
+pub(crate) fn center_pending_row(
+    pending: &mut Option<u64>,
+    row_bounds: &Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    list_top: &Rc<Cell<f32>>,
+    list_height: &Rc<Cell<f32>>,
+    scroll: &ListState,
+) {
+    let Some(row_id) = *pending else {
+        return;
+    };
+    let Some(bounds) = row_bounds.borrow().get(&row_id).copied() else {
+        return;
+    };
+    let height = list_height.get();
+    if height <= 0.0 || bounds.size.height.as_f32() <= 0.0 {
+        return;
+    }
+    let row_center = (bounds.top().as_f32() + bounds.bottom().as_f32()) * 0.5;
+    let viewport_center = list_top.get() + height * 0.5;
+    let delta = row_center - viewport_center;
+    if delta.abs() > 0.5 {
+        scroll.scroll_by(px(delta));
+    }
+    *pending = None;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TerminalMode {
     Text,
@@ -83,7 +109,7 @@ impl TerminalMode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TermFilter {
     All,
     Rx,

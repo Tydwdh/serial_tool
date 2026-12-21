@@ -1,6 +1,5 @@
-//! Raw keyboard forwarding for the interactive terminal mode.
+//! Raw keyboard byte encoder shared by the SSH terminal.
 
-use super::*;
 use gpui::{KeyDownEvent, Modifiers};
 
 fn control_byte(key: &str) -> Option<u8> {
@@ -105,45 +104,12 @@ fn raw_key_bytes(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Opt
     Some(bytes)
 }
 
-pub(crate) fn interactive_key_bytes(event: &KeyDownEvent) -> Option<Vec<u8>> {
+pub(crate) fn terminal_key_bytes(event: &KeyDownEvent) -> Option<Vec<u8>> {
     raw_key_bytes(
         &event.keystroke.key,
         event.keystroke.key_char.as_deref(),
         event.keystroke.modifiers,
     )
-}
-
-impl Showcase {
-    pub(crate) fn toggle_terminal_interactive(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.terminal.interactive {
-            self.terminal.interactive = false;
-            self.status_message = "已退出交互模式".to_owned();
-            cx.notify();
-            return;
-        }
-        let Some(port) = self.connected_port() else {
-            self.status_message =
-                "请先连接串口再进入交互模式（SSH 请使用 Dock 中的 SSH 面板）".to_owned();
-            cx.notify();
-            return;
-        };
-        if self.is_network_port(&port) {
-            self.status_message = "网络模拟串口不支持交互模式".to_owned();
-            cx.notify();
-            return;
-        }
-        self.terminal.interactive = true;
-        self.terminal.ctx_menu = None;
-        if let Some(focus) = self.terminal.focus.clone() {
-            window.focus(&focus, cx);
-        }
-        self.status_message = format!("交互模式已开启：按键直接发送到 {port}（Ctrl+Shift+X 退出）");
-        cx.notify();
-    }
 }
 
 #[cfg(test)]

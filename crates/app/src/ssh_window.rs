@@ -772,11 +772,4 @@ impl SshTerminalPanel {
             || &self.form.serial_baud_rate.focus_handle(cx) == focus
             || &self.input_focus(cx) == focus
     }
-
-    pub(crate) fn prepare_open(&mut self) {
-        let summary = self.connection_summary();
-        if !summary.connected && !summary.connecting {
-            self.sidebar_open = true;
-        }
-    }
 }

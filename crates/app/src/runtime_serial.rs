@@ -106,7 +106,6 @@ impl Showcase {
             self.apply_serial_settings();
         }
         self.selected_port = Some(port_name.to_owned());
-        self.terminal.interactive = false;
         self.terminal.clear();
         self.persist();
         restored

@@ -1,8 +1,13 @@
 use super::*;
 use crate::terminal_selection::{terminal_content, terminal_full_text};
 
-/// 正文列的起始 x 偏移：行左右内边距 14、元数据列宽 86/54/38 与三个 9px 间距。
-const BODY_X_OFFSET: f32 = 14.0 + 86.0 + 9.0 + 54.0 + 9.0 + 38.0 + 9.0;
+/// 接收区元数据列宽随等宽字号同步缩放，保证整行字号一致且不截断常规值。
+pub(crate) fn terminal_column_widths(font_size: f32) -> (f32, f32, f32) {
+    let time = (font_size * 7.25 + 4.0).max(86.0);
+    let port = (font_size * 4.8 + 8.0).max(54.0);
+    let dir = (font_size * 1.9 + 16.0).max(38.0);
+    (time, port, dir)
+}
 const NAV_HIGHLIGHT_DURATION: f32 = 1.5;
 const NAV_HIGHLIGHT_FADE: f32 = 0.3;
 
@@ -251,16 +256,18 @@ impl Showcase {
                 self.terminal.list_width.get(),
             ),
         };
+        let (time_w, port_w, dir_w) = terminal_column_widths(self.settings.monospace_font_size);
+        let body_offset = 14.0 + time_w + 9.0 + port_w + 9.0 + dir_w + 9.0;
         let body_width = if self.terminal.view_mode == TerminalMode::Hex {
-            TERMINAL_HEX_COLUMN_WIDTH.min((row_width - BODY_X_OFFSET - 14.0 - 9.0).max(char_width))
+            TERMINAL_HEX_COLUMN_WIDTH.min((row_width - body_offset - 14.0 - 9.0).max(char_width))
         } else {
-            (row_width - BODY_X_OFFSET - 14.0).max(char_width)
+            (row_width - body_offset - 14.0).max(char_width)
         };
         let columns = (body_width / char_width).floor().max(1.0);
         let line_height = self.settings.monospace_font_size * 1.618;
         let relative_y = (position.y.as_f32() - row_top - 7.0).max(0.0);
         let line = (relative_y / line_height).floor();
-        let body_left = row_left + BODY_X_OFFSET;
+        let body_left = row_left + body_offset;
         if !text_x_in_body(position.x.as_f32(), body_left, body_width, clamp) {
             return None;
         }
@@ -404,6 +411,7 @@ impl Showcase {
             input.set_text_silent(String::new(), cx);
         });
         self.terminal.rebuild_visible();
+        self.terminal.search_match_row = None;
         let position = self.terminal.visible.iter().position(|index| {
             self.terminal
                 .rows
@@ -411,11 +419,50 @@ impl Showcase {
                 .is_some_and(|row| row.id == row_id)
         });
         if let Some(position) = position {
+            self.terminal.selection.select_only(row_id);
+            self.terminal.scroll.set_follow_mode(FollowMode::Normal);
+            self.terminal.row_bounds.borrow_mut().remove(&row_id);
             self.terminal.scroll.scroll_to_reveal_item(position);
+            self.terminal.center_pending = Some(row_id);
             self.terminal.nav_highlight = Some((row_id, Instant::now()));
         } else {
+            self.terminal.center_pending = None;
             self.terminal.nav_highlight = None;
         }
+        cx.notify();
+    }
+
+    pub(crate) fn terminal_step_search_match(&mut self, delta: i32, cx: &mut Context<Self>) {
+        self.terminal.rebuild_visible();
+        let len = self.terminal.selection.row_keys.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.terminal.search_match_row.and_then(|row_id| {
+            self.terminal
+                .selection
+                .row_keys
+                .iter()
+                .position(|key| *key == row_id)
+        });
+        let next = match current {
+            Some(position) => ((position as i32 + delta).rem_euclid(len as i32)) as usize,
+            None if delta < 0 => len - 1,
+            None => 0,
+        };
+        let row_id = self.terminal.selection.row_keys[next];
+        self.terminal.search_match_row = Some(row_id);
+        self.terminal.clear_armed_at = None;
+        self.terminal.ctx_menu = None;
+        self.terminal.text_selection.clear();
+        self.terminal.selection.select_only(row_id);
+        self.terminal.auto_follow = false;
+        self.terminal.follow_paused_by_scroll = false;
+        self.terminal.scroll.set_follow_mode(FollowMode::Normal);
+        self.terminal.row_bounds.borrow_mut().remove(&row_id);
+        self.terminal.scroll.scroll_to_reveal_item(next);
+        self.terminal.center_pending = Some(row_id);
+        self.terminal.nav_highlight = Some((row_id, Instant::now()));
         cx.notify();
     }
 
@@ -438,11 +485,20 @@ impl Showcase {
     }
 
     pub(crate) fn tick_terminal_nav_highlight(&mut self) -> bool {
+        crate::app_types::center_pending_row(
+            &mut self.terminal.center_pending,
+            &self.terminal.row_bounds,
+            &self.terminal.list_top,
+            &self.terminal.list_height,
+            &self.terminal.scroll,
+        );
         let Some((_, start)) = self.terminal.nav_highlight else {
+            self.terminal.center_pending = None;
             return false;
         };
         if start.elapsed() >= Duration::from_secs_f32(NAV_HIGHLIGHT_DURATION) {
             self.terminal.nav_highlight = None;
+            self.terminal.center_pending = None;
         }
         true
     }

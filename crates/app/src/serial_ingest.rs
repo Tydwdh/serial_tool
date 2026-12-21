@@ -10,13 +10,6 @@ impl Showcase {
         } else if direction == Direction::Tx {
             self.tx_bytes += bytes.len() as u64;
         }
-        if self.terminal.interactive
-            && direction == Direction::Tx
-            && self.connected_port().as_deref() == Some(port.as_str())
-        {
-            // 交互模式下远端 PTY 会回显输入；不再额外插入喧闹的 TX 行。
-            return false;
-        }
         let key = (port.clone(), is_rx);
         let (complete, leftover, leftover_ends_cr, carried_partial) = {
             let pending =
@@ -145,7 +138,7 @@ impl Showcase {
             .collect();
         let mut changed = false;
         for key in ready {
-            let Some(mut pending) = self.serial_lines.remove(&key) else {
+            let Some(pending) = self.serial_lines.remove(&key) else {
                 continue;
             };
             if pending.bytes.is_empty() {
@@ -153,37 +146,6 @@ impl Showcase {
             }
             let ends_cr = pending.bytes.last() == Some(&b'\r');
             let direction = if key.1 { Direction::Rx } else { Direction::Tx };
-            if self.terminal.interactive && direction == Direction::Rx {
-                let mut row_id = pending.partial_row_id;
-                for (line, ending) in split_line_bytes(&pending.bytes) {
-                    if let Some(id) = row_id
-                        && self.terminal.append_row(id, &line, ending)
-                    {
-                        changed = true;
-                        if !ending.is_empty() {
-                            row_id = None;
-                        }
-                        continue;
-                    }
-                    let id = self.push_terminal_row(
-                        &pending.timestamp,
-                        &key.0,
-                        direction,
-                        &line,
-                        ending,
-                    );
-                    changed = true;
-                    row_id = ending.is_empty().then_some(id);
-                }
-                pending.bytes.clear();
-                pending.last_instant = now;
-                pending.partial_row_id = row_id;
-                if ends_cr {
-                    pending.skip_leading_lf = true;
-                }
-                self.serial_lines.insert(key, pending);
-                continue;
-            }
             for (line, ending) in split_line_bytes(&pending.bytes) {
                 self.push_terminal_row(&pending.timestamp, &key.0, direction, &line, ending);
                 changed = true;

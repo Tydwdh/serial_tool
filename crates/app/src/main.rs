@@ -43,6 +43,7 @@ mod runtime_serial;
 #[cfg(not(target_os = "linux"))]
 mod runtime_update;
 mod search;
+mod search_inputs;
 mod sender;
 mod serial_controls;
 mod serial_ingest;
@@ -52,8 +53,9 @@ mod ssh_dock;
 mod ssh_terminal;
 mod ssh_window;
 mod terminal;
-mod terminal_interactive;
+mod terminal_keys;
 mod terminal_selection;
+mod terminal_state;
 mod terminal_text;
 mod update_ui;
 mod window_chrome;
@@ -107,8 +109,8 @@ use tool_platform::storage::FileHandle;
 use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
 use tool_ui::TextInput;
 use tool_ui::components::{
-    badge, card, checkbox, chip, empty_state, ghost_button, icon_button, link_button, mini_button,
-    primary_button, section_title,
+    badge, badge_sized, card, checkbox, chip, empty_state, ghost_button, icon_button, link_button,
+    mini_button, primary_button, section_title,
 };
 use tool_ui::icons;
 use tool_ui::icons::icon;
@@ -161,9 +163,7 @@ struct TerminalState {
     filter: TermFilter,
     view_mode: TerminalMode,
     auto_follow: bool,
-    interactive: bool,
     follow_paused_by_scroll: bool,
-    search_reset_pending: bool,
     scroll: ListState,
     dirty_visible: bool,
     max_rows: usize,
@@ -171,9 +171,14 @@ struct TerminalState {
     case_sensitive: bool,
     invalid_regex: bool,
     search_escape_seen: u64,
+    search_up_seen: u64,
+    search_down_seen: u64,
+    search_match_row: Option<u64>,
+    center_pending: Option<u64>,
     list_height: Rc<Cell<f32>>,
     list_width: Rc<Cell<f32>>,
     list_left: Rc<Cell<f32>>,
+    list_top: Rc<Cell<f32>>,
     char_width: Rc<Cell<f32>>,
     row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     selection: TerminalSelection,
@@ -184,42 +189,6 @@ struct TerminalState {
     clear_armed_at: Option<Instant>,
     truncated_pending: bool,
     limit_episode_reported: bool,
-}
-
-impl Default for TerminalState {
-    fn default() -> Self {
-        Self {
-            rows: VecDeque::new(),
-            visible: Vec::new(),
-            next_id: 1,
-            filter: TermFilter::All,
-            view_mode: TerminalMode::Text,
-            auto_follow: true,
-            interactive: false,
-            follow_paused_by_scroll: false,
-            search_reset_pending: false,
-            scroll: new_follow_list(),
-            dirty_visible: true,
-            max_rows: config::DEFAULT_MAX_ENTRIES,
-            query: String::new(),
-            case_sensitive: false,
-            invalid_regex: false,
-            search_escape_seen: 0,
-            list_height: Rc::new(Cell::new(0.0)),
-            list_width: Rc::new(Cell::new(0.0)),
-            list_left: Rc::new(Cell::new(0.0)),
-            char_width: Rc::new(Cell::new(0.0)),
-            row_bounds: Rc::new(RefCell::new(HashMap::new())),
-            selection: TerminalSelection::default(),
-            text_selection: TerminalTextSelection::default(),
-            ctx_menu: None,
-            nav_highlight: None,
-            focus: None,
-            clear_armed_at: None,
-            truncated_pending: false,
-            limit_episode_reported: false,
-        }
-    }
 }
 
 impl TerminalState {
@@ -294,6 +263,9 @@ impl TerminalState {
         if self.query != query {
             self.query = query;
             self.dirty_visible = true;
+            self.search_match_row = None;
+            self.center_pending = None;
+            self.nav_highlight = None;
         }
     }
 
@@ -339,14 +311,10 @@ impl TerminalState {
         self.nav_highlight = None;
         self.truncated_pending = false;
         self.limit_episode_reported = false;
-        self.query.clear();
-        self.case_sensitive = false;
-        self.invalid_regex = false;
-        self.filter = TermFilter::All;
-        self.view_mode = TerminalMode::Text;
         self.auto_follow = true;
         self.follow_paused_by_scroll = false;
-        self.search_reset_pending = true;
+        self.search_match_row = None;
+        self.center_pending = None;
         self.clear_armed_at = None;
         self.dirty_visible = false;
     }
@@ -366,12 +334,17 @@ struct LogState {
     case_sensitive: bool,
     invalid_regex: bool,
     search_escape_seen: u64,
+    search_up_seen: u64,
+    search_down_seen: u64,
+    search_match_row: Option<u64>,
+    center_pending: Option<u64>,
     source_filter: Option<String>,
     source_menu: bool,
     source_menu_names: Vec<String>,
     nav_highlight: Option<(u64, Instant)>,
     list_height: Rc<Cell<f32>>,
     list_width: Rc<Cell<f32>>,
+    list_top: Rc<Cell<f32>>,
     clear_armed_at: Option<Instant>,
     row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     selection: TerminalSelection,
@@ -398,12 +371,17 @@ impl Default for LogState {
             case_sensitive: false,
             invalid_regex: false,
             search_escape_seen: 0,
+            search_up_seen: 0,
+            search_down_seen: 0,
+            search_match_row: None,
+            center_pending: None,
             source_filter: None,
             source_menu: false,
             source_menu_names: Vec::new(),
             nav_highlight: None,
             list_height: Rc::new(Cell::new(0.0)),
             list_width: Rc::new(Cell::new(0.0)),
+            list_top: Rc::new(Cell::new(0.0)),
             clear_armed_at: None,
             row_bounds: Rc::new(RefCell::new(HashMap::new())),
             selection: TerminalSelection::default(),
@@ -462,6 +440,9 @@ impl LogState {
         if self.query != query {
             self.query = query;
             self.dirty_visible = true;
+            self.search_match_row = None;
+            self.center_pending = None;
+            self.nav_highlight = None;
         }
     }
 
@@ -520,16 +501,14 @@ impl LogState {
         self.message_selection.clear();
         self.row_bounds.borrow_mut().clear();
         self.selection.sync_rows(Vec::new());
-        self.query.clear();
-        self.case_sensitive = false;
-        self.invalid_regex = false;
-        self.source_filter = None;
         self.nav_highlight = None;
         self.ctx_menu = None;
         self.truncated_pending = false;
         self.limit_episode_reported = false;
         self.auto_follow = true;
         self.follow_paused_by_scroll = false;
+        self.search_match_row = None;
+        self.center_pending = None;
         self.clear_armed_at = None;
         self.dirty_visible = false;
     }
@@ -870,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn log_source_filter_narrows_visible_rows_and_clear_resets_filters() {
+    fn log_source_filter_narrows_visible_rows_and_clear_preserves_filters() {
         let mut logs = LogState::default();
         let row = |source: &str, message: &str| LogRow {
             id: 0,
@@ -904,9 +883,26 @@ mod tests {
         logs.clear();
         assert!(logs.rows.is_empty());
         assert!(logs.visible.is_empty());
-        assert!(logs.query.is_empty());
-        assert_eq!(logs.source_filter, None);
+        assert_eq!(logs.query, "connected");
+        assert_eq!(logs.source_filter.as_deref(), Some("transport.network"));
         assert_eq!(logs.source_names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn terminal_clear_preserves_search_filter_and_view_mode() {
+        let mut terminal = TerminalState {
+            query: "M114".into(),
+            case_sensitive: true,
+            filter: TermFilter::Rx,
+            view_mode: TerminalMode::Hex,
+            ..Default::default()
+        };
+        terminal.clear();
+        assert!(terminal.rows.is_empty());
+        assert_eq!(terminal.query, "M114");
+        assert!(terminal.case_sensitive);
+        assert_eq!(terminal.filter, TermFilter::Rx);
+        assert_eq!(terminal.view_mode, TerminalMode::Hex);
     }
 
     #[cfg(not(target_os = "linux"))]

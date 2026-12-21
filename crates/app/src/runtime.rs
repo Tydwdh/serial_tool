@@ -206,9 +206,16 @@ impl Showcase {
         });
         let sender_history_search =
             cx.new(|cx| TextInput::new("搜索发送历史", "", cx).font_size(px(13.)));
-        let term_search = cx.new(|cx| TextInput::new("搜索内容 / HEX", "", cx).font_size(px(11.5)));
-        let log_search =
-            cx.new(|cx| TextInput::new("搜索时间 / 来源 / 消息", "", cx).font_size(px(11.5)));
+        let term_search = cx.new(|cx| {
+            TextInput::new("搜索内容 / HEX", "", cx)
+                .font_size(px(11.5))
+                .history_navigation()
+        });
+        let log_search = cx.new(|cx| {
+            TextInput::new("搜索时间 / 来源 / 消息", "", cx)
+                .font_size(px(11.5))
+                .history_navigation()
+        });
         let proxy = cx.new({
             let value = settings.network_proxy_url.clone();
             |cx| {
@@ -620,8 +627,6 @@ impl Showcase {
                 }
                 self.selected_port = Some(port);
                 self.reconnect = None;
-            } else if was_connected.is_some() {
-                self.terminal.interactive = false;
             }
             if view.connected.is_none() && was_connected.is_some() && self.reconnect.is_none() {
                 self.status_message = "端口已断开".to_owned();

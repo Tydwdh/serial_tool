@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "hardware-workbench-app"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "chrono",
  "dirs-next",
@@ -5918,7 +5918,7 @@ checksum = "756daf9b1013ebe47a8776667b466417e2d4c5679d441c26230efd9ef78692db"
 
 [[package]]
 name = "tool-application"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "crossbeam-channel",
  "serde",
@@ -5938,7 +5938,7 @@ dependencies = [
 
 [[package]]
 name = "tool-core"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "log",
  "regex",
@@ -5948,7 +5948,7 @@ dependencies = [
 
 [[package]]
 name = "tool-databus"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
@@ -5959,7 +5959,7 @@ dependencies = [
 
 [[package]]
 name = "tool-extension"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "crossbeam-channel",
  "dirs-next",
@@ -5976,7 +5976,7 @@ dependencies = [
 
 [[package]]
 name = "tool-lua-host"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "tool-marketplace"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "log",
  "serde",
@@ -6005,7 +6005,7 @@ dependencies = [
 
 [[package]]
 name = "tool-platform"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "futures-channel",
  "futures-executor",
@@ -6019,7 +6019,7 @@ dependencies = [
 
 [[package]]
 name = "tool-plugin-api"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "log",
  "serde",
@@ -6030,7 +6030,7 @@ dependencies = [
 
 [[package]]
 name = "tool-testing"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -6040,7 +6040,7 @@ dependencies = [
 
 [[package]]
 name = "tool-transport"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
@@ -6057,7 +6057,7 @@ dependencies = [
 
 [[package]]
 name = "tool-ui"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "gpui",
  "serde",
@@ -6067,7 +6067,7 @@ dependencies = [
 
 [[package]]
 name = "tool-updater"
-version = "4.0.2"
+version = "4.0.3"
 dependencies = [
  "dirs-next",
  "log",
