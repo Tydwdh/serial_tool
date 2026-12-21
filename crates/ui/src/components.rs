@@ -4,8 +4,8 @@
 //! 但用 GPUI 自绘实现更精细的层级、状态与过渡。
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, Role, SharedString, Stateful, Toggled, Window, div,
-    prelude::*, px,
+    App, ClickEvent, Div, FontWeight, MouseButton, Role, SharedString, Stateful, Toggled, Window,
+    div, prelude::*, px,
 };
 
 use crate::icons;
@@ -87,6 +87,7 @@ pub fn icon_button(
         })
         .active(|style| style.bg(theme::c(theme::BG_SELECTED)))
         .when(tooltip_hint, |el| el.bg(theme::a(0xFFFFFF0A)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(icons::icon(icon_src, 15.0, theme::c(theme::TEXT_SECONDARY)))
 }
@@ -116,6 +117,7 @@ pub fn primary_button(
         .text_size(px(12.5))
         .hover(|style| style.bg(theme::c(theme::ACCENT_SOFT)))
         .active(|style| style.bg(theme::c(theme::ACCENT_DEEP)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(icons::icon(icon_src, 13.0, theme::c(0xFFFFFF)))
         .child(label)
@@ -150,6 +152,7 @@ pub fn ghost_button(
                 .text_color(theme::c(theme::TEXT_PRIMARY))
         })
         .active(|style| style.bg(theme::c(theme::BG_SELECTED)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .when_some(icon_src, |el, src| {
             el.child(icons::icon(src, 13.0, theme::c(theme::TEXT_SECONDARY)))
@@ -182,6 +185,7 @@ pub fn link_button(
                 .text_color(theme::c(theme::ACCENT_SOFT))
         })
         .active(|style| style.bg(theme::accent_with_alpha(0.22)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(label)
 }
@@ -230,6 +234,7 @@ pub fn chip(
                 }))
                 .text_color(theme::c(theme::TEXT_PRIMARY))
         })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(label)
 }
@@ -262,6 +267,7 @@ pub fn checkbox(
             theme::TEXT_MUTED
         }))
         .hover(|style| style.text_color(theme::c(theme::TEXT_PRIMARY)))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(
             div()
@@ -339,6 +345,7 @@ pub fn mini_button(
                 .bg(theme::c(theme::BG_HOVER))
                 .text_color(theme::c(theme::TEXT_PRIMARY))
         })
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
         .child(label)
 }
