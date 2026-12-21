@@ -213,12 +213,15 @@ fn shared_http_client(key: ClientKey) -> Result<reqwest::Client, String> {
 const DOWNLOAD_HOST_WHITELIST: &[&str] = &[
     "raw.githubusercontent.com",
     "github.com",
-    "objects.githubusercontent.com", // GitHub release 附件实际下载域
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com", // GitHub Release 资产当前跳转域
+    "github-releases.githubusercontent.com", // GitHub Release 历史资产域
 ];
 
 /// 判断 host 是否在下载白名单内（供 redirect Policy 与 validate_download_url 共用）。
 fn is_allowed_download_host(host: &str) -> bool {
-    DOWNLOAD_HOST_WHITELIST.contains(&host)
+    let host = host.trim_end_matches('.');
+    DOWNLOAD_HOST_WHITELIST.contains(&host) || host.ends_with(".githubusercontent.com")
 }
 
 /// 校验下载 URL：必须 https 且 host 在白名单内。
@@ -487,6 +490,10 @@ mod tests {
             .is_ok()
         );
         assert!(validate_download_url("https://objects.githubusercontent.com/abc/pkg.zip").is_ok());
+        assert!(validate_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r"
+        )
+        .is_ok());
         assert!(
             validate_download_url(
                 "https://raw.githubusercontent.com/Tydwdh/serial_tool/main/update.json"
@@ -505,6 +512,8 @@ mod tests {
     fn validate_download_url_rejects_off_domain() {
         assert!(validate_download_url("https://evil.example.com/x.zip").is_err());
         assert!(validate_download_url("https://github.com.evil.com/x.zip").is_err());
+        assert!(validate_download_url("https://evilgithubusercontent.com/x.zip").is_err());
+        assert!(validate_download_url("https://githubusercontent.com.evil.com/x.zip").is_err());
     }
 
     #[test]
