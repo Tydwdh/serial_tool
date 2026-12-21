@@ -17,6 +17,8 @@
 
 ### GPUI 迁移
 
+- 升级 `serde_json` 到 1.0.157，修复 RUSTSEC-2026-0649 / RUSTSEC-2026-0650 / RUSTSEC-2026-0659 三条依赖漏洞（`cargo audit` 仅保留已知的 Linux E1 例外）。
+
 - 新增 `tool-ui` 设计系统 crate（语义令牌与主题 JSON/内置继承、内联 SVG 图标、无状态组件、
   支持 IME/UTF-16 选区/剪贴板的单行与多行文本输入）与 GPUI 组合根；
   **唯一默认入口切换到 GPUI**；旧的 eframe/egui 组合根、`tool-panels`、`vendor/egui_tiles`
