@@ -508,7 +508,7 @@ mod tests {
             OsString::from("/bin/sh"),
             vec![
                 OsString::from("-c"),
-                OsString::from("printf 'hello\\n'; cat; printf 'bye\\n'"),
+                OsString::from("printf 'hello\\n'; read line; echo \"$line\"; printf 'bye\\n'"),
             ],
             24,
             80,
