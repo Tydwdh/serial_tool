@@ -13,6 +13,10 @@ use crate::update_info::is_pinned_sha256;
 use sha2::{Digest, Sha256};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 用户取消下载时返回的错误前缀。
+pub const DOWNLOAD_CANCELLED: &str = "已取消更新下载";
 
 /// 返回下载的 zip 文件路径。
 pub fn downloaded_zip_path() -> PathBuf {
@@ -47,8 +51,29 @@ pub async fn download_update_with_network_settings(
     on_progress: impl Fn(u64, u64),
     expected_sha256: &str,
 ) -> Result<String, String> {
+    download_update_with_network_settings_and_cancel(
+        url,
+        network,
+        on_progress,
+        expected_sha256,
+        None,
+    )
+    .await
+}
+
+/// 可取消的更新下载：取消时清理 `.part`，不会留下半截包。
+pub async fn download_update_with_network_settings_and_cancel(
+    url: &str,
+    network: &NetworkSettings,
+    on_progress: impl Fn(u64, u64),
+    expected_sha256: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
     // 安全：强制 https 且 host 在白名单，防止被篡改的 update.json 把下载指向任意域。
     validate_download_url(url)?;
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(DOWNLOAD_CANCELLED.to_owned());
+    }
 
     let dir = update_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建更新目录失败：{e}"))?;
@@ -60,11 +85,25 @@ pub async fn download_update_with_network_settings(
     let _ = std::fs::remove_file(&zip_path);
     let _ = std::fs::remove_file(zip_path.with_extension("zip.part"));
 
-    let hash =
-        download_verified_update_package(url, &zip_path, network, on_progress, expected_sha256)
-            .await?;
+    let hash = match cancel {
+        None => {
+            download_verified_update_package(url, &zip_path, network, on_progress, expected_sha256)
+                .await?
+        }
+        Some(cancel) => {
+            download_verified_update_package_cancellable(
+                url,
+                &zip_path,
+                network,
+                on_progress,
+                expected_sha256,
+                Some(cancel),
+            )
+            .await?
+        }
+    };
 
-    // download_verified_update_package 已在校验通过后才做 .part → zip_path 原子 rename。
+    // 校验通过后才做 .part → zip_path 原子 rename。
     Ok(hash)
 }
 
@@ -82,7 +121,34 @@ async fn download_verified_update_package(
     on_progress: impl Fn(u64, u64),
     expected_sha256: &str,
 ) -> Result<String, String> {
-    download_to_file_verified(url, dest_path, network, on_progress, Some(expected_sha256)).await
+    download_verified_update_package_cancellable(
+        url,
+        dest_path,
+        network,
+        on_progress,
+        expected_sha256,
+        None,
+    )
+    .await
+}
+
+async fn download_verified_update_package_cancellable(
+    url: &str,
+    dest_path: &Path,
+    network: &NetworkSettings,
+    on_progress: impl Fn(u64, u64),
+    expected_sha256: &str,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    download_to_file_verified(
+        url,
+        dest_path,
+        network,
+        on_progress,
+        Some(expected_sha256),
+        cancel,
+    )
+    .await
 }
 
 /// 通用下载：把 URL 内容下载到 `dest_path`，流式写入并同步计算 SHA256，返回哈希值。
@@ -111,11 +177,39 @@ pub async fn download_to_file_with_network_settings(
     network: &NetworkSettings,
     on_progress: impl Fn(u64, u64),
 ) -> Result<String, String> {
-    download_to_file_verified(url, dest_path, network, on_progress, None).await
+    download_to_file_verified(url, dest_path, network, on_progress, None, None).await
 }
 
-/// [`download_to_file_with_network_settings`] 的实现体。
-///
+/// 取消标志是否已经置位。
+fn download_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// 下载失败时关闭临时文件、删除半截 `.part` 并返回错误。
+fn abort_download(
+    part_file: std::fs::File,
+    part_path: &Path,
+    error: String,
+) -> Result<String, String> {
+    drop(part_file);
+    cleanup_partial_download(part_path);
+    Err(error)
+}
+
+async fn open_download_stream(
+    url: &str,
+    network: &NetworkSettings,
+) -> Result<reqwest::Response, String> {
+    let resp = send_update_get_with_network_settings(url, network)
+        .await
+        .map_err(|e| format!("下载失败：{e}"))?
+        .response;
+    if !resp.status().is_success() {
+        return Err(format!("下载返回状态码 {}", resp.status()));
+    }
+    Ok(resp)
+}
+
 /// `expected_sha256 = Some(pin)` 时，流式哈希必须在 `.part → dest_path` 的 rename
 /// **之前**与该外置固定值一致：不匹配就删掉半截文件并报错，绝不留下未通过校验的产物。
 async fn download_to_file_verified(
@@ -124,46 +218,42 @@ async fn download_to_file_verified(
     network: &NetworkSettings,
     on_progress: impl Fn(u64, u64),
     expected_sha256: Option<&str>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<String, String> {
+    if download_cancelled(cancel) {
+        return Err(DOWNLOAD_CANCELLED.to_owned());
+    }
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
     }
 
     let part_path = dest_path.with_extension("zip.part");
-    // 清理可能残留的半截 .part。
     let _ = std::fs::remove_file(&part_path);
-
-    let mut resp = send_update_get_with_network_settings(url, network)
-        .await
-        .map_err(|e| format!("下载失败：{e}"))?
-        .response;
-
-    if !resp.status().is_success() {
-        return Err(format!("下载返回状态码 {}", resp.status()));
-    }
-
+    let mut resp = open_download_stream(url, network).await?;
     let total = resp.content_length().unwrap_or(0);
     let mut downloaded: u64 = 0;
     let mut hasher = Sha256::new();
-
     let mut part_file =
         std::fs::File::create(&part_path).map_err(|e| format!("创建临时下载文件失败：{e}"))?;
 
     let mut last_reported: u64 = 0;
     loop {
+        if download_cancelled(cancel) {
+            return abort_download(part_file, &part_path, DOWNLOAD_CANCELLED.to_owned());
+        }
         let chunk = match resp.chunk().await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(e) => {
-                drop(part_file);
-                cleanup_partial_download(&part_path);
-                return Err(format!("下载读取数据失败：{}", describe_reqwest_error(&e)));
+                return abort_download(
+                    part_file,
+                    &part_path,
+                    format!("下载读取数据失败：{}", describe_reqwest_error(&e)),
+                );
             }
         };
         if let Err(e) = part_file.write_all(&chunk) {
-            drop(part_file);
-            cleanup_partial_download(&part_path);
-            return Err(format!("写入下载数据失败：{e}"));
+            return abort_download(part_file, &part_path, format!("写入下载数据失败：{e}"));
         }
         hasher.update(&chunk);
         downloaded += chunk.len() as u64;
@@ -177,6 +267,9 @@ async fn download_to_file_verified(
     }
     on_progress(downloaded, total);
 
+    if download_cancelled(cancel) {
+        return abort_download(part_file, &part_path, DOWNLOAD_CANCELLED.to_owned());
+    }
     drop(part_file);
 
     let hash = format!("{:x}", hasher.finalize());
@@ -193,7 +286,6 @@ async fn download_to_file_verified(
         cleanup_partial_download(&part_path);
         return Err(format!("重命名下载文件失败：{e}"));
     }
-
     Ok(hash)
 }
 
@@ -448,5 +540,28 @@ mod tests {
             UPDATE_PAYLOAD,
             "最终文件的内容必须就是下载到的字节"
         );
+    }
+
+    #[test]
+    fn cancelled_download_leaves_no_part_or_final_file() {
+        let dir = tempfile::tempdir().expect("临时下载目录");
+        let dest = dir.path().join("payload.zip");
+        let part = dest.with_extension("zip.part");
+        let server = LocalPayloadServer::start();
+        let cancel = AtomicBool::new(true);
+
+        let error = update_test_runtime()
+            .block_on(download_verified_update_package_cancellable(
+                &server.url,
+                &dest,
+                &NetworkSettings::default(),
+                |_, _| {},
+                UPDATE_PAYLOAD_SHA256,
+                Some(&cancel),
+            ))
+            .expect_err("已取消的下载必须失败");
+        assert!(error.contains("取消"), "取消错误应明确可识别：{error}");
+        assert!(!dest.exists(), "取消后不得留下最终更新包");
+        assert!(!part.exists(), "取消后不得留下半截 .part");
     }
 }

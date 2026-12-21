@@ -61,6 +61,39 @@ impl SearchQuery {
         }
     }
 
+    pub(crate) fn find_ranges(&self, haystack: &str) -> Vec<(usize, usize)> {
+        match self {
+            Self::Literal {
+                needle,
+                case_sensitive,
+                ..
+            } => {
+                if needle.is_empty() {
+                    return Vec::new();
+                }
+                if *case_sensitive {
+                    haystack
+                        .match_indices(needle.as_str())
+                        .map(|(start, text)| (start, start + text.len()))
+                        .collect()
+                } else if haystack.is_ascii() && needle.is_ascii() {
+                    let lowered = haystack.to_ascii_lowercase();
+                    lowered
+                        .match_indices(needle.as_str())
+                        .map(|(start, text)| (start, start + text.len()))
+                        .collect()
+                } else {
+                    lowercase_match_ranges(haystack, needle)
+                }
+            }
+            Self::Regex(regex) => regex
+                .find_iter(haystack)
+                .filter(|matched| matched.end() > matched.start())
+                .map(|matched| (matched.start(), matched.end()))
+                .collect(),
+        }
+    }
+
     pub(crate) fn matches(&self, haystack: &str) -> bool {
         match self {
             Self::Literal {
@@ -79,6 +112,31 @@ impl SearchQuery {
     }
 }
 
+fn lowercase_match_ranges(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut lowered = String::with_capacity(haystack.len());
+    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (orig_start, ch) in haystack.char_indices() {
+        let orig_end = orig_start + ch.len_utf8();
+        for lower in ch.to_lowercase() {
+            let low_start = lowered.len();
+            lowered.push(lower);
+            spans.push((low_start, lowered.len(), orig_start, orig_end));
+        }
+    }
+    lowered
+        .match_indices(needle)
+        .filter_map(|(start, text)| {
+            let end = start + text.len();
+            let first = spans.iter().find(|(low_start, ..)| *low_start == start)?;
+            let last = spans
+                .iter()
+                .rev()
+                .find(|(low_start, low_end, ..)| *low_start < end && *low_end >= end)?;
+            Some((first.2, last.3))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +148,17 @@ mod tests {
         let regex = SearchQuery::new("re:^ok\\d+$", false);
         assert!(regex.matches("OK123"));
         assert!(!regex.matches("okay"));
+        assert_eq!(
+            SearchQuery::new("g1 X", false).find_ranges("n1 G1 X10"),
+            vec![(3, 7)]
+        );
+        assert_eq!(
+            SearchQuery::new("re:ok\\d+", false).find_ranges("OK12 ok3"),
+            vec![(0, 4), (5, 8)]
+        );
+        let unicode = SearchQuery::new("ÄBC", false);
+        assert!(unicode.matches("xx äbc"));
+        assert_eq!(unicode.find_ranges("xx äbc"), vec![(3, 7)]);
     }
 
     #[test]

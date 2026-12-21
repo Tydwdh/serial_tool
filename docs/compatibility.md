@@ -44,7 +44,7 @@
 
 | 项 | 状态 | 说明与证据 |
 |---|---|---|
-| `update.json` 字段 | 保持 | `version`、`date`、`download_url`、`sha256`、`changelog`；见根目录 `update.json`。 |
+| `update.json` 字段 | 保持 | `version`、`date`、`download_url`、`sha256`、`changelog` 与可选 `tag`；见根目录 `update.json`。 |
 | pinned SHA256 | 保持 | 客户端校验下载 zip；缺失/畸形 sha256 拒绝更新。 |
 | 更新 URL 形状 | 保持 | GitHub Releases 的 `hardware-workbench-app.zip`。 |
 | 市场 `registry.json` | 保持 | `version`、`plugins[]` 的 `id`/`version`/`api_version`/`download_url`/`sha256`/`size`/`manifest_url`/`main_url`/`published`。 |

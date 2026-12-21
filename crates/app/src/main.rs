@@ -11,6 +11,7 @@ mod config;
 mod contributions;
 mod device_forms;
 mod devices;
+mod devices_network;
 mod dock;
 mod dock_legacy;
 mod dock_panels;
@@ -19,6 +20,7 @@ mod dock_view;
 mod dynamic;
 mod entry;
 mod export;
+mod font_zoom;
 mod fonts;
 mod helpers;
 mod layout;
@@ -46,12 +48,15 @@ mod serial_controls;
 mod serial_ingest;
 mod settings;
 mod ssh_askpass;
+mod ssh_dock;
 mod ssh_terminal;
 mod ssh_window;
 mod terminal;
 mod terminal_interactive;
 mod terminal_selection;
 mod terminal_text;
+mod update_ui;
+mod window_chrome;
 
 use app_types::{
     ClosedEventAction, LogFilter, OverlayPage, SettingsCategory, TermFilter, TerminalMode,
@@ -59,7 +64,7 @@ use app_types::{
 };
 use helpers::*;
 use plugin_dialog::{FileDialogResult, FileDialogState};
-use serial_controls::SerialParam;
+use serial_controls::{SerialParam, SerialUi};
 use terminal_selection::{TerminalContextMenu, TerminalSelection};
 use terminal_text::TerminalTextSelection;
 
@@ -68,20 +73,20 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
-use config::AppSettings;
+use config::{AppSettings, ConnectionMode};
 use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
 use export::ExportFormat;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
     FollowMode, FontWeight, KeyBinding, KeyDownEvent, ListAlignment, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, SharedString,
-    Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, linear_color_stop,
-    linear_gradient, list, prelude::*, px, relative, size,
+    Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, canvas, div,
+    linear_color_stop, linear_gradient, list, prelude::*, px, relative, size,
 };
 use gpui_platform::application;
 use layout::{
@@ -115,6 +120,16 @@ use tool_ui::theme::{
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
+actions!(workbench_shortcuts, [FindInPanel, OpenSettings]);
+
+pub(crate) const CUSTOM_TITLEBAR_HEIGHT: f32 = 34.0;
+pub(crate) const TITLEBAR_HEIGHT: f32 = if cfg!(target_os = "windows") {
+    CUSTOM_TITLEBAR_HEIGHT
+} else {
+    0.0
+};
+pub(crate) const TOP_BAR_HEIGHT: f32 = 56.0;
+pub(crate) const TERMINAL_HEX_COLUMN_WIDTH: f32 = 360.0;
 const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
@@ -293,12 +308,7 @@ impl TerminalState {
             if !self.filter.accepts(row.direction) {
                 continue;
             }
-            if !query.is_empty()
-                && !query.matches(&row.text)
-                && !query.matches(&row.hex)
-                && !query.matches(&row.port)
-                && !query.matches(&row.timestamp)
-            {
+            if !query.is_empty() && !query.matches(&row.text) && !query.matches(&row.hex) {
                 continue;
             }
             self.visible.push(index);
@@ -591,11 +601,15 @@ struct MarketplaceRuntime {
 }
 
 #[cfg(not(target_os = "linux"))]
+use runtime_update::UpdatePhase;
+
+#[cfg(not(target_os = "linux"))]
 struct UpdateCheckResult {
     version: String,
     download_url: String,
     sha256: String,
     changelog: Vec<String>,
+    tag: Option<String>,
     cached: bool,
 }
 
@@ -603,13 +617,13 @@ struct UpdateCheckResult {
 #[derive(Default)]
 struct UpdateRuntime {
     latest_version: Option<String>,
+    latest_tag: Option<String>,
     changelog: Vec<String>,
     download_progress: f32,
-    update_available: bool,
-    downloaded: bool,
+    download_downloaded: u64,
+    download_total: u64,
+    phase: UpdatePhase,
     error: Option<String>,
-    checking: bool,
-    downloading: bool,
     check_handle: Option<JoinHandle<Result<UpdateCheckResult, String>>>,
     download_handle: Option<JoinHandle<Result<String, String>>>,
     download_url: Option<String>,
@@ -617,7 +631,10 @@ struct UpdateRuntime {
     want_restart: bool,
     force_check: bool,
     download_progress_arc: Option<Arc<AtomicU64>>,
+    download_bytes_arc: Option<Arc<(AtomicU64, AtomicU64)>>,
+    download_cancel: Option<Arc<AtomicBool>>,
     auto_checked: bool,
+    next_auto_check: Option<Instant>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -657,17 +674,6 @@ struct PendingSerialLine {
     last_instant: Instant,
     skip_leading_lf: bool,
     partial_row_id: Option<u64>,
-}
-
-struct SerialUi {
-    baud_rate: String,
-    data_bits: String,
-    stop_bits: String,
-    parity: String,
-    auto_reconnect: bool,
-    dtr: bool,
-    rts: bool,
-    port_meta_editor: Option<port_meta::PortMetaEditor>,
 }
 
 #[derive(Clone, Copy)]
@@ -710,6 +716,7 @@ impl WindowUiState {
 
 struct Showcase {
     workbench: Workbench,
+    font_zoom_accumulator: f32,
     _bus: DataBus,
     rx: Subscription,
     tx: Subscription,
@@ -717,13 +724,14 @@ struct Showcase {
     ui_events: tool_application::UiEventSubscriptions,
     view: TransportView,
     selected_port: Option<String>,
+    connection_mode: ConnectionMode,
     serial: SerialUi,
     serial_lines: HashMap<(String, bool), PendingSerialLine>,
     settings: AppSettings,
     sender: SenderState,
     sender_history_search: Entity<TextInput>,
     sender_history_scroll: usize,
-    sender_history_clear_armed: bool,
+    sender_history_clear_armed: Option<Instant>,
     sender_history_closed_at: Option<Instant>,
     _subscriptions: Vec<gpui::Subscription>,
     terminal: TerminalState,
@@ -735,7 +743,7 @@ struct Showcase {
     device_forms: device_forms::DeviceFormInputs,
     plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
     plugin_setting_input_cache: HashMap<String, String>,
-    plugin_confirm_uninstall: Option<String>,
+    plugin_confirm_uninstall: Option<(String, Instant)>,
     started: Instant,
     last_refresh: Instant,
     rx_bytes: u64,
@@ -746,10 +754,17 @@ struct Showcase {
     window_state: WindowUiState,
     resize: Option<ResizeTarget>,
     dock: DockTree,
+    ssh_panel: Entity<ssh_window::SshTerminalPanel>,
     layout_menu: layout_menu::LayoutMenuState,
     sender_panel_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     dragging_tab: Option<TabDrag>,
     split_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    root_focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
+    focus_before_pointer_down: Option<FocusHandle>,
+    focus_restore: render::FocusRestore,
+    #[cfg(target_os = "windows")]
+    titlebar_close_hovered: bool,
     overlay: Option<OverlayPage>,
     settings_category: SettingsCategory,
     plugins_tab: usize,
@@ -822,6 +837,35 @@ mod tests {
             settings.send_history.last().map(String::as_str),
             Some("cmd-249")
         );
+    }
+
+    #[test]
+    fn terminal_search_matches_content_only_not_time_or_port() {
+        let mut terminal = TerminalState::default();
+        terminal.push(TermRow {
+            id: 0,
+            timestamp: "12:34:56.789".into(),
+            port: "COM7".into(),
+            direction: Direction::Rx,
+            text: "hello\n".into(),
+            hex: "68 65 6C 6C 6F 0A".into(),
+        });
+
+        terminal.set_query("COM7".into());
+        terminal.rebuild_visible();
+        assert!(terminal.visible.is_empty());
+
+        terminal.set_query("12:34".into());
+        terminal.rebuild_visible();
+        assert!(terminal.visible.is_empty());
+
+        terminal.set_query("hello".into());
+        terminal.rebuild_visible();
+        assert_eq!(terminal.visible.len(), 1);
+
+        terminal.set_query("6C 6C".into());
+        terminal.rebuild_visible();
+        assert_eq!(terminal.visible.len(), 1);
     }
 
     #[test]

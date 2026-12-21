@@ -4,6 +4,25 @@ use gpui::{HighlightStyle, StyledText};
 const LOG_NAV_HIGHLIGHT_DURATION: f32 = 1.5;
 const LOG_NAV_HIGHLIGHT_FADE: f32 = 0.3;
 
+fn logs_row_surface(
+    row: gpui::Stateful<Div>,
+    selected: bool,
+    nav_bg: Option<gpui::Rgba>,
+    has_text_selection: bool,
+) -> gpui::Stateful<Div> {
+    let hover =
+        crate::terminal::terminal_row_hover_enabled(selected, nav_bg.is_some(), has_text_selection);
+    if let Some(bg) = nav_bg {
+        row.bg(bg)
+    } else if selected {
+        row.bg(tool_ui::theme::accent_with_alpha(0.16))
+    } else if hover {
+        row.hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
+    } else {
+        row
+    }
+}
+
 fn logs_metrics_canvas(
     list_height: Rc<Cell<f32>>,
     list_width: Rc<Cell<f32>>,
@@ -168,13 +187,20 @@ impl Showcase {
                     id,
                     label,
                     filter == option,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.logs.filter = option;
+                        this.logs.clear_armed_at = None;
                         this.logs.dirty_visible = true;
                         this.logs.rebuild_visible();
+                        this.restore_focus_before_pointer_down(window, cx);
                         cx.notify();
                     }),
                 )
+                .aria_label(if filter == option {
+                    format!("{label}，当前最低日志级别")
+                } else {
+                    format!("切换到最低日志级别 {label}")
+                })
             }),
         )
     }
@@ -185,17 +211,27 @@ impl Showcase {
             .items_center()
             .gap(px(6.))
             .child(self.logs_search_box(cx))
-            .child(chip(
-                "log-case",
-                "Aa",
-                self.logs.case_sensitive,
-                cx.listener(|this, _, _, cx| {
-                    this.logs.case_sensitive = !this.logs.case_sensitive;
-                    this.logs.dirty_visible = true;
-                    this.logs.rebuild_visible();
-                    cx.notify();
-                }),
-            ))
+            .child(
+                chip(
+                    "log-case",
+                    "Aa",
+                    self.logs.case_sensitive,
+                    cx.listener(|this, _, window, cx| {
+                        this.logs.case_sensitive = !this.logs.case_sensitive;
+                        this.logs.clear_armed_at = None;
+                        this.logs.dirty_visible = true;
+                        this.logs.rebuild_visible();
+                        this.restore_focus_before_pointer_down(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .aria_label(if self.logs.case_sensitive {
+                    "区分大小写，当前开启"
+                } else {
+                    "区分大小写，当前关闭"
+                })
+                .tooltip(tooltip_view("区分大小写（Aa）".to_owned())),
+            )
             .child(self.logs_source_toggle_chip(cx))
             .when(self.logs.invalid_regex, |el| {
                 el.child(
@@ -211,7 +247,10 @@ impl Showcase {
                     el.child(link_button(
                         "log-clear-filters",
                         "清除筛选",
-                        cx.listener(|this, _, _, cx| this.logs_clear_filters(cx)),
+                        cx.listener(|this, _, window, cx| {
+                            this.logs_clear_filters(cx);
+                            this.restore_focus_before_pointer_down(window, cx);
+                        }),
                     ))
                 },
             )
@@ -239,7 +278,10 @@ impl Showcase {
                 el.child(link_button(
                     "log-copy-selection",
                     format!("复制 {selected_count} 行"),
-                    cx.listener(|this, _, _, cx| this.logs_copy_selection(cx)),
+                    cx.listener(|this, _, window, cx| {
+                        this.logs_copy_selection(cx);
+                        this.restore_focus_before_pointer_down(window, cx);
+                    }),
                 ))
             })
             .child(self.logs_clear_button(cx))
@@ -253,7 +295,10 @@ impl Showcase {
         link_button(
             "log-clear",
             if armed { "确认清空" } else { "清空" },
-            cx.listener(|this, _, _, cx| this.logs_request_clear(cx)),
+            cx.listener(|this, _, window, cx| {
+                this.logs_request_clear(cx);
+                this.restore_focus_before_pointer_down(window, cx);
+            }),
         )
     }
 
@@ -280,6 +325,7 @@ impl Showcase {
     }
 
     pub(crate) fn logs_clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.logs.clear_armed_at = None;
         self.logs.query.clear();
         self.logs.case_sensitive = false;
         self.logs.invalid_regex = false;
@@ -296,6 +342,7 @@ impl Showcase {
     }
 
     pub(crate) fn logs_navigate_to_row(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        self.logs.clear_armed_at = None;
         self.logs.query.clear();
         self.logs.source_filter = None;
         self.logs.dirty_visible = true;
@@ -453,6 +500,7 @@ impl Showcase {
                 cx.listener(|this, _, window, cx| {
                     let handle = this.log_search.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                     this.log_export_menu = false;
                     this.logs.source_menu = false;
                     cx.notify();
@@ -462,23 +510,28 @@ impl Showcase {
     }
 
     fn logs_source_toggle_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let label = match &self.logs.source_filter {
-            Some(source) => format!("来源: {source}"),
-            None => "来源: 全部".to_owned(),
+        let source = self.logs.source_filter.as_deref().unwrap_or("全部");
+        let label = format!("来源: {source}");
+        let aria_label = if self.logs.source_menu {
+            format!("日志来源筛选，已展开，当前 {source}")
+        } else {
+            format!("打开日志来源筛选，当前 {source}")
         };
         chip(
             "log-source-toggle",
             label,
             self.logs.source_menu,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.logs.source_menu = !this.logs.source_menu;
                 if this.logs.source_menu {
                     this.log_export_menu = false;
                     this.logs.source_menu_names = this.logs.source_names();
                 }
+                this.restore_focus_before_pointer_down(window, cx);
                 cx.notify();
             }),
         )
+        .aria_label(aria_label)
     }
 
     fn logs_source_menu_chips(
@@ -491,34 +544,51 @@ impl Showcase {
             .flex_wrap()
             .items_center()
             .gap(px(4.))
-            .child(chip(
-                "log-source-all",
-                "全部",
-                active.is_none(),
-                cx.listener(|this, _, _, cx| {
-                    this.logs.source_filter = None;
-                    this.logs.dirty_visible = true;
-                    this.logs.rebuild_visible();
-                    this.logs.source_menu = false;
-                    cx.notify();
+            .child(
+                chip(
+                    "log-source-all",
+                    "全部",
+                    active.is_none(),
+                    cx.listener(|this, _, window, cx| {
+                        this.logs.source_filter = None;
+                        this.logs.clear_armed_at = None;
+                        this.logs.dirty_visible = true;
+                        this.logs.rebuild_visible();
+                        this.logs.source_menu = false;
+                        this.restore_focus_before_pointer_down(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .aria_label(if active.is_none() {
+                    "日志来源 全部，当前"
+                } else {
+                    "筛选日志来源 全部"
                 }),
-            ))
+            )
             .children(sources.into_iter().enumerate().map(|(index, source)| {
                 let selected = active.as_deref() == Some(source.as_str());
                 let value = source.clone();
+                let aria_label = if selected {
+                    format!("日志来源 {source}，当前")
+                } else {
+                    format!("筛选日志来源 {source}")
+                };
                 chip(
                     ("log-source-option", index as u64),
                     source,
                     selected,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.logs.source_filter = Some(value.clone());
+                        this.logs.clear_armed_at = None;
                         this.logs.dirty_visible = true;
                         this.logs.rebuild_visible();
                         this.logs.source_menu = false;
                         this.logs.ctx_menu = None;
+                        this.restore_focus_before_pointer_down(window, cx);
                         cx.notify();
                     }),
                 )
+                .aria_label(aria_label)
             }))
     }
 
@@ -527,7 +597,7 @@ impl Showcase {
             "log-follow",
             "跟随尾部",
             self.logs.auto_follow,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.logs.auto_follow = !this.logs.auto_follow;
                 this.logs.follow_paused_by_scroll = false;
                 if this.logs.auto_follow {
@@ -536,6 +606,7 @@ impl Showcase {
                 } else {
                     this.logs.scroll.set_follow_mode(FollowMode::Normal);
                 }
+                this.restore_focus_before_pointer_down(window, cx);
                 cx.notify();
             }),
         )
@@ -546,11 +617,12 @@ impl Showcase {
             "log-export",
             "导出",
             self.log_export_menu,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.log_export_menu = !this.log_export_menu;
                 if this.log_export_menu {
                     this.logs.source_menu = false;
                 }
+                this.restore_focus_before_pointer_down(window, cx);
                 cx.notify();
             }),
         )
@@ -571,9 +643,10 @@ impl Showcase {
                     id,
                     format.label(),
                     false,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.export_logs(format);
                         this.log_export_menu = false;
+                        this.restore_focus_before_pointer_down(window, cx);
                         cx.notify();
                     }),
                 )
@@ -594,9 +667,9 @@ impl Showcase {
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
             .text_size(px(10.))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
-            .child(div().w(px(86.)).child("时间"))
-            .child(div().w(px(48.)).child("级别"))
-            .child(div().w(px(108.)).child("来源"))
+            .child(div().w(px(86.)).flex_shrink_0().child("时间"))
+            .child(div().w(px(48.)).flex_shrink_0().child("级别"))
+            .child(div().w(px(108.)).flex_shrink_0().child("来源"))
             .child(div().flex_1().min_w(px(0.)).child("消息"))
     }
 
@@ -608,13 +681,15 @@ impl Showcase {
     ) -> Stateful<Div> {
         let (fg, bg) = level_style(row.level);
         let selected = self.logs.selection.is_selected(row.id);
+        let nav_bg = self.logs_navigation_bg(row.id);
+        let has_text_selection = self.logs.message_selection.points().is_some();
         let focus_left = self.logs.focus.clone();
         let row_id = row.id;
         let weak_left = weak.clone();
         let weak_move = weak.clone();
         let weak_up = weak.clone();
         let weak_right = weak;
-        div()
+        let surface = div()
             .id(("log-row", row.id))
             .relative()
             .role(Role::ListItem)
@@ -631,19 +706,14 @@ impl Showcase {
             .gap(px(9.))
             .py(px(7.))
             .flex_shrink_0()
-            .px(px(14.))
-            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
-            .when(selected, |el| {
-                el.bg(tool_ui::theme::accent_with_alpha(0.16))
-            })
-            .when_some(self.logs_navigation_bg(row.id), |el, background| {
-                el.bg(background)
-            })
+            .px(px(14.));
+        logs_row_surface(surface, selected, nav_bg, has_text_selection)
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let _ = weak_left.update(cx, |this, cx| {
                     if let Some(focus) = focus_left.as_ref() {
                         window.focus(focus, cx);
                     }
+                    window.prevent_default();
                     this.logs_row_mouse_down(index, row_id, event, cx);
                 });
             })

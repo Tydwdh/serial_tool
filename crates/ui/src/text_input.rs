@@ -154,6 +154,25 @@ impl TextInput {
         self
     }
 
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        if self.masked != masked {
+            self.masked = masked;
+            cx.notify();
+        }
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+
     pub fn line_count(&self) -> usize {
         if !self.multiline {
             return 1;
@@ -212,6 +231,14 @@ impl TextInput {
 
     pub fn submit_count(&self) -> u64 {
         self.submit_count
+    }
+
+    pub fn context_menu_open(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    pub fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.close_context_menu(cx);
     }
 
     /// 单行输入按 Enter 直接触发提交计数，而不是插入内容。
@@ -374,17 +401,17 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        if let Some(selected) =
+            clipboard_selection(&self.content, &self.selected_range, self.masked)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        if let Some(selected) =
+            clipboard_selection(&self.content, &self.selected_range, self.masked)
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected));
             self.replace_selected("", EditKind::Other, window, cx);
         }
     }
@@ -655,15 +682,18 @@ impl TextInput {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme();
         let height = px((self.line_height.as_f32() * self.visible_line_count() as f32).ceil());
         let focus_handle = self.focus_handle(cx);
+        if self.context_menu.is_some() && !focus_handle.is_focused(window) {
+            self.context_menu = None;
+        }
         let a11y_label = self
             .a11y_label
             .clone()
             .unwrap_or_else(|| self.placeholder.clone());
-        let a11y_value = self.content.clone();
+        let a11y_value = accessible_text(&self.content, self.masked);
         div()
             .id(ElementId::from(&focus_handle))
             .role(Role::TextInput)
@@ -720,6 +750,22 @@ impl Render for TextInput {
     }
 }
 
+fn clipboard_selection(content: &str, range: &Range<usize>, masked: bool) -> Option<String> {
+    if masked || range.is_empty() {
+        None
+    } else {
+        Some(content[range.clone()].to_owned())
+    }
+}
+
+fn accessible_text(content: &str, masked: bool) -> SharedString {
+    if masked {
+        element::mask_bytes(content).into()
+    } else {
+        content.to_owned().into()
+    }
+}
+
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -773,5 +819,23 @@ mod tests {
         assert_eq!(normalize_paste("a\rb\nc", false), "a b c");
         assert_eq!(normalize_paste("a\r\nb", true), "a\nb");
         assert_eq!(normalize_paste("a\rb", true), "a\nb");
+    }
+
+    #[test]
+    fn masked_input_does_not_expose_secret_in_accessible_value() {
+        assert_eq!(accessible_text("secret", false), "secret");
+        assert_eq!(accessible_text("secret", true), "••••••");
+        assert_eq!(accessible_text("密码a", true), "•••••••");
+    }
+
+    #[test]
+    fn masked_input_refuses_to_copy_selected_secret() {
+        let range = 0..6;
+        assert_eq!(
+            clipboard_selection("secret", &range, false).as_deref(),
+            Some("secret")
+        );
+        assert_eq!(clipboard_selection("secret", &range, true), None);
+        assert_eq!(clipboard_selection("secret", &(0..0), false), None);
     }
 }

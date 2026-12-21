@@ -1,6 +1,7 @@
 {
   "date": "2026-12-07",
   "version": "3.0.0",
+  "tag": "v3.0.0",
   "sha256": "53d58b6cba1495d2a97f08a3875d19ae1ca36dc825136301011f6b240c885fa0",
   "changelog": [
     "新增 `docs/quality-scorecard.md`（结构 / 局部可读性 / 整体 3×10 门禁）与 `docs/compatibility.md`",

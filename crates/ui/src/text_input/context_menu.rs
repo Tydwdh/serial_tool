@@ -56,6 +56,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let has_selection = !self.selected_range.is_empty();
+        let can_clipboard = has_selection && !self.masked;
         let menu = div()
             .occlude()
             .w(px(196.))
@@ -86,7 +87,7 @@ impl TextInput {
                 "text-menu-cut",
                 "剪切",
                 "Ctrl+X",
-                has_selection,
+                can_clipboard,
                 ContextAction::Cut,
                 cx,
             ))
@@ -94,7 +95,7 @@ impl TextInput {
                 "text-menu-copy",
                 "复制",
                 "Ctrl+C",
-                has_selection,
+                can_clipboard,
                 ContextAction::Copy,
                 cx,
             ))

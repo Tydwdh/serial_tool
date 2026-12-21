@@ -99,6 +99,8 @@ fn run_gpui() {
             KeyBinding::new("end", End, Some("TextInput")),
             KeyBinding::new("enter", Enter, Some("TextInput")),
             KeyBinding::new("ctrl-enter", Submit, Some("TextInput")),
+            KeyBinding::new("ctrl-f", FindInPanel, None),
+            KeyBinding::new("ctrl-,", OpenSettings, None),
             KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, Some("TextInput")),
             KeyBinding::new("escape", Escape, Some("TextInput")),
         ]);
@@ -108,7 +110,7 @@ fn run_gpui() {
                 window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("硬件调试工作台")),
-                    appears_transparent: false,
+                    appears_transparent: cfg!(target_os = "windows"),
                     traffic_light_position: None,
                 }),
                 app_id: Some("hardware-workbench".to_owned()),

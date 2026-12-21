@@ -11,7 +11,7 @@
 | `tool-core` | `Event`/`Payload`/`LogLevel`、topic 常量、hex 解析、原子写、时间助手 | `crates/core/src/lib.rs` |
 | `tool-databus` | 唯一事件总线：订阅模式、历史、性能计数 | `crates/databus/src/lib.rs` |
 | `tool-platform` | 平台抽象：存储、native 端点 | `crates/platform/src/lib.rs` |
-| `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口；独立 SSH 终端会话（PTY + OpenSSH） | `crates/transport/src/lib.rs` |
+| `tool-transport` | 端口 worker：本地串口 / 网络串口 / 虚拟串口；SSH 终端会话（PTY + OpenSSH） | `crates/transport/src/lib.rs` |
 | `tool-application` | UI 无关的应用核心：`Workbench`、命令、DTO、任务 | `crates/application/src/workbench/` |
 | `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
@@ -92,12 +92,15 @@ crates/app ──────────> crates/ui ─────────
   **网络串口**（WebSocket + JSON-RPC 2.0 接 Moonraker/Klipper：`server.connection.identify` 握手、
   TX = `printer.gcode.script`、RX = `notify_gcode_response`；无 DTR/RTS；端口名 `host:port`）、
   **虚拟串口**（内存实现，供插件场景测试与 CI）。
-- **独立 SSH 终端窗口**不属于 `TransportManager` / 串口端口 / 插件 serial API，而是由顶栏「SSH」打开的第二个
-  原生 GPUI 窗口承担：`hardware-workbench-app::ssh_window` 管理连接配置与交互，`tool_transport::SshTerminalSession`
+- **SSH 终端面板**不属于 `TransportManager` / 串口端口 / 插件 serial API，而是 Dock 的内置一等面板
+  （`PanelKind::Ssh`）：`hardware-workbench-app::ssh_window` 管理连接配置与交互，可与其他面板合并、四向拆分、
+  拖拽排序、隐藏/显示并随布局持久化。全局顶栏端口菜单统一选择 SSH 配置与串口/网络端口，顶栏连接/断开与底部状态栏
+  共用同一状态机与 RX/TX 指标；SSH 面板内部不再维护第二套顶栏/底栏。`tool_transport::SshTerminalSession`
   通过 `portable-pty` 启动系统 OpenSSH（本地 PTY；`-tt -e none`、`StrictHostKeyChecking=accept-new`、
-  密钥/Agent 或 `SSH_ASKPASS` 密码），窗口/侧栏尺寸变化调用 `MasterPty::resize` 让 OpenSSH 透传远程
+  密钥/Agent 或 `SSH_ASKPASS` 密码），终端网格按面板实际边界测量并调用 `MasterPty::resize` 让 OpenSSH 透传远程
   `window-change`；输出交给 `crates/app/src/ssh_terminal.rs` 的 `vt100::Parser`（光标寻址、备用屏、ANSI 颜色、
-  宽字符、滚动回退），渲染为等宽字符网格；Windows ConPTY 的 `ESC[6n` 光标位置查询由引擎回报。
+  宽字符、滚动回退），渲染为等宽字符网格；Windows ConPTY 的 `ESC[6n` 光标位置查询由引擎回报；支持拖选、
+  复制/粘贴与跟随末尾。关闭或隐藏面板时断开当前会话。
 - 错误翻译：`translate_error` 产出可操作中文（判定读 kind、文案降级为细节）；`Serial` 臂的残留见
   [known-gaps.md](known-gaps.md)。
 - `TransportManager` 本身实现 `tool_platform::TransportBackend`；`Workbench` 不再另持

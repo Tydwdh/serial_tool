@@ -9,6 +9,12 @@ pub(crate) struct PortMetaEditor {
     group_input: Entity<TextInput>,
 }
 
+impl PortMetaEditor {
+    pub(crate) fn owns_focus(&self, focus: &FocusHandle, cx: &App) -> bool {
+        &self.alias_input.focus_handle(cx) == focus || &self.group_input.focus_handle(cx) == focus
+    }
+}
+
 impl Showcase {
     pub(crate) fn port_meta_editing(&self, port_id: &str) -> bool {
         self.serial
@@ -21,10 +27,12 @@ impl Showcase {
         &mut self,
         port_id: String,
         port_label: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.port_meta_editing(&port_id) {
             self.serial.port_meta_editor = None;
+            self.focus_root(window, cx);
             cx.notify();
             return;
         }
@@ -50,16 +58,18 @@ impl Showcase {
                 .font_size(px(11.5))
                 .aria_label("端口分组")
         });
+        let alias_focus = alias_input.focus_handle(cx);
         self.serial.port_meta_editor = Some(PortMetaEditor {
             port_id,
             port_label,
             alias_input,
             group_input,
         });
+        window.focus(&alias_focus, cx);
         cx.notify();
     }
 
-    pub(crate) fn save_port_meta_editing(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_port_meta_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.serial.port_meta_editor.take() else {
             return;
         };
@@ -97,6 +107,7 @@ impl Showcase {
         } else {
             format!("已保存 {port_id} 的别名与分组")
         };
+        self.focus_root(window, cx);
         cx.notify();
     }
 
@@ -160,16 +171,17 @@ impl Showcase {
                         "port-meta-save",
                         icons::CHECK,
                         "保存",
-                        cx.listener(|this, _, _, cx| {
-                            this.save_port_meta_editing(cx);
+                        cx.listener(|this, _, window, cx| {
+                            this.save_port_meta_editing(window, cx);
                         }),
                     ))
                     .child(mini_button(
                         "port-meta-cancel",
                         "取消",
                         false,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             this.serial.port_meta_editor = None;
+                            this.focus_root(window, cx);
                             cx.notify();
                         }),
                     )),

@@ -184,7 +184,7 @@ fn shape_lines(input: &TextInput, window: &Window) -> Vec<ShapedLine> {
         .collect()
 }
 
-fn mask_bytes(content: &str) -> String {
+pub(super) fn mask_bytes(content: &str) -> String {
     let mut masked = String::with_capacity(content.len());
     for ch in content.chars() {
         for _ in 0..ch.len_utf8() {

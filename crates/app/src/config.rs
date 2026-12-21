@@ -107,10 +107,20 @@ impl SerialProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectionMode {
+    #[default]
+    Serial,
+    Ssh,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
     pub selected_port: Option<String>,
+    pub connection_mode: ConnectionMode,
+    pub selected_ssh_profile: Option<String>,
     pub enabled_plugins: Vec<String>,
     pub network_ports: Vec<NetworkSerialConfig>,
     pub ssh_ports: Vec<tool_core::SshSerialConfig>,
@@ -128,6 +138,8 @@ pub struct AppSettings {
     pub monospace_font_size: f32,
     pub theme_path: Option<String>,
     pub network_proxy_url: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
     #[serde(default = "default_merge_window_ms")]
     pub terminal_merge_window_ms: u64,
     #[serde(default = "default_max_entries")]
@@ -143,6 +155,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             selected_port: None,
+            connection_mode: ConnectionMode::Serial,
+            selected_ssh_profile: None,
             enabled_plugins: Vec::new(),
             network_ports: Vec::new(),
             ssh_ports: Vec::new(),
@@ -158,6 +172,7 @@ impl Default for AppSettings {
             monospace_font_size: DEFAULT_FONT_SIZE,
             theme_path: None,
             network_proxy_url: String::new(),
+            auto_check_updates: true,
             terminal_merge_window_ms: DEFAULT_MERGE_WINDOW_MS,
             terminal_max_entries: DEFAULT_MAX_ENTRIES,
             log_max_entries: DEFAULT_MAX_ENTRIES,
@@ -215,6 +230,7 @@ impl AppSettings {
         if self.periodic_interval_ms.trim().is_empty() {
             self.periodic_interval_ms = default_periodic_interval();
         }
+        self.network_proxy_url = self.network_proxy_url.trim().to_owned();
         if self.send_history.len() > MAX_SEND_HISTORY {
             let excess = self.send_history.len() - MAX_SEND_HISTORY;
             self.send_history.drain(0..excess);
@@ -260,12 +276,25 @@ impl AppSettings {
         restored
     }
 
+    fn apply_legacy_connection(settings: &mut Self, value: &serde_json::Value) {
+        settings.selected_port = value
+            .get("selected_port")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        settings.connection_mode = match value.get("connection_mode").and_then(|v| v.as_str()) {
+            Some("ssh") => ConnectionMode::Ssh,
+            _ => ConnectionMode::Serial,
+        };
+        settings.selected_ssh_profile = value
+            .get("selected_ssh_profile")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+    }
+
     /// 从旧 `workspace.json` 读取可迁移字段（缺失字段保留当前默认值）。
     pub fn from_legacy_workspace(value: &serde_json::Value) -> Self {
         let mut settings = Self::default();
-        if let Some(v) = value.get("selected_port").and_then(|v| v.as_str()) {
-            settings.selected_port = Some(v.to_owned());
-        }
+        Self::apply_legacy_connection(&mut settings, value);
         if let Ok(plugins) = serde_json::from_value::<Vec<String>>(
             value.get("enabled_plugins").cloned().unwrap_or_default(),
         ) {
@@ -320,6 +349,9 @@ impl AppSettings {
         }
         if let Some(v) = value.get("network_proxy_url").and_then(|v| v.as_str()) {
             settings.network_proxy_url = v.to_owned();
+        }
+        if let Some(v) = value.get("auto_check_updates").and_then(|v| v.as_bool()) {
+            settings.auto_check_updates = v;
         }
         if let Some(v) = value
             .get("terminal_merge_window_ms")
@@ -431,6 +463,37 @@ mod tests {
     }
 
     #[test]
+    fn connection_context_round_trips_and_migrates_from_legacy() {
+        let settings = AppSettings {
+            connection_mode: ConnectionMode::Ssh,
+            selected_ssh_profile: Some("root@172.18.30.90".into()),
+            ..Default::default()
+        };
+        let restored: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(restored.connection_mode, ConnectionMode::Ssh);
+        assert_eq!(
+            restored.selected_ssh_profile.as_deref(),
+            Some("root@172.18.30.90")
+        );
+
+        let legacy = serde_json::json!({
+            "connection_mode": "ssh",
+            "selected_ssh_profile": "root@172.18.30.90"
+        });
+        let migrated = AppSettings::from_legacy_workspace(&legacy);
+        assert_eq!(migrated.connection_mode, ConnectionMode::Ssh);
+        assert_eq!(
+            migrated.selected_ssh_profile.as_deref(),
+            Some("root@172.18.30.90")
+        );
+
+        let missing: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.connection_mode, ConnectionMode::Serial);
+        assert_eq!(missing.selected_ssh_profile, None);
+    }
+
+    #[test]
     fn legacy_workspace_fields_are_migrated_and_sanitized() {
         let value = serde_json::json!({
             "baud_rate": "230400",
@@ -495,6 +558,7 @@ mod tests {
                     key_path: "  ~/.ssh/id_ed25519 ".into(),
                     remote_command: "  picocom -b 115200 /dev/ttyUSB0 ".into(),
                     password: None,
+                    ..tool_core::SshSerialConfig::default()
                 },
                 tool_core::SshSerialConfig {
                     host: "-oProxyCommand=bad".into(),
@@ -643,6 +707,16 @@ mod tests {
         assert_eq!(invalid_serial.baud_rate, default_baud());
         assert_eq!(invalid_serial.data_bits, default_data_bits());
         assert_eq!(invalid_serial.stop_bits, default_stop_bits());
+    }
+
+    #[test]
+    fn network_proxy_url_is_trimmed_during_sanitization() {
+        let settings = AppSettings {
+            network_proxy_url: "  http://127.0.0.1:7890 \n".into(),
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(settings.network_proxy_url, "http://127.0.0.1:7890");
     }
 
     #[test]

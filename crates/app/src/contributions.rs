@@ -404,6 +404,7 @@ impl Showcase {
                 cx.listener(move |_this, _, window, cx| {
                     let handle = focus_entity.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                 }),
             )
             .child(entity)

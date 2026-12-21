@@ -1,6 +1,18 @@
 use super::*;
+use crate::runtime::next_periodic_deadline;
 
 impl Showcase {
+    pub(crate) fn sync_sender_placeholder(&self, cx: &mut Context<Self>) {
+        let placeholder = if self.sender.hex_mode {
+            crate::sender::SENDER_HEX_PLACEHOLDER
+        } else {
+            crate::sender::SENDER_TEXT_PLACEHOLDER
+        };
+        self.sender
+            .input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+    }
+
     pub(crate) fn sync_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         changed |= self.sync_sender_enter(cx);
@@ -144,19 +156,22 @@ impl Showcase {
         let history_escape = self.sender_history_search.read(cx).escape_count();
         if history_escape != self.sender.search_escape_seen {
             self.sender.search_escape_seen = history_escape;
-            self.sender_history_search
-                .update(cx, |input, cx| input.set_text_silent("", cx));
-            changed = true;
+            if self.sender.show_history {
+                self.close_sender_history(cx);
+                changed = true;
+            }
         }
         let term_query = self.term_search.read(cx).value().to_owned();
         if term_query != self.terminal.query {
             self.terminal.set_query(term_query);
+            self.terminal.clear_armed_at = None;
             self.terminal.text_selection.clear();
             changed = true;
         }
         let log_query = self.log_search.read(cx).value().to_owned();
         if log_query != self.logs.query {
             self.logs.set_query(log_query);
+            self.logs.clear_armed_at = None;
             self.log_export_menu = false;
             self.logs.source_menu = false;
             changed = true;
@@ -259,6 +274,13 @@ impl Showcase {
         self.contribution_states
             .retain(|key, _| !key.starts_with(&contribution_prefix));
         let setting_prefix = format!("{plugin_id}\0");
+        if self
+            .plugin_setting_inputs
+            .keys()
+            .any(|key| key.starts_with(&setting_prefix))
+        {
+            self.focus_restore = render::FocusRestore::Root;
+        }
         self.plugin_setting_inputs
             .retain(|key, _| !key.starts_with(&setting_prefix));
         self.plugin_setting_input_cache
@@ -272,6 +294,7 @@ impl Showcase {
             changed |= self.dock.close_plugin_panel(*id);
         }
         if changed {
+            self.focus_restore = render::FocusRestore::Root;
             self.persist();
         }
         changed
@@ -425,10 +448,7 @@ impl Showcase {
             Ok(()) => {
                 self.sender_error = None;
                 self.sender.periodic_count = self.sender.periodic_count.wrapping_add(1);
-                next += interval;
-                if next <= now {
-                    next = now + interval;
-                }
+                next = next_periodic_deadline(next, interval, now);
                 self.sender.periodic_next = Some(next);
                 true
             }
@@ -446,6 +466,9 @@ impl Showcase {
     }
 
     pub(crate) fn send_from_input(&mut self, cx: &Context<Self>) -> Result<(), String> {
+        if self.connection_mode == ConnectionMode::Ssh {
+            return Err("发送器不支持 SSH 终端，请切换到串口/网络连接".to_owned());
+        }
         let Some(port) = self.connected_port() else {
             return Err("未连接端口，无法发送".to_owned());
         };
@@ -511,7 +534,7 @@ impl Showcase {
 
     pub(crate) fn network_settings(&self) -> tool_updater::NetworkSettings {
         let proxy = (!self.settings.network_proxy_url.trim().is_empty())
-            .then(|| self.settings.network_proxy_url.clone());
+            .then(|| self.settings.network_proxy_url.trim().to_owned());
         tool_updater::NetworkSettings::with_proxy(proxy)
     }
 
@@ -764,5 +787,30 @@ impl Showcase {
             }
             Err(error) => self.status_message = error.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod periodic_timing_tests {
+    use crate::runtime::next_periodic_deadline;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn periodic_deadline_stays_on_fixed_grid_after_late_ticks() {
+        let base = Instant::now();
+        let interval = Duration::from_secs(1);
+        let scheduled = base + interval;
+        assert_eq!(
+            next_periodic_deadline(scheduled, interval, base + Duration::from_millis(1010)),
+            base + Duration::from_secs(2)
+        );
+        assert_eq!(
+            next_periodic_deadline(scheduled, interval, base + Duration::from_millis(3000)),
+            base + Duration::from_secs(4)
+        );
+        assert_eq!(
+            next_periodic_deadline(scheduled, interval, base + Duration::from_millis(4050)),
+            base + Duration::from_secs(5)
+        );
     }
 }

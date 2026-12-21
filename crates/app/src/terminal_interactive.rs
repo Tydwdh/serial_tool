@@ -127,7 +127,7 @@ impl Showcase {
         }
         let Some(port) = self.connected_port() else {
             self.status_message =
-                "请先连接串口再进入交互模式（SSH 请使用独立 SSH 终端窗口）".to_owned();
+                "请先连接串口再进入交互模式（SSH 请使用 Dock 中的 SSH 面板）".to_owned();
             cx.notify();
             return;
         };

@@ -19,6 +19,9 @@ pub struct UpdateInfo {
     /// 更新日志
     #[serde(default)]
     pub changelog: Vec<String>,
+    /// 发布 tag（可选，缺省按 `v{version}` 生成发布页链接）。
+    #[serde(default)]
+    pub tag: Option<String>,
 }
 
 /// 是否为可信的 SHA256 固定值：恰好 64 个十六进制字符。
@@ -125,6 +128,27 @@ mod tests {
         );
         assert!(is_pinned_sha256(&info.sha256));
         assert_eq!(info.changelog.len(), 2);
+    }
+
+    #[test]
+    fn parse_update_info_tag_is_optional() {
+        let without_tag = r#"{
+            "version": "1.0.0",
+            "date": "2026-01-01",
+            "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v1.0.0/hardware-workbench-app.zip",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }"#;
+        let parsed: UpdateInfo = serde_json::from_str(without_tag).unwrap();
+        assert!(parsed.tag.is_none());
+        let with_tag = r#"{
+            "version": "1.0.0",
+            "date": "2026-01-01",
+            "tag": "v1.0.0",
+            "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v1.0.0/hardware-workbench-app.zip",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }"#;
+        let parsed: UpdateInfo = serde_json::from_str(with_tag).unwrap();
+        assert_eq!(parsed.tag.as_deref(), Some("v1.0.0"));
     }
 
     #[test]

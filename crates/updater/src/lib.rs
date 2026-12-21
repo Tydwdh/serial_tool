@@ -30,8 +30,9 @@ pub use check::{
     write_check_cache,
 };
 pub use download::{
-    download_to_file, download_to_file_with_network_settings, download_update,
-    download_update_with_network_settings, downloaded_zip_path, sha256_file, verify_stream_sha256,
+    DOWNLOAD_CANCELLED, download_to_file, download_to_file_with_network_settings, download_update,
+    download_update_with_network_settings, download_update_with_network_settings_and_cancel,
+    downloaded_zip_path, sha256_file, verify_stream_sha256,
 };
 pub use helper::{
     launch_update_helper, run_update_helper, update_helper_dir, update_helper_log_path,

@@ -16,6 +16,7 @@ pub(crate) fn panel_icon(panel: PanelKind) -> &'static str {
         PanelKind::Terminal => icons::TERMINAL,
         PanelKind::Logs => icons::ACTIVITY,
         PanelKind::Devices => icons::SLIDERS,
+        PanelKind::Ssh => icons::TERMINAL,
         PanelKind::Sender => icons::SEND,
         PanelKind::Plugin(_) => icons::PLUG,
     }
@@ -57,15 +58,25 @@ impl Showcase {
                             .bg(tool_ui::theme::c(BG_HOVER))
                             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         let just_closed = this
                             .layout_menu
                             .closed_at
                             .take()
                             .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
-                        this.layout_menu.open = !just_closed && !this.layout_menu.open;
-                        if this.layout_menu.open {
+                        if just_closed {
+                            this.restore_focus_before_pointer_down(window, cx);
+                            cx.notify();
+                            return;
+                        }
+                        let next_open = !this.layout_menu.open;
+                        this.layout_menu.open = next_open;
+                        if next_open {
                             this.layout_menu.closed_at = None;
+                            this.remember_return_focus(window, cx);
+                            this.focus_root(window, cx);
+                        } else {
+                            this.restore_return_focus(window, cx);
                         }
                         cx.notify();
                     }))
@@ -107,50 +118,54 @@ impl Showcase {
             .into_iter()
             .map(|panel| self.layout_menu_panel_row(panel, cx).into_any_element())
             .collect();
-        div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .w(px(260.))
-            .p(px(6.))
-            .rounded(px(tool_ui::theme::RADIUS_LG))
-            .bg(tool_ui::theme::c(BG_ELEVATED))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER))
-            .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x000000AA).into())
-                    .blur_radius(px(32.)),
-            ])
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.close_layout_menu(cx);
-            }))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(4.))
-                    .pb(px(5.))
-                    .text_size(px(10.))
-                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child("面板"),
-            )
-            .children(rows)
-            .child(
-                div()
-                    .h(px(1.))
-                    .mx(px(6.))
-                    .my(px(5.))
-                    .bg(tool_ui::theme::c(BORDER_SUBTLE)),
-            )
-            .child(self.layout_menu_reset_row(cx))
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(5.))
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child("拖拽标签可拆分、合并或移动窗格"),
-            )
+        fade_in_element(
+            "layout-menu-in",
+            div()
+                .occlude()
+                .flex()
+                .flex_col()
+                .w(px(260.))
+                .p(px(6.))
+                .rounded(px(tool_ui::theme::RADIUS_LG))
+                .bg(tool_ui::theme::c(BG_ELEVATED))
+                .border_1()
+                .border_color(tool_ui::theme::c(BORDER))
+                .shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x000000AA).into())
+                        .blur_radius(px(32.)),
+                ])
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.dismiss_layout_menu(cx);
+                }))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(4.))
+                        .pb(px(5.))
+                        .text_size(px(10.))
+                        .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                        .text_color(tool_ui::theme::c(TEXT_FAINT))
+                        .child("面板"),
+                )
+                .children(rows)
+                .child(
+                    div()
+                        .h(px(1.))
+                        .mx(px(6.))
+                        .my(px(5.))
+                        .bg(tool_ui::theme::c(BORDER_SUBTLE)),
+                )
+                .child(self.layout_menu_reset_row(cx))
+                .child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(5.))
+                        .text_size(px(10.5))
+                        .text_color(tool_ui::theme::c(TEXT_FAINT))
+                        .child("拖拽标签可拆分、合并或移动窗格"),
+                ),
+            130,
+        )
     }
 
     fn layout_menu_panel_row(&self, panel: PanelKind, cx: &mut Context<Self>) -> impl IntoElement {
@@ -181,8 +196,8 @@ impl Showcase {
             .rounded(px(7.))
             .cursor_pointer()
             .hover(|style| style.bg(tool_ui::theme::c(BG_HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.toggle_layout_panel(panel, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_layout_panel(panel, window, cx);
             }))
             .child(
                 div()
@@ -262,14 +277,15 @@ impl Showcase {
                 el.bg(tool_ui::theme::accent_with_alpha(0.12))
             })
             .hover(|style| style.bg(tool_ui::theme::c(BG_HOVER)))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 if this.arm_or_confirm_window_action(
                     WindowConfirm::ResetLayout,
                     "再次点击“恢复默认布局”以重置面板位置",
                 ) {
-                    this.reset_workspace_layout();
+                    this.reset_workspace_layout(cx);
                     this.layout_menu.open = false;
                     this.layout_menu.closed_at = Some(Instant::now());
+                    this.restore_return_focus(window, cx);
                 }
                 cx.notify();
             }))
@@ -299,20 +315,59 @@ impl Showcase {
             )
     }
 
-    pub(crate) fn close_layout_menu(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_layout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.layout_menu.open {
             return;
         }
         self.layout_menu.open = false;
         self.layout_menu.closed_at = Some(Instant::now());
+        self.clear_pending_confirmations(cx);
+        self.restore_return_focus(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn toggle_layout_panel(&mut self, panel: PanelKind, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_layout_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.layout_menu.open {
+            return;
+        }
+        self.layout_menu.open = false;
+        self.layout_menu.closed_at = Some(Instant::now());
+        self.clear_pending_confirmations(cx);
+        if let Some(focus) = self.return_focus.take() {
+            self.focus_before_pointer_down = Some(focus);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_layout_panel(
+        &mut self,
+        panel: PanelKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_pending_confirmations(cx);
         if self.dock.contains(panel) {
             if self.dock.remove_panel(panel) {
+                self.clear_hidden_panel_focus_returns(panel, cx);
+                self.reconcile_focus_after_layout_change(window, cx);
                 if panel == PanelKind::Sender {
                     self.close_sender_history(cx);
+                }
+                if panel == PanelKind::Devices {
+                    self.serial.port_meta_editor = None;
+                }
+                if panel == PanelKind::Logs {
+                    self.log_export_menu = false;
+                    self.logs.source_menu = false;
+                }
+                if panel == PanelKind::Terminal {
+                    self.term_export_menu = false;
+                }
+                if panel == PanelKind::Ssh {
+                    self.ssh_panel
+                        .update(cx, |panel, cx| panel.disconnect_panel(cx));
+                    self.apply_ssh_deferred(cx);
+                    self.leave_ssh_mode_after_hide();
                 }
                 self.dragging_tab = None;
                 self.resize = None;
@@ -323,11 +378,14 @@ impl Showcase {
             }
         } else if self.dock.ensure_builtin_panel(panel) {
             if panel == PanelKind::Sender {
-                self.follow_activated_panel(panel);
+                self.follow_activated_panel(panel, cx);
+            } else if panel == PanelKind::Ssh && !self.serial_connection_busy() {
+                self.remember_ssh_context(cx);
             }
             self.status_message = format!("已显示“{}”面板", panel.title());
             self.persist();
         }
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 }

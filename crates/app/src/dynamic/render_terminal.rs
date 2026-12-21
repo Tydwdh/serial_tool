@@ -137,6 +137,7 @@ fn terminal_input_row(id: u64, terminal: &TerminalState, cx: &mut Context<Showca
                     cx.listener(move |_this, _, window, cx| {
                         let handle = focus_input.focus_handle(cx);
                         window.focus(&handle, cx);
+                        window.prevent_default();
                     }),
                 )
                 .child(input),

@@ -1,5 +1,7 @@
 use super::*;
 
+const DEFAULT_THEME_CHOICE_ID: &str = "__nebula_default__";
+
 impl Showcase {
     pub(crate) fn render_overlay(
         &mut self,
@@ -10,31 +12,40 @@ impl Showcase {
             OverlayPage::Settings => ("设置", self.settings_overlay_body(cx).into_any_element()),
             OverlayPage::Plugins => ("插件", self.plugins_overlay_body(cx).into_any_element()),
         };
+        let top = px(TITLEBAR_HEIGHT);
         div()
             .absolute()
-            .inset_0()
+            .top(top)
+            .left_0()
+            .right_0()
+            .bottom_0()
             .flex()
             .items_center()
             .justify_center()
-            .child(
+            .child(fade_in_element(
+                "overlay-backdrop-in",
                 div()
                     .id("overlay-backdrop")
+                    .occlude()
                     .absolute()
                     .inset_0()
                     .bg(tool_ui::theme::a(0x00000099))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.overlay = None;
-                        cx.notify();
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_overlay(window, cx);
                     })),
-            )
-            .child(
+                140,
+            ))
+            .child(rise_in_element(
+                "overlay-card-in",
                 div()
                     .relative()
                     .occlude()
                     .flex()
                     .flex_col()
                     .w(px(780.))
+                    .max_w(relative(0.94))
                     .h(px(640.))
+                    .max_h(relative(0.92))
                     .rounded(px(14.))
                     .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
                     .border_1()
@@ -57,19 +68,40 @@ impl Showcase {
                                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                                     .child(title),
                             )
-                            .child(icon_button(
-                                "overlay-close",
-                                icons::CLOSE,
-                                false,
-                                cx.listener(|this, _, _, cx| {
-                                    this.overlay = None;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(self.overlay_close_button(cx)),
                     )
-                    .child(body),
-            )
+                    .child(body)
+                    .when_some(self.overlay_status_footer(), |el, footer| el.child(footer)),
+                190,
+                10.0,
+            ))
             .into_any_element()
+    }
+
+    fn overlay_close_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        icon_button(
+            "overlay-close",
+            icons::CLOSE,
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.close_overlay(window, cx);
+            }),
+        )
+        .aria_label("关闭插件与设置浮层")
+        .tooltip(tooltip_view("关闭浮层（Esc）".to_owned()))
+    }
+
+    fn select_settings_category(
+        &mut self,
+        category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_category != category {
+            self.settings_category = category;
+            self.focus_root(window, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn settings_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -93,6 +125,12 @@ impl Showcase {
                         let id = format!("settings-nav-{:?}", category);
                         div()
                             .id(id)
+                            .role(Role::Button)
+                            .aria_label(if active {
+                                format!("{}设置，当前", category.label())
+                            } else {
+                                format!("切换到{}设置", category.label())
+                            })
                             .px(px(10.))
                             .py(px(7.))
                             .rounded(px(7.))
@@ -113,9 +151,8 @@ impl Showcase {
                                     .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
                                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings_category = category;
-                                cx.notify();
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_settings_category(category, window, cx);
                             }))
                             .child(category.label())
                     })),
@@ -189,7 +226,7 @@ impl Showcase {
                             .text_size(px(10.5))
                             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
                             .text_color(tool_ui::theme::c(TEXT_MUTED))
-                            .overflow_hidden()
+                            .truncate()
                             .child(path_text.clone()),
                     ),
             )
@@ -263,12 +300,18 @@ impl Showcase {
         expired
     }
 
-    pub(crate) fn reset_workspace_layout(&mut self) {
+    pub(crate) fn reset_workspace_layout(&mut self, cx: &mut Context<Self>) {
+        self.ssh_panel
+            .update(cx, |panel, cx| panel.disconnect_panel(cx));
+        self.apply_ssh_deferred(cx);
+        self.leave_ssh_mode_after_hide();
+        self.close_sender_history(cx);
         self.dock.reset();
         self.layout_menu.open = false;
         self.layout_menu.closed_at = Some(Instant::now());
         self.dragging_tab = None;
         self.resize = None;
+        self.return_focus = None;
         self.persist();
         self.status_message = "已恢复默认布局".to_owned();
     }
@@ -281,8 +324,8 @@ impl Showcase {
             .flex_col()
             .gap(px(10.))
             .child(section_title("配置与工作区"))
-            .child(self.config_path_row("配置目录 workspace.json", workspace, true, cx))
-            .child(self.config_path_row("GPUI 布局 gpui-workspace.json", gpui_path, true, cx))
+            .child(self.config_path_row("旧版配置 workspace.json（迁移源）", workspace, true, cx))
+            .child(self.config_path_row("GPUI 配置 gpui-workspace.json", gpui_path, true, cx))
             .child(self.config_path_row("插件目录", config::user_plugins_dir(), false, cx))
             .child(self.config_path_row("主题目录", config::user_themes_dir(), false, cx))
             .child(self.config_path_row("插件配置目录", config::plugin_config_dir(), false, cx))
@@ -304,7 +347,7 @@ impl Showcase {
                                 WindowConfirm::ResetLayout,
                                 "再次点击“确认恢复默认布局”以重置面板位置",
                             ) {
-                                this.reset_workspace_layout();
+                                this.reset_workspace_layout(cx);
                             }
                             cx.notify();
                         }),
@@ -334,21 +377,37 @@ impl Showcase {
     }
 
     fn settings_theme_choices(&self, theme_dir: &Path, cx: &mut Context<Self>) -> impl IntoElement {
-        let choices = tool_ui::theme::discover_themes(theme_dir);
+        let choices = std::iter::once(tool_ui::theme::ThemeChoice {
+            id: DEFAULT_THEME_CHOICE_ID.to_owned(),
+            name: "Nebula 默认".to_owned(),
+            path: None,
+            builtin: true,
+        })
+        .chain(tool_ui::theme::discover_themes(theme_dir));
         let current = self.settings.theme_path.clone();
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .children(choices.into_iter().enumerate().map(|(index, choice)| {
+            .children(choices.enumerate().map(|(index, choice)| {
                 let value = choice
                     .path
                     .as_ref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| choice.id.clone());
-                let selected = current.as_deref() == Some(value.as_str());
+                let selected = if current.is_none() {
+                    choice.id == DEFAULT_THEME_CHOICE_ID
+                } else {
+                    current.as_deref() == Some(value.as_str())
+                };
                 div()
                     .id(("theme-choice", index))
+                    .role(Role::Button)
+                    .aria_label(if selected {
+                        format!("{}，当前主题", choice.name)
+                    } else {
+                        format!("切换到主题 {}", choice.name)
+                    })
                     .px(px(9.))
                     .py(px(5.))
                     .rounded(px(7.))
@@ -372,7 +431,14 @@ impl Showcase {
                     })
                     .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_theme_and_persist(&value);
+                        if value == DEFAULT_THEME_CHOICE_ID {
+                            tool_ui::theme::reset_theme();
+                            this.settings.theme_path = None;
+                            this.status_message = "已应用默认主题：Nebula".to_owned();
+                            this.persist();
+                        } else {
+                            this.apply_theme_and_persist(&value);
+                        }
                         cx.notify();
                     }))
                     .child(choice.name)
@@ -401,6 +467,17 @@ impl Showcase {
                 }),
             ))
             .child(ghost_button(
+                "theme-refresh",
+                None,
+                "刷新列表",
+                cx.listener(|this, _, _, cx| {
+                    let count =
+                        1 + tool_ui::theme::discover_themes(&config::user_themes_dir()).len();
+                    this.status_message = format!("已刷新主题列表，共 {count} 个主题");
+                    cx.notify();
+                }),
+            ))
+            .child(ghost_button(
                 "theme-open-dir",
                 None,
                 "打开主题目录",
@@ -419,15 +496,18 @@ impl Showcase {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(mini_button(
-                "font-minus",
-                "−",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.set_font_size(this.settings.monospace_font_size - 1.0);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "font-minus",
+                    "−",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_font_size(this.settings.monospace_font_size - 1.0);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("减小等宽字体"),
+            )
             .child(
                 div()
                     .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
@@ -435,15 +515,18 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
                     .child(format!("{:.0}px", self.settings.monospace_font_size)),
             )
-            .child(mini_button(
-                "font-plus",
-                "+",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.set_font_size(this.settings.monospace_font_size + 1.0);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "font-plus",
+                    "+",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_font_size(this.settings.monospace_font_size + 1.0);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("增大等宽字体"),
+            )
     }
 
     pub(crate) fn apply_theme_and_persist(&mut self, choice: &str) {
@@ -468,6 +551,11 @@ impl Showcase {
     }
 
     pub(crate) fn settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_proxy = if self.settings.network_proxy_url.trim().is_empty() {
+            "未设置（使用系统/环境代理或直连）".to_owned()
+        } else {
+            self.settings.network_proxy_url.clone()
+        };
         div()
             .flex()
             .flex_col()
@@ -484,13 +572,13 @@ impl Showcase {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(self.input_box(self.proxy_input.clone(), px(360.), cx)),
+                    .child(self.input_box(self.proxy_input.clone(), px(520.), cx)),
             )
             .child(
                 div()
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child(format!("当前：{}", self.settings.network_proxy_url)),
+                    .child(format!("当前：{current_proxy}")),
             )
     }
 
@@ -526,26 +614,32 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("终端空闲结束阈值"),
             )
-            .child(mini_button(
-                "merge-minus",
-                "-5ms",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
-                    this.set_merge_window(value);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "merge-minus",
+                    "-5ms",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
+                        this.set_merge_window(value);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("减少终端空闲结束阈值 5ms"),
+            )
             .child(value_label(format!("{merge} ms")))
-            .child(mini_button(
-                "merge-plus",
-                "+5ms",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "merge-plus",
+                    "+5ms",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("增加终端空闲结束阈值 5ms"),
+            )
     }
 
     fn settings_terminal_limit_row(
@@ -564,26 +658,32 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("终端保留条数"),
             )
-            .child(mini_button(
-                "term-limit-minus",
-                "-500",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    let value = this.settings.terminal_max_entries.saturating_sub(500);
-                    this.set_terminal_limit(value);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "term-limit-minus",
+                    "-500",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let value = this.settings.terminal_max_entries.saturating_sub(500);
+                        this.set_terminal_limit(value);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("减少终端保留条数 500"),
+            )
             .child(value_label(format!("{terminal_max}")))
-            .child(mini_button(
-                "term-limit-plus",
-                "+500",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.set_terminal_limit(this.settings.terminal_max_entries + 500);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "term-limit-plus",
+                    "+500",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_terminal_limit(this.settings.terminal_max_entries + 500);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("增加终端保留条数 500"),
+            )
     }
 
     fn settings_log_limit_row(&self, log_max: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -598,26 +698,32 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("日志保留条数"),
             )
-            .child(mini_button(
-                "log-limit-minus",
-                "-500",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    let value = this.settings.log_max_entries.saturating_sub(500);
-                    this.set_log_limit(value);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "log-limit-minus",
+                    "-500",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        let value = this.settings.log_max_entries.saturating_sub(500);
+                        this.set_log_limit(value);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("减少日志保留条数 500"),
+            )
             .child(value_label(format!("{log_max}")))
-            .child(mini_button(
-                "log-limit-plus",
-                "+500",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.set_log_limit(this.settings.log_max_entries + 500);
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    "log-limit-plus",
+                    "+500",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_log_limit(this.settings.log_max_entries + 500);
+                        cx.notify();
+                    }),
+                )
+                .aria_label("增加日志保留条数 500"),
+            )
     }
 
     pub(crate) fn set_merge_window(&mut self, value: u64) {

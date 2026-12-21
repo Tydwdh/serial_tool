@@ -9,6 +9,7 @@ impl Showcase {
             PanelKind::Terminal => "terminal".to_owned(),
             PanelKind::Logs => "logs".to_owned(),
             PanelKind::Devices => "devices".to_owned(),
+            PanelKind::Ssh => "ssh".to_owned(),
             PanelKind::Sender => "sender".to_owned(),
             PanelKind::Plugin(id) => format!("plugin-{id}"),
         }
@@ -85,8 +86,8 @@ impl Showcase {
                     .bg(tool_ui::theme::accent_with_alpha(0.16))
                     .border_color(tool_ui::theme::c(ACCENT))
             })
-            .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                this.handle_tab_reorder_drop(*drag, pane_id, insert_index, cx);
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                this.handle_tab_reorder_drop(*drag, pane_id, insert_index, window, cx);
             }))
     }
 
@@ -102,8 +103,15 @@ impl Showcase {
         let weak = cx.weak_entity();
         let ghost_title = tab_title.to_owned();
         let closable = !matches!(panel, PanelKind::Plugin(_));
+        let aria_label = if active {
+            format!("{tab_title}面板，当前")
+        } else {
+            format!("切换到{tab_title}面板")
+        };
         div()
             .id(SharedString::from(format!("dock-tab-{pane_id}-{tab_key}")))
+            .role(Role::Button)
+            .aria_label(aria_label)
             .relative()
             .flex()
             .items_center()
@@ -130,11 +138,15 @@ impl Showcase {
                     .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.handle_pane_tab_click(pane_id, panel, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.handle_pane_tab_click(pane_id, panel, window, cx);
             }))
             .on_drag(drag, move |info: &TabDrag, position, _, cx| {
                 weak.update(cx, |this, cx| {
+                    this.clear_pending_confirmations(cx);
+                    this.close_sender_history(cx);
+                    this.ssh_panel
+                        .update(cx, |panel, cx| panel.mask_password(cx));
                     this.dragging_tab = Some(*info);
                     cx.notify();
                 })
@@ -179,13 +191,14 @@ impl Showcase {
             .opacity(0.0)
             .group_hover(group, |style| style.opacity(1.0))
             .hover(|style| style.bg(tool_ui::theme::c(BG_SELECTED)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.close_dock_panel(panel, cx);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.close_dock_panel(panel, window, cx);
             }))
             .child(icon(icons::CLOSE, 9.5, tool_ui::theme::c(TEXT_MUTED)))
     }
 
-    fn close_dock_panel(&mut self, panel: PanelKind, cx: &mut Context<Self>) {
+    fn close_dock_panel(&mut self, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_pending_confirmations(cx);
         if matches!(panel, PanelKind::Plugin(_)) || !self.dock.remove_panel(panel) {
             if self.dock.panel_count() <= 1 {
                 self.status_message = "至少保留一个面板".to_owned();
@@ -193,29 +206,70 @@ impl Showcase {
             }
             return;
         }
+        self.clear_hidden_panel_focus_returns(panel, cx);
+        self.reconcile_focus_after_layout_change(window, cx);
         if panel == PanelKind::Sender {
             self.close_sender_history(cx);
+        }
+        if panel == PanelKind::Devices {
+            self.serial.port_meta_editor = None;
+        }
+        if panel == PanelKind::Logs {
+            self.log_export_menu = false;
+            self.logs.source_menu = false;
+        }
+        if panel == PanelKind::Terminal {
+            self.term_export_menu = false;
+        }
+        if panel == PanelKind::Ssh {
+            self.ssh_panel
+                .update(cx, |panel, cx| panel.disconnect_panel(cx));
+            self.apply_ssh_deferred(cx);
+            self.leave_ssh_mode_after_hide();
         }
         self.dragging_tab = None;
         self.resize = None;
         self.status_message = format!("已隐藏“{}”面板，可在布局菜单中恢复", panel.title());
         self.persist();
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 
-    fn handle_pane_tab_click(&mut self, pane_id: u64, panel: PanelKind, cx: &mut Context<Self>) {
+    fn handle_pane_tab_click(
+        &mut self,
+        pane_id: u64,
+        panel: PanelKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.dock.activate(pane_id, panel) {
-            self.follow_activated_panel(panel);
+            self.follow_activated_panel(panel, cx);
             self.persist();
         }
         if panel != PanelKind::Sender {
             self.close_sender_history(cx);
         }
         self.dragging_tab = None;
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn follow_activated_panel(&mut self, panel: PanelKind) {
+    pub(crate) fn follow_activated_panel(&mut self, panel: PanelKind, cx: &mut Context<Self>) {
+        self.clear_pending_confirmations(cx);
+        if panel != PanelKind::Terminal {
+            self.term_export_menu = false;
+        }
+        if panel != PanelKind::Logs {
+            self.log_export_menu = false;
+            self.logs.source_menu = false;
+        }
+        if panel != PanelKind::Devices {
+            self.serial.port_meta_editor = None;
+        }
+        if panel != PanelKind::Ssh {
+            self.ssh_panel
+                .update(cx, |panel, cx| panel.mask_password(cx));
+        }
         match panel {
             PanelKind::Terminal if self.terminal.auto_follow => {
                 self.terminal.scroll.set_follow_mode(FollowMode::Tail);
@@ -224,6 +278,9 @@ impl Showcase {
             PanelKind::Logs if self.logs.auto_follow => {
                 self.logs.scroll.set_follow_mode(FollowMode::Tail);
                 self.logs.scroll.scroll_to_end();
+            }
+            PanelKind::Ssh if !self.serial_connection_busy() => {
+                self.remember_ssh_context(cx);
             }
             _ => {}
         }
@@ -259,8 +316,8 @@ impl Showcase {
                     .border_color(tool_ui::theme::c(ACCENT))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             })
-            .on_drop(cx.listener(move |this, drag: &TabDrag, _, cx| {
-                this.handle_tab_drop(*drag, pane_id, zone, cx);
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                this.handle_tab_drop(*drag, pane_id, zone, window, cx);
             }))
             .child(label)
     }
@@ -270,15 +327,16 @@ impl Showcase {
         drag: TabDrag,
         target_pane: u64,
         insert_index: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if drag.panel == PanelKind::Sender {
-            self.close_sender_history(cx);
-        }
+        self.close_sender_history(cx);
         if self.dock.move_tab_to_index(drag, target_pane, insert_index) {
+            self.follow_activated_panel(drag.panel, cx);
             self.persist();
         }
         self.dragging_tab = None;
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 
@@ -286,16 +344,20 @@ impl Showcase {
         &mut self,
         drag: TabDrag,
         target_pane: u64,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if drag.pane_id != target_pane {
-            self.handle_tab_drop(drag, target_pane, DropZone::Center, cx);
+            self.handle_tab_drop(drag, target_pane, DropZone::Center, window, cx);
             return;
         }
+        self.close_sender_history(cx);
         if self.dock.move_tab_to_end(drag) {
+            self.follow_activated_panel(drag.panel, cx);
             self.persist();
         }
         self.dragging_tab = None;
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 
@@ -304,15 +366,16 @@ impl Showcase {
         drag: TabDrag,
         target_pane: u64,
         zone: DropZone,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if drag.panel == PanelKind::Sender {
-            self.close_sender_history(cx);
-        }
+        self.close_sender_history(cx);
         if self.dock.drop_tab(drag, target_pane, zone) {
+            self.follow_activated_panel(drag.panel, cx);
             self.persist();
         }
         self.dragging_tab = None;
+        self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
 }

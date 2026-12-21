@@ -2,6 +2,14 @@ use super::*;
 use crate::terminal_text::TerminalTextBounds;
 use gpui::{HighlightStyle, StyledText};
 
+pub(crate) fn terminal_row_hover_enabled(
+    selected: bool,
+    has_nav_highlight: bool,
+    has_text_selection: bool,
+) -> bool {
+    !selected && !has_nav_highlight && !has_text_selection
+}
+
 impl Showcase {
     pub(crate) fn terminal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let geometry = self.terminal_geometry_canvas(cx);
@@ -180,42 +188,45 @@ impl Showcase {
 
     fn terminal_view_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self.terminal.filter;
-        let mode = self.terminal.view_mode;
         div()
             .flex()
             .items_center()
             .gap(px(6.))
             .child(self.terminal_filter_tabs(filter, cx))
-            .child(chip(
-                "term-hex",
-                "HEX",
-                mode == TerminalMode::Hex,
-                cx.listener(|this, _, _, cx| {
-                    this.terminal.view_mode = if this.terminal.view_mode == TerminalMode::Hex {
-                        TerminalMode::Text
-                    } else {
-                        TerminalMode::Hex
-                    };
+            .child(self.terminal_mode_chip("term-text", "文本", TerminalMode::Text, cx))
+            .child(self.terminal_mode_chip("term-hex", "HEX", TerminalMode::Hex, cx))
+            .child(self.terminal_mode_chip("term-raw", "原始", TerminalMode::Raw, cx))
+    }
+
+    fn terminal_mode_chip(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        mode: TerminalMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.terminal.view_mode == mode;
+        let aria = if active {
+            format!("{label}视图，当前")
+        } else {
+            format!("切换到{label}视图")
+        };
+        chip(
+            id,
+            label,
+            active,
+            cx.listener(move |this, _, window, cx| {
+                if this.terminal.view_mode != mode {
+                    this.terminal.view_mode = mode;
+                    this.terminal.clear_armed_at = None;
                     this.terminal.text_selection.clear();
                     this.terminal.scroll.remeasure();
-                    cx.notify();
-                }),
-            ))
-            .child(chip(
-                "term-raw",
-                "原始",
-                mode == TerminalMode::Raw,
-                cx.listener(|this, _, _, cx| {
-                    this.terminal.view_mode = if this.terminal.view_mode == TerminalMode::Raw {
-                        TerminalMode::Text
-                    } else {
-                        TerminalMode::Raw
-                    };
-                    this.terminal.text_selection.clear();
-                    this.terminal.scroll.remeasure();
-                    cx.notify();
-                }),
-            ))
+                }
+                this.restore_focus_before_pointer_down(window, cx);
+                cx.notify();
+            }),
+        )
+        .aria_label(aria)
     }
 
     fn terminal_search_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -225,24 +236,37 @@ impl Showcase {
             .items_center()
             .gap(px(6.))
             .child(self.terminal_search_box(cx))
-            .child(chip(
-                "term-case",
-                "Aa",
-                self.terminal.case_sensitive,
-                cx.listener(|this, _, _, cx| {
-                    this.terminal.case_sensitive = !this.terminal.case_sensitive;
-                    this.terminal.dirty_visible = true;
-                    this.terminal.rebuild_visible();
-                    cx.notify();
-                }),
-            ))
+            .child(
+                chip(
+                    "term-case",
+                    "Aa",
+                    self.terminal.case_sensitive,
+                    cx.listener(|this, _, window, cx| {
+                        this.terminal.case_sensitive = !this.terminal.case_sensitive;
+                        this.terminal.clear_armed_at = None;
+                        this.terminal.dirty_visible = true;
+                        this.terminal.rebuild_visible();
+                        this.restore_focus_before_pointer_down(window, cx);
+                        cx.notify();
+                    }),
+                )
+                .aria_label(if self.terminal.case_sensitive {
+                    "区分大小写，当前开启"
+                } else {
+                    "区分大小写，当前关闭"
+                })
+                .tooltip(tooltip_view("区分大小写（Aa）".to_owned())),
+            )
             .when(
                 !self.terminal.query.is_empty() || filter != TermFilter::All,
                 |el| {
                     el.child(link_button(
                         "term-clear-filters",
                         "清除筛选",
-                        cx.listener(|this, _, _, cx| this.terminal_clear_filters(cx)),
+                        cx.listener(|this, _, window, cx| {
+                            this.terminal_clear_filters(cx);
+                            this.restore_focus_before_pointer_down(window, cx);
+                        }),
                     ))
                 },
             )
@@ -303,7 +327,7 @@ impl Showcase {
                 "term-follow",
                 "跟随尾部",
                 auto_follow,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.terminal.auto_follow = !this.terminal.auto_follow;
                     this.terminal.follow_paused_by_scroll = false;
                     if this.terminal.auto_follow {
@@ -312,6 +336,7 @@ impl Showcase {
                     } else {
                         this.terminal.scroll.set_follow_mode(FollowMode::Normal);
                     }
+                    this.restore_focus_before_pointer_down(window, cx);
                     cx.notify();
                 }),
             ))
@@ -319,8 +344,9 @@ impl Showcase {
                 "term-export",
                 "导出",
                 self.term_export_menu,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.term_export_menu = !this.term_export_menu;
+                    this.restore_focus_before_pointer_down(window, cx);
                     cx.notify();
                 }),
             ))
@@ -331,6 +357,7 @@ impl Showcase {
     }
 
     pub(crate) fn terminal_clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.terminal.clear_armed_at = None;
         self.terminal.query.clear();
         self.terminal.case_sensitive = false;
         self.terminal.filter = TermFilter::All;
@@ -338,6 +365,7 @@ impl Showcase {
         self.terminal.text_selection.clear();
         self.terminal.dirty_visible = true;
         self.terminal.rebuild_visible();
+        self.term_export_menu = false;
         self.term_search
             .update(cx, |input, cx| input.set_text_silent("", cx));
         cx.notify();
@@ -351,7 +379,10 @@ impl Showcase {
         link_button(
             "term-clear",
             if armed { "确认清空" } else { "清空" },
-            cx.listener(|this, _, _, cx| this.terminal_request_clear(cx)),
+            cx.listener(|this, _, window, cx| {
+                this.terminal_request_clear(cx);
+                this.restore_focus_before_pointer_down(window, cx);
+            }),
         )
     }
 
@@ -379,14 +410,21 @@ impl Showcase {
                             id,
                             option.label(),
                             filter == option,
-                            cx.listener(move |this, _, _, cx| {
+                            cx.listener(move |this, _, window, cx| {
                                 this.terminal.filter = option;
+                                this.terminal.clear_armed_at = None;
                                 this.terminal.text_selection.clear();
                                 this.terminal.dirty_visible = true;
                                 this.terminal.rebuild_visible();
+                                this.restore_focus_before_pointer_down(window, cx);
                                 cx.notify();
                             }),
                         )
+                        .aria_label(if filter == option {
+                            format!("{}，当前方向筛选", option.label())
+                        } else {
+                            format!("切换到方向筛选 {}", option.label())
+                        })
                     }),
             )
     }
@@ -411,6 +449,8 @@ impl Showcase {
                 cx.listener(|this, _, window, cx| {
                     let handle = this.term_search.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
+                    this.term_export_menu = false;
                     cx.notify();
                 }),
             )
@@ -432,9 +472,10 @@ impl Showcase {
                     id,
                     format.label(),
                     false,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.export_terminal(format);
                         this.term_export_menu = false;
+                        this.restore_focus_before_pointer_down(window, cx);
                         cx.notify();
                     }),
                 )
@@ -456,12 +497,17 @@ impl Showcase {
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
             .text_size(px(10.))
             .text_color(tool_ui::theme::c(TEXT_FAINT))
-            .child(div().w(px(86.)).child("时间"))
-            .child(div().w(px(54.)).child("端口"))
-            .child(div().w(px(38.)).child("方向"))
+            .child(div().w(px(86.)).flex_shrink_0().child("时间"))
+            .child(div().w(px(54.)).flex_shrink_0().child("端口"))
+            .child(div().w(px(38.)).flex_shrink_0().child("方向"))
             .when(hex_mode, |el| {
-                el.child(div().flex_1().min_w(px(0.)).child("HEX 内容"))
-                    .child(div().w(px(140.)).flex_shrink_0().child("UTF-8 预览"))
+                el.child(
+                    div()
+                        .w(px(TERMINAL_HEX_COLUMN_WIDTH))
+                        .min_w(px(0.))
+                        .child("HEX 内容"),
+                )
+                .child(div().flex_1().min_w(px(0.)).child("UTF-8 预览"))
             })
             .when(!hex_mode, |el| {
                 el.child(div().flex_1().min_w(px(0.)).child("内容"))
@@ -498,7 +544,7 @@ impl Showcase {
         let weak_left = weak.clone();
         let weak_move = weak.clone();
         let weak_right = weak;
-        div()
+        let row = div()
             .relative()
             .flex()
             .w_full()
@@ -507,16 +553,12 @@ impl Showcase {
             .py(px(7.))
             .flex_shrink_0()
             .px(px(14.))
-            .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
-            .when(selected, |el| {
-                el.bg(tool_ui::theme::accent_with_alpha(0.16))
-            })
-            .when_some(nav_bg, |el, bg| el.bg(bg))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let _ = weak_left.update(cx, |this, cx| {
                     if let Some(focus) = focus_left.as_ref() {
                         window.focus(focus, cx);
                     }
+                    window.prevent_default();
                     this.terminal_row_mouse_down(index, row_id, event, cx);
                 });
             })
@@ -541,9 +583,27 @@ impl Showcase {
             })
             .child(record_row_bounds(row_id, self.terminal.row_bounds.clone()))
             .child(self.terminal_time_cell(&row.timestamp))
-            .child(self.terminal_port_cell(&row.port))
+            .child(self.terminal_port_cell(&row.port, row.id))
             .child(self.terminal_direction_cell(dir_label, fg, bg))
-            .child(self.terminal_body_cell(body, body_color, text_range, preview))
+            .child(self.terminal_body_cell(body, body_color, text_range, preview));
+        self.terminal_row_surface(row, selected, nav_bg)
+    }
+
+    fn terminal_row_surface(&self, row: Div, selected: bool, nav_bg: Option<gpui::Rgba>) -> Div {
+        let hover = terminal_row_hover_enabled(
+            selected,
+            nav_bg.is_some(),
+            self.terminal.text_selection.points().is_some(),
+        );
+        if let Some(bg) = nav_bg {
+            row.bg(bg)
+        } else if selected {
+            row.bg(tool_ui::theme::accent_with_alpha(0.16))
+        } else if hover {
+            row.hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF08)))
+        } else {
+            row
+        }
     }
 
     fn terminal_time_cell(&self, timestamp: &str) -> Div {
@@ -557,15 +617,23 @@ impl Showcase {
             .child(timestamp.to_owned())
     }
 
-    fn terminal_port_cell(&self, port: &str) -> Div {
-        div()
+    fn terminal_port_cell(&self, port: &str, row_id: u64) -> impl IntoElement {
+        let display = short_port_display(port, &self.settings.port_aliases);
+        let shortened = display != port;
+        let cell = div()
+            .id(("term-port", row_id))
             .w(px(54.))
             .flex_shrink_0()
             .truncate()
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.))
-            .text_color(tool_ui::theme::c(TEXT_MUTED))
-            .child(short_port_display(port, &self.settings.port_aliases))
+            .text_color(tool_ui::theme::c(TEXT_MUTED));
+        if shortened {
+            cell.tooltip(tooltip_view(format!("完整端口：{port}")))
+                .child(display)
+        } else {
+            cell.child(display)
+        }
     }
 
     pub(crate) fn terminal_invalidate_text_metrics(&self) {
@@ -597,26 +665,24 @@ impl Showcase {
             body.into_any_element()
         };
         let body_cell = div()
-            .flex_1()
-            .min_w(px(0.))
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(self.settings.monospace_font_size))
             .text_color(tool_ui::theme::c(body_color))
             .child(text);
         let Some(preview) = preview else {
-            return body_cell;
+            return body_cell.flex_1().min_w(px(0.));
         };
         div()
             .flex()
             .flex_1()
             .min_w(px(0.))
             .items_start()
-            .gap(px(10.))
-            .child(body_cell)
+            .gap(px(9.))
+            .child(body_cell.w(px(TERMINAL_HEX_COLUMN_WIDTH)).min_w(px(0.)))
             .child(
                 div()
-                    .w(px(140.))
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w(px(0.))
                     .truncate()
                     .pt(px(0.))
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))

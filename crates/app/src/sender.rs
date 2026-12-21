@@ -1,5 +1,23 @@
 use super::*;
+mod controls;
 mod history;
+
+pub(crate) const SENDER_TEXT_PLACEHOLDER: &str = "输入指令（Enter 换行，Ctrl+Enter 发送）";
+pub(crate) const SENDER_HEX_PLACEHOLDER: &str =
+    "输入 HEX 字节（如 01 03 00 00 00 0A，Enter 换行，Ctrl+Enter 发送）";
+
+struct StatusBarView {
+    ssh_mode: bool,
+    connected: bool,
+    connecting: bool,
+    failed: bool,
+    label: String,
+    detail: String,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    extra: String,
+    serial_network: bool,
+}
 
 impl Showcase {
     pub(crate) fn sender_panel(
@@ -31,19 +49,35 @@ impl Showcase {
     }
 
     pub(crate) fn close_sender_history(&mut self, cx: &mut Context<Self>) {
-        if !self.sender.show_history && !self.sender_history_clear_armed {
+        if !self.sender.show_history && self.sender_history_clear_armed.is_none() {
             return;
         }
         self.sender.show_history = false;
         self.sender_history_scroll = 0;
-        self.sender_history_clear_armed = false;
-        self.sender_history_search
-            .update(cx, |input, cx| input.set_text_silent("", cx));
+        self.sender_history_clear_armed = None;
+        self.sender_history_search.update(cx, |input, cx| {
+            input.dismiss_context_menu(cx);
+            input.set_text_silent("", cx);
+        });
         cx.notify();
     }
 
+    pub(crate) fn tick_sender_history_confirm(&mut self) -> bool {
+        let expired = self
+            .sender_history_clear_armed
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(3));
+        if expired {
+            self.sender_history_clear_armed = None;
+        }
+        expired
+    }
+
     fn sender_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let target = self.connected_port().unwrap_or_else(|| "未连接".to_owned());
+        let target = if self.connection_mode == ConnectionMode::Ssh {
+            "SSH 模式（发送器仅支持串口/网络）".to_owned()
+        } else {
+            self.connected_port().unwrap_or_else(|| "未连接".to_owned())
+        };
         let history_len = self.settings.send_history.len();
         div()
             .flex()
@@ -61,36 +95,47 @@ impl Showcase {
                 el.child(self.sender_hex_strict_toggle(cx))
             })
             .child(self.sender_line_ending_chip(cx))
-            .child(chip(
-                "send-history-toggle",
-                format!("历史 {history_len}"),
-                self.sender.show_history,
-                cx.listener(|this, _, window, cx| {
-                    let just_closed = this
-                        .sender_history_closed_at
-                        .take()
-                        .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
-                    if just_closed {
-                        cx.notify();
-                        return;
-                    }
-                    if this.sender.show_history {
-                        this.close_sender_history(cx);
-                    } else if this.settings.send_history.is_empty() {
-                        this.status_message = "暂无发送历史".to_owned();
-                        cx.notify();
-                    } else {
-                        this.sender.show_history = true;
-                        this.sender_history_scroll = 0;
-                        this.sender_history_clear_armed = false;
-                        this.sender_history_search
-                            .update(cx, |input, cx| input.set_text_silent("", cx));
-                        let handle = this.sender_history_search.focus_handle(cx);
-                        window.focus(&handle, cx);
-                        cx.notify();
-                    }
+            .child(
+                chip(
+                    "send-history-toggle",
+                    format!("历史 {history_len}"),
+                    self.sender.show_history,
+                    cx.listener(|this, _, window, cx| {
+                        let just_closed = this
+                            .sender_history_closed_at
+                            .take()
+                            .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                        if just_closed {
+                            this.restore_focus_before_pointer_down(window, cx);
+                            cx.notify();
+                            return;
+                        }
+                        if this.sender.show_history {
+                            this.close_sender_history_and_focus(window, cx);
+                            cx.notify();
+                        } else if this.settings.send_history.is_empty() {
+                            this.status_message = "暂无发送历史".to_owned();
+                            this.focus_sender_compose(window, cx);
+                            cx.notify();
+                        } else {
+                            this.remember_return_focus(window, cx);
+                            this.sender.show_history = true;
+                            this.sender_history_scroll = 0;
+                            this.sender_history_clear_armed = None;
+                            this.sender_history_search
+                                .update(cx, |input, cx| input.set_text_silent("", cx));
+                            let handle = this.sender_history_search.focus_handle(cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .aria_label(if self.sender.show_history {
+                    format!("发送历史，已展开，共 {history_len} 条")
+                } else {
+                    format!("打开发送历史，共 {history_len} 条")
                 }),
-            ))
+            )
             .child(
                 div()
                     .text_size(px(11.))
@@ -101,65 +146,30 @@ impl Showcase {
             .child(div().flex_1())
     }
 
-    fn sender_mode_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let sender = &self.sender;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(tool_ui::theme::a(0xFFFFFF0A))
-            .child(
-                div()
-                    .id("send-text")
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(!sender.hex_mode, |el| {
-                        el.bg(tool_ui::theme::c(BG_SELECTED))
-                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    })
-                    .when(sender.hex_mode, |el| {
-                        el.text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    })
-                    .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                    .text_size(px(11.5))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sender.hex_mode = false;
-                        this.settings.sender_hex = false;
-                        this.sender_error = None;
-                        this.persist();
-                        cx.notify();
-                    }))
-                    .child("文本"),
-            )
-            .child(
-                div()
-                    .id("send-hex")
-                    .px(px(9.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(sender.hex_mode, |el| {
-                        el.bg(tool_ui::theme::c(BG_SELECTED))
-                            .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    })
-                    .when(!sender.hex_mode, |el| {
-                        el.text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    })
-                    .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                    .text_size(px(11.5))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sender.hex_mode = true;
-                        this.settings.sender_hex = true;
-                        this.sender_error = None;
-                        this.persist();
-                        cx.notify();
-                    }))
-                    .child("HEX"),
-            )
+    pub(crate) fn focus_sender_compose(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.sender.input.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    pub(crate) fn close_sender_history_and_focus(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_sender_history(cx);
+        self.return_focus = None;
+        self.focus_before_pointer_down = None;
+        self.focus_sender_compose(window, cx);
+    }
+
+    pub(crate) fn dismiss_sender_history(&mut self, cx: &mut Context<Self>) {
+        if self.sender.show_history {
+            if let Some(focus) = self.return_focus.take() {
+                self.focus_before_pointer_down = Some(focus);
+            }
+            self.close_sender_history(cx);
+            self.sender_history_closed_at = Some(Instant::now());
+        }
     }
 
     fn sender_hex_strict_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -167,9 +177,10 @@ impl Showcase {
             "send-hex-strict",
             "严格",
             self.sender.hex_strict,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.sender.hex_strict = !this.sender.hex_strict;
                 this.sender_error = None;
+                this.focus_sender_compose(window, cx);
                 cx.notify();
             }),
         )
@@ -178,9 +189,9 @@ impl Showcase {
     fn sender_line_ending_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         chip(
             "send-line-ending",
-            self.sender.line_ending.label(),
+            format!("换行 {}", self.sender.line_ending.label()),
             self.sender.line_ending != LineEnding::None,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 let all = LineEnding::ALL;
                 let index = all
                     .iter()
@@ -189,9 +200,13 @@ impl Showcase {
                 this.sender.line_ending = all[(index + 1) % all.len()];
                 this.settings.line_ending = this.sender.line_ending;
                 this.persist();
+                this.focus_sender_compose(window, cx);
                 cx.notify();
             }),
         )
+        .tooltip(tooltip_view(
+            "点击切换换行符：无 / LF / CR / CRLF".to_owned(),
+        ))
     }
 
     fn sender_input_area(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -240,6 +255,7 @@ impl Showcase {
                     }
                     let handle = this.sender.input.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                     cx.notify();
                 }),
             )
@@ -278,6 +294,7 @@ impl Showcase {
                         .input
                         .update(cx, |input, cx| input.reset(window, cx));
                     this.sender_error = None;
+                    this.focus_sender_compose(window, cx);
                     cx.notify();
                 }),
             ))
@@ -318,7 +335,9 @@ impl Showcase {
     }
 
     fn sender_submit_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let reason = if self.connected_port().is_none() {
+        let reason = if self.connection_mode == ConnectionMode::Ssh {
+            Some("发送器不支持 SSH 终端，请切换到串口/网络连接".to_owned())
+        } else if self.connected_port().is_none() {
             Some("请先连接端口".to_owned())
         } else {
             self.sender_validate_input(cx).err()
@@ -381,14 +400,30 @@ impl Showcase {
         } else {
             "周期发送".to_owned()
         };
+        let periodic_aria = if self.sender.periodic_enabled {
+            format!("停止周期发送，已发送 {} 次", self.sender.periodic_count)
+        } else {
+            "开启周期发送".to_owned()
+        };
         checkbox(
             "send-periodic",
             periodic_label,
             self.sender.periodic_enabled,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.toggle_periodic(cx);
+                if this
+                    .sender_error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("间隔"))
+                {
+                    let handle = this.periodic_input.focus_handle(cx);
+                    window.focus(&handle, cx);
+                } else {
+                    this.focus_sender_compose(window, cx);
+                }
             }),
         )
+        .aria_label(periodic_aria)
     }
 
     fn toggle_periodic(&mut self, cx: &mut Context<Self>) {
@@ -397,6 +432,13 @@ impl Showcase {
             self.sender.periodic_next = None;
             self.sender_error = None;
             self.status_message = "已停止周期发送".to_owned();
+            cx.notify();
+            return;
+        }
+        if self.connection_mode == ConnectionMode::Ssh {
+            let message = "周期发送不支持 SSH 终端，请切换到串口/网络连接".to_owned();
+            self.sender_error = Some(message.clone());
+            self.status_message = message;
             cx.notify();
             return;
         }
@@ -444,6 +486,7 @@ impl Showcase {
                 cx.listener(|this, _, window, cx| {
                     let handle = this.periodic_input.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                 }),
             )
             .child(self.periodic_input.clone())
@@ -486,8 +529,9 @@ impl Showcase {
             "send-dtr",
             "DTR",
             self.serial.dtr,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.toggle_line_signal(true, cx);
+                this.focus_sender_compose(window, cx);
             }),
         )
     }
@@ -497,15 +541,82 @@ impl Showcase {
             "send-rts",
             "RTS",
             self.serial.rts,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 this.toggle_line_signal(false, cx);
+                this.focus_sender_compose(window, cx);
             }),
         )
     }
 
-    pub(crate) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status_bar_view(&self, cx: &App) -> StatusBarView {
+        let ssh_mode = self.connection_mode == ConnectionMode::Ssh;
+        if ssh_mode {
+            let ssh = self.ssh_panel.read(cx).connection_summary();
+            let failed = ssh.error.is_some() && !ssh.connected && !ssh.connecting;
+            return StatusBarView {
+                ssh_mode,
+                connected: ssh.connected,
+                connecting: ssh.connecting,
+                failed,
+                label: ssh.label,
+                detail: "SSH".to_owned(),
+                rx_bytes: ssh.rx_bytes,
+                tx_bytes: ssh.tx_bytes,
+                extra: format!("{} 列 × {} 行", ssh.cols, ssh.rows),
+                serial_network: false,
+            };
+        }
         let connected = self.connected_port();
+        let network = self.active_port_is_network();
         let settings = self.serial_settings();
+        let detail = if network {
+            "WebSocket".to_owned()
+        } else {
+            format!(
+                "{} {}{}{}",
+                settings.baud_rate,
+                settings.data_bits,
+                parity_label(settings.parity),
+                settings.stop_bits
+            )
+        };
+        StatusBarView {
+            ssh_mode,
+            connected: connected.is_some(),
+            connecting: self.connecting_in_progress(),
+            failed: false,
+            label: connected
+                .as_deref()
+                .map(|port| self.port_friendly_name(port))
+                .unwrap_or_else(|| "未连接".to_owned()),
+            detail,
+            rx_bytes: self.rx_bytes,
+            tx_bytes: self.tx_bytes,
+            extra: format!("{} 行", self.terminal.rows.len()),
+            serial_network: network,
+        }
+    }
+
+    pub(crate) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.status_bar_view(cx);
+        let dot = if view.connected {
+            GREEN
+        } else if view.connecting {
+            AMBER
+        } else if view.failed {
+            RED
+        } else {
+            TEXT_FAINT
+        };
+        let label_color = if view.connected {
+            GREEN
+        } else if view.connecting {
+            AMBER
+        } else if view.failed {
+            RED
+        } else {
+            TEXT_MUTED
+        };
         div()
             .flex()
             .items_center()
@@ -519,55 +630,32 @@ impl Showcase {
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.5))
             .text_color(tool_ui::theme::c(TEXT_MUTED))
-            .child(div().size(px(6.)).rounded_full().bg(tool_ui::theme::c(
-                if connected.is_some() {
-                    GREEN
-                } else {
-                    TEXT_FAINT
-                },
-            )))
+            .child(div().size(px(6.)).rounded_full().bg(tool_ui::theme::c(dot)))
             .child(
                 div()
+                    .max_w(px(220.))
+                    .truncate()
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
                     .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(if connected.is_some() {
-                        GREEN
-                    } else {
-                        TEXT_MUTED
-                    }))
-                    .child(
-                        connected
-                            .as_deref()
-                            .map(|port| self.port_friendly_name(port))
-                            .unwrap_or_else(|| "未连接".to_owned()),
-                    ),
+                    .text_color(tool_ui::theme::c(label_color))
+                    .child(view.label),
             )
-            .child(if self.active_port_is_network() {
-                "WebSocket".to_owned()
-            } else {
-                format!(
-                    "{} {}{}{}",
-                    settings.baud_rate,
-                    settings.data_bits,
-                    parity_label(settings.parity),
-                    settings.stop_bits
-                )
-            })
+            .child(view.detail)
             .when(
-                connected.is_some() && !self.active_port_is_network(),
+                !view.ssh_mode && view.connected && !view.serial_network,
                 |el| {
                     el.child(self.status_signal_button(true, cx))
                         .child(self.status_signal_button(false, cx))
                 },
             )
-            .child(format!("RX {}", format_bytes(self.rx_bytes)))
-            .child(format!("TX {}", format_bytes(self.tx_bytes)))
-            .child(format!("{} 行", self.terminal.rows.len()))
+            .child(format!("RX {}", format_bytes(view.rx_bytes)))
+            .child(format!("TX {}", format_bytes(view.tx_bytes)))
+            .child(view.extra)
             .child(self.contributions_row("status_bar.left", cx))
             .child(div().flex_1())
             .child(self.status_bar_notifications(cx))
             .child(self.contributions_row("status_bar.right", cx))
-            .child("v3.0.0 · GPUI")
+            .child(concat!("v", env!("CARGO_PKG_VERSION"), " · GPUI"))
     }
 
     fn status_bar_notifications(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -593,6 +681,7 @@ impl Showcase {
                     div()
                         .id("notification-overflow")
                         .role(Role::Button)
+                        .aria_label(format!("查看全部通知，另有 {hidden} 条"))
                         .flex()
                         .items_center()
                         .gap(px(3.))
@@ -601,9 +690,26 @@ impl Showcase {
                         .py(px(2.))
                         .cursor_pointer()
                         .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF10)))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let just_closed = this
+                                .notification_ui
+                                .overflow_closed_at
+                                .take()
+                                .is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+                            if just_closed {
+                                this.restore_focus_before_pointer_down(window, cx);
+                                cx.notify();
+                                return;
+                            }
                             this.notification_ui.overflow_open =
                                 !this.notification_ui.overflow_open;
+                            if this.notification_ui.overflow_open {
+                                this.remember_return_focus(window, cx);
+                                this.focus_root(window, cx);
+                            } else {
+                                this.notification_ui.overflow_closed_at = Some(Instant::now());
+                                this.restore_return_focus(window, cx);
+                            }
                             cx.notify();
                         }))
                         .child(icon(icons::BELL, 10.0, tool_ui::theme::c(TEXT_MUTED)))

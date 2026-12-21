@@ -130,6 +130,7 @@ if ($changelog.Count -eq 0) {
 $json = @{
     version = $Version
     date = $Date
+    tag = "v$Version"
     download_url = $DownloadUrl
     sha256 = $sha256
     changelog = @($changelog)

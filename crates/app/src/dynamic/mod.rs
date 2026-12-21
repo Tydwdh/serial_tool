@@ -8,7 +8,7 @@ mod schema;
 mod terminal;
 
 use crate::Showcase;
-use gpui::{AppContext, Context, Entity, px};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, px};
 use schema::{DynamicField, DynamicFieldKind, compact_number, parse_fields};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -138,6 +138,22 @@ impl DynamicPanels {
 
     pub fn panel(&self, id: u64) -> Option<&DynamicPanel> {
         self.panels.get(&id)
+    }
+
+    pub fn input_focus_panel(&self, focus: &FocusHandle, cx: &App) -> Option<u64> {
+        self.panels
+            .iter()
+            .find_map(|(id, panel)| match &panel.kind {
+                DynamicKind::Form(form) => form
+                    .inputs
+                    .values()
+                    .any(|input| &input.focus_handle(cx) == focus)
+                    .then_some(*id),
+                DynamicKind::Terminal(terminal) => {
+                    (&terminal.input.focus_handle(cx) == focus).then_some(*id)
+                }
+                _ => None,
+            })
     }
 
     pub fn owner_of(&self, key: &str) -> Option<&str> {

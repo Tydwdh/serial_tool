@@ -30,15 +30,103 @@ pub enum SshTerminalEvent {
 pub struct SshTerminalSession {
     output_rx: std::sync::mpsc::Receiver<SshTerminalEvent>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
-    child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
+    child: Option<Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>>,
     master: Option<Box<dyn MasterPty + Send>>,
     stop: Arc<AtomicBool>,
     joins: Vec<JoinHandle<()>>,
+    serial: bool,
+}
+
+struct SerialWriter(Box<dyn serialport::SerialPort>);
+
+impl Write for SerialWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
 }
 
 impl SshTerminalSession {
     pub fn spawn(config: &SshSerialConfig, rows: u16, cols: u16) -> Result<Self, String> {
+        config.validate()?;
+        if config.is_serial() {
+            return Self::spawn_serial_console(config, rows, cols);
+        }
         Self::spawn_with_program(config, default_ssh_program(), Vec::new(), rows, cols)
+    }
+
+    fn spawn_serial_console(
+        config: &SshSerialConfig,
+        _rows: u16,
+        _cols: u16,
+    ) -> Result<Self, String> {
+        let port_name = config.serial_port.trim();
+        let mut port = serialport::new(port_name, config.serial_baud_rate)
+            .data_bits(serialport::DataBits::Eight)
+            .parity(serialport::Parity::None)
+            .stop_bits(serialport::StopBits::One)
+            .timeout(Duration::from_millis(20))
+            .open()
+            .map_err(|error| format!("打开串口控制台 {port_name} 失败：{error}"))?;
+        let mut reader = port
+            .try_clone()
+            .map_err(|error| format!("克隆串口控制台 {port_name} 失败：{error}"))?;
+        // 串口控制台设备可能已经停在 login: 但不再重新输出提示符；发送一个
+        // 回车唤醒当前行，让登录提示立即出现在内嵌终端中。
+        let _ = port.write_all(b"\r");
+        let _ = port.flush();
+        let (output_tx, output_rx) = std::sync::mpsc::channel();
+        let _ = output_tx.send(SshTerminalEvent::Connected);
+        let stop = Arc::new(AtomicBool::new(false));
+        let reader_stop = Arc::clone(&stop);
+        let reader_join = thread::spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                if reader_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match reader.read(&mut buffer) {
+                    Ok(0) => thread::sleep(Duration::from_millis(10)),
+                    Ok(size) => {
+                        if output_tx
+                            .send(SshTerminalEvent::Output(buffer[..size].to_vec()))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = output_tx.send(SshTerminalEvent::Closed {
+                            detail: format!("串口读取失败：{error}"),
+                            success: false,
+                        });
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            output_rx,
+            writer: Arc::new(Mutex::new(Some(Box::new(SerialWriter(port))))),
+            child: None,
+            master: None,
+            stop,
+            joins: vec![reader_join],
+            serial: true,
+        })
     }
 
     pub(crate) fn spawn_with_program(
@@ -58,10 +146,11 @@ impl SshTerminalSession {
         Ok(Self {
             output_rx,
             writer: Arc::new(Mutex::new(Some(writer))),
-            child,
+            child: Some(child),
             master: Some(master),
             stop,
             joins: vec![reader_join, waiter_join],
+            serial: false,
         })
     }
 
@@ -84,6 +173,9 @@ impl SshTerminalSession {
     /// Propagate the embedded terminal viewport size to the local PTY and the
     /// remote SSH session (OpenSSH sends `window-change` on SIGWINCH).
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<(), String> {
+        if self.serial {
+            return Ok(());
+        }
         let Some(master) = self.master.as_ref() else {
             return Err("SSH 终端已关闭".to_owned());
         };
@@ -96,7 +188,9 @@ impl SshTerminalSession {
 impl Drop for SshTerminalSession {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Ok(mut child) = self.child.lock() {
+        if let Some(child) = self.child.as_ref()
+            && let Ok(mut child) = child.lock()
+        {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -228,6 +322,8 @@ fn apply_askpass_env(command: &mut CommandBuilder, config: &SshSerialConfig) -> 
         .as_deref()
         .filter(|password| !password.is_empty())
     else {
+        command.env_remove("SSH_ASKPASS");
+        command.env("SSH_ASKPASS_REQUIRE", "never");
         return Ok(());
     };
     let askpass =
@@ -273,7 +369,9 @@ fn ssh_arguments(config: &SshSerialConfig) -> Vec<OsString> {
             args.push(OsString::from(arg));
         }
     } else {
-        args.push(OsString::from("BatchMode=yes"));
+        // 无保存密码时保持交互认证：密钥/Agent 失败后由 OpenSSH 在 PTY 内
+        // 提示用户手动输入密码或密钥口令。
+        args.push(OsString::from("BatchMode=no"));
         args.push(OsString::from("-o"));
     }
     for arg in [
@@ -314,6 +412,7 @@ mod tests {
             key_path: "~/.ssh/id_ed25519".into(),
             remote_command: "picocom -b 115200 /dev/ttyUSB0".into(),
             password: None,
+            ..SshSerialConfig::default()
         }
     }
 
@@ -324,7 +423,12 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(args.contains(&"-tt".to_owned()));
-        assert!(args.contains(&"BatchMode=yes".to_owned()));
+        assert!(args.contains(&"BatchMode=no".to_owned()));
+        assert!(!args.contains(&"PubkeyAuthentication=no".to_owned()));
+        assert!(
+            !args.contains(&"PreferredAuthentications=password,keyboard-interactive".to_owned())
+        );
+        assert!(!args.iter().any(|arg| arg == "NumberOfPasswordPrompts=1"));
         assert!(!args.contains(&"-v".to_owned()));
         assert!(args.contains(&"-i".to_owned()));
         assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_owned()));
@@ -332,6 +436,48 @@ mod tests {
         assert_eq!(args[args.len() - 2], "pi@192.168.1.20");
         assert_eq!(args[args.len() - 1], "picocom -b 115200 /dev/ttyUSB0");
         assert!(args.contains(&"-p".to_owned()));
+    }
+
+    #[test]
+    fn serial_console_spawn_dispatches_without_opening_ssh() {
+        let config = SshSerialConfig {
+            transport: tool_core::SshTransport::Serial,
+            serial_port: "COM_DOES_NOT_EXIST_9876".into(),
+            serial_baud_rate: 115_200,
+            ..SshSerialConfig::default()
+        };
+        let error = match SshTerminalSession::spawn(&config, 24, 80) {
+            Ok(_) => panic!("missing serial port must not spawn successfully"),
+            Err(error) => error,
+        };
+        assert!(error.contains("打开串口控制台"), "{error}");
+    }
+
+    #[test]
+    fn askpass_env_forces_saved_password_and_keeps_terminal_prompt_when_empty() {
+        use std::ffi::OsStr;
+
+        let mut command = CommandBuilder::new("ssh");
+        apply_askpass_env(&mut command, &config()).unwrap();
+        assert_eq!(
+            command.get_env("SSH_ASKPASS_REQUIRE"),
+            Some(OsStr::new("never"))
+        );
+        assert!(command.get_env("SSH_ASKPASS").is_none());
+
+        let mut command = CommandBuilder::new("ssh");
+        let mut saved = config();
+        saved.password = Some("s3cret".into());
+        apply_askpass_env(&mut command, &saved).unwrap();
+        assert_eq!(
+            command.get_env("SSH_ASKPASS_REQUIRE"),
+            Some(OsStr::new("force"))
+        );
+        assert!(command.get_env("SSH_ASKPASS").is_some());
+        assert_eq!(
+            command.get_env(ASKPASS_PASSWORD_ENV),
+            Some(OsStr::new("s3cret"))
+        );
     }
 
     #[test]

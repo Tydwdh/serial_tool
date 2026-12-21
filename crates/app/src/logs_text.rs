@@ -115,6 +115,8 @@ impl Showcase {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        self.log_export_menu = false;
+        self.logs.source_menu = false;
         if event.click_count >= 2 {
             self.logs.message_selection.clear();
             self.logs_navigate_to_row(row_id, cx);

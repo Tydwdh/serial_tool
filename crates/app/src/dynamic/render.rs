@@ -263,8 +263,8 @@ fn list_option_row(
         })
         .when(!selected, |el| {
             el.text_color(theme::c(theme::TEXT_SECONDARY))
+                .hover(|style| style.bg(theme::c(theme::BG_HOVER)))
         })
-        .hover(|style| style.bg(theme::c(theme::BG_HOVER)))
         .when(field.enabled, |el| {
             el.on_click(cx.listener(move |this, _, _, cx| {
                 this.dynamic
@@ -635,6 +635,7 @@ fn text_input_or_readonly(
                 .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     let handle = focus_entity.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                 })
                 .child(entity.clone())
                 .into_any_element();

@@ -17,6 +17,7 @@ pub enum PanelKind {
     Terminal,
     Logs,
     Devices,
+    Ssh,
     Sender,
     Plugin(u64),
 }
@@ -27,6 +28,7 @@ impl PanelKind {
             PanelKind::Terminal => "接收",
             PanelKind::Logs => "日志",
             PanelKind::Devices => "设备",
+            PanelKind::Ssh => "SSH",
             PanelKind::Sender => "发送",
             PanelKind::Plugin(_) => "插件",
         }
@@ -38,6 +40,7 @@ impl PanelKind {
             PanelKind::Terminal => "terminal",
             PanelKind::Logs => "logs",
             PanelKind::Devices => "devices",
+            PanelKind::Ssh => "ssh",
             PanelKind::Sender => "sender",
             PanelKind::Plugin(_) => "plugin",
         }
@@ -48,16 +51,18 @@ impl PanelKind {
             PanelKind::Terminal => "串口收发",
             PanelKind::Logs => "系统日志",
             PanelKind::Devices => "端口与参数",
+            PanelKind::Ssh => "SSH / 串口控制台",
             PanelKind::Sender => "指令与周期发送",
             PanelKind::Plugin(_) => "插件面板",
         }
     }
 
-    pub fn builtin_panels() -> [PanelKind; 4] {
+    pub fn builtin_panels() -> [PanelKind; 5] {
         [
             PanelKind::Terminal,
             PanelKind::Logs,
             PanelKind::Devices,
+            PanelKind::Ssh,
             PanelKind::Sender,
         ]
     }
@@ -565,6 +570,7 @@ fn legacy_parse_panel(name: &str) -> Option<PanelKind> {
         "terminal" => Some(PanelKind::Terminal),
         "logs" => Some(PanelKind::Logs),
         "devices" => Some(PanelKind::Devices),
+        "ssh" => Some(PanelKind::Ssh),
         "sender" => Some(PanelKind::Sender),
         _ => None,
     }
@@ -638,7 +644,7 @@ fn find_split_node_mut(node: &mut DockNode, split_id: u64) -> Option<&mut SplitN
     }
 }
 
-fn contains_node(node: &DockNode, panel: PanelKind) -> bool {
+pub(crate) fn contains_node(node: &DockNode, panel: PanelKind) -> bool {
     match node {
         DockNode::Tabs(pane) => pane.tabs.contains(&panel),
         DockNode::Split(split) => {
@@ -801,6 +807,22 @@ mod tests {
             }),
             next_id: 2,
         }
+    }
+
+    #[test]
+    fn effective_split_ratio_reserves_sender_height_only_when_needed() {
+        use crate::dock_view::{SENDER_MIN_PANE_HEIGHT, effective_split_ratio};
+
+        let normal = effective_split_ratio(0.72, Axis::Vertical, false, true, 720.0);
+        assert!((normal - 0.72).abs() < 1e-6);
+        let compact = effective_split_ratio(0.72, Axis::Vertical, false, true, 570.0);
+        assert!((compact - (1.0 - SENDER_MIN_PANE_HEIGHT / 570.0)).abs() < 1e-6);
+        let sender_first = effective_split_ratio(0.2, Axis::Vertical, true, false, 570.0);
+        assert!((sender_first - SENDER_MIN_PANE_HEIGHT / 570.0).abs() < 1e-6);
+        let horizontal = effective_split_ratio(0.72, Axis::Horizontal, false, true, 300.0);
+        assert!((horizontal - 0.72).abs() < 1e-6);
+        let fallback = effective_split_ratio(f32::NAN, Axis::Horizontal, false, true, 300.0);
+        assert!((fallback - DEFAULT_SENDER_RATIO).abs() < 1e-6);
     }
 
     #[test]

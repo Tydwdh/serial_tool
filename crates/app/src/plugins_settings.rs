@@ -1,6 +1,34 @@
 use super::*;
 
 impl Showcase {
+    pub(crate) fn plugin_open_dir_button(
+        &self,
+        summary: &PluginSummaryView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = PathBuf::from(&summary.path);
+        let open_dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().map(Path::to_path_buf).unwrap_or_default()
+        };
+        let plugin_name = summary.name.clone();
+        mini_button(
+            format!("plugin-open-dir:{}", summary.id),
+            "打开目录",
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.plugin_confirm_uninstall = None;
+                if let Err(error) = open::that(&open_dir) {
+                    this.status_message = format!("打开插件目录失败：{error}");
+                }
+                cx.notify();
+            }),
+        )
+        .aria_label(format!("打开插件 {plugin_name} 的目录"))
+        .into_any_element()
+    }
+
     pub(crate) fn settings_plugins(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let groups = self.workbench.plugin_settings();
         let ports: Vec<String> = self
@@ -179,8 +207,13 @@ impl Showcase {
             let pid = plugin_id.to_owned();
             let sid = setting.id.clone();
             let next = value.clone();
+            let aria_label = if active {
+                format!("{label}，当前")
+            } else {
+                format!("选择 {label}")
+            };
             chips.push(
-                mini_button(
+                chip(
                     format!("plugin-opt:{plugin_id}:{}:{index}", setting.id),
                     label,
                     active,
@@ -189,11 +222,15 @@ impl Showcase {
                         cx.notify();
                     }),
                 )
+                .aria_label(aria_label)
                 .into_any_element(),
             );
         }
         div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w(px(0.))
             .items_center()
             .gap(px(4.))
             .children(chips)
@@ -219,33 +256,39 @@ impl Showcase {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(mini_button(
-                format!("plugin-num-dec:{plugin_id}:{}", setting.id),
-                "−",
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_plugin_setting_value(
-                        &pid_dec,
-                        &sid_dec,
-                        serde_json::json!((number - step).clamp(min, max)),
-                    );
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    format!("plugin-num-dec:{plugin_id}:{}", setting.id),
+                    "−",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_plugin_setting_value(
+                            &pid_dec,
+                            &sid_dec,
+                            serde_json::json!((number - step).clamp(min, max)),
+                        );
+                        cx.notify();
+                    }),
+                )
+                .aria_label(format!("减小 {}", setting.title)),
+            )
             .child(value_label(format!("{number}")))
-            .child(mini_button(
-                format!("plugin-num-inc:{plugin_id}:{}", setting.id),
-                "+",
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    this.set_plugin_setting_value(
-                        &pid_inc,
-                        &sid_inc,
-                        serde_json::json!((number + step).clamp(min, max)),
-                    );
-                    cx.notify();
-                }),
-            ))
+            .child(
+                mini_button(
+                    format!("plugin-num-inc:{plugin_id}:{}", setting.id),
+                    "+",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_plugin_setting_value(
+                            &pid_inc,
+                            &sid_inc,
+                            serde_json::json!((number + step).clamp(min, max)),
+                        );
+                        cx.notify();
+                    }),
+                )
+                .aria_label(format!("增大 {}", setting.title)),
+            )
             .into_any_element()
     }
 
@@ -307,6 +350,7 @@ impl Showcase {
                 cx.listener(move |_this, _, window, cx| {
                     let handle = focus_entity.focus_handle(cx);
                     window.focus(&handle, cx);
+                    window.prevent_default();
                 }),
             )
             .child(entity)
@@ -340,39 +384,6 @@ impl Showcase {
             .child(self.settings_about_restore_row(cx))
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn settings_about_update_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(section_title("自动更新"))
-            .child(self.settings_about_update_card(cx))
-            .into_any_element()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn settings_about_update_section(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let _ = &self.update;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(section_title("自动更新"))
-            .child(
-                div()
-                    .p(px(12.))
-                    .rounded(px(9.))
-                    .bg(tool_ui::theme::a(0xFFFFFF04))
-                    .border_1()
-                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-                    .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    .child("自动更新仅用于 Windows 便携版；Ubuntu 版本请使用 apt / dpkg 升级。"),
-            )
-            .into_any_element()
-    }
-
     fn settings_about_repo_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let repository = env!("CARGO_PKG_REPOSITORY");
         div()
@@ -400,95 +411,6 @@ impl Showcase {
                     cx.notify();
                 }),
             ))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn update_status_text(&self) -> String {
-        let update = &self.update;
-        let latest = update.latest_version.clone();
-        if update.checking {
-            "正在检查更新…".to_owned()
-        } else if let Some(error) = &update.error {
-            format!("更新错误：{error}")
-        } else if update.downloading {
-            format!("正在下载更新… {:.0}%", update.download_progress * 100.0)
-        } else if update.downloaded {
-            format!("更新包 v{} 已下载，可重启安装", latest.unwrap_or_default())
-        } else if update.update_available {
-            format!("发现新版本 v{}", latest.unwrap_or_default())
-        } else if let Some(version) = &latest {
-            format!("当前已是最新版本 v{version}")
-        } else {
-            "尚未检查更新".to_owned()
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn settings_about_update_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let update = &self.update;
-        let downloaded = update.downloaded;
-        let available = update.update_available;
-        let downloading = update.downloading;
-        let can_download =
-            available && !downloaded && !downloading && update.download_url.is_some();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p(px(12.))
-            .rounded(px(9.))
-            .bg(tool_ui::theme::a(0xFFFFFF04))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    .child(self.update_status_text()),
-            )
-            .children(update.changelog.iter().take(8).map(|line| {
-                div()
-                    .text_size(px(10.5))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child(format!("· {line}"))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ghost_button(
-                        "update-check",
-                        None,
-                        "检查更新",
-                        cx.listener(|this, _, _, cx| {
-                            this.force_check_update();
-                            cx.notify();
-                        }),
-                    ))
-                    .when(can_download, |el| {
-                        el.child(primary_button(
-                            "update-download",
-                            icons::REFRESH,
-                            "下载更新",
-                            cx.listener(|this, _, _, cx| {
-                                this.start_update_download();
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .when(downloaded, |el| {
-                        el.child(primary_button(
-                            "update-restart",
-                            icons::REFRESH,
-                            "更新并重启",
-                            cx.listener(|this, _, _, cx| {
-                                this.update.want_restart = true;
-                                cx.notify();
-                            }),
-                        ))
-                    }),
-            )
     }
 
     fn settings_about_restore_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -520,22 +442,23 @@ impl Showcase {
                     .text_size(px(10.5))
                     .text_color(tool_ui::theme::c(if armed { RED } else { TEXT_FAINT }))
                     .child(if armed {
-                        "再次点击确认；将重置串口参数、发送设置、布局、数据上限、字体与主题"
+                        "再次点击确认；重置参数/发送/布局/字体/主题，保留连接配置与历史"
                     } else {
-                        "重置串口参数、发送设置、布局、数据上限、字体与主题"
+                        "重置参数/发送/布局/字体/主题，保留连接配置与历史"
                     }),
             )
     }
 
     pub(crate) fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let defaults = AppSettings {
-            enabled_plugins: self.settings.enabled_plugins.clone(),
-            network_ports: self.settings.network_ports.clone(),
-            selected_port: self.settings.selected_port.clone(),
-            ..AppSettings::default()
-        };
+        let defaults = defaults_preserving_connections(&self.settings);
+        self.ssh_panel
+            .update(cx, |panel, cx| panel.disconnect_panel(cx));
+        self.apply_ssh_deferred(cx);
+        self.connection_mode = defaults.connection_mode;
         self.settings = defaults.clone();
         self.window_state.confirm = None;
+        self.close_sender_history(cx);
+        self.sender_error = None;
         self.dock.reset();
         self.serial.port_meta_editor = None;
         self.layout_menu.open = false;
@@ -550,6 +473,7 @@ impl Showcase {
         self.serial.dtr = true;
         self.serial.rts = true;
         self.sender.hex_mode = defaults.sender_hex;
+        self.sync_sender_placeholder(cx);
         self.sender.hex_strict = true;
         self.sender.history_index = None;
         self.sender.history_recalled_text = None;
@@ -557,6 +481,7 @@ impl Showcase {
         self.sender.line_ending = defaults.line_ending;
         self.sender.periodic_enabled = false;
         self.sender.periodic_next = None;
+        self.sender.periodic_count = 0;
         self.terminal.set_limits(defaults.terminal_max_entries);
         self.logs.set_limits(defaults.log_max_entries);
         self.terminal.dirty_visible = true;
@@ -571,6 +496,16 @@ impl Showcase {
         });
         tool_ui::theme::reset_theme();
         self.apply_serial_settings();
+        if let Some(port) = self.connected_port() {
+            let port = PortId::new(port);
+            let _ = self.workbench.dispatch(AppCommand::SetDtr {
+                port: port.clone(),
+                value: true,
+            });
+            let _ = self
+                .workbench
+                .dispatch(AppCommand::SetRts { port, value: true });
+        }
         let _ = self.workbench.dispatch(AppCommand::SetTerminalMaxEntries {
             max: defaults.terminal_max_entries,
         });
@@ -579,5 +514,70 @@ impl Showcase {
         });
         self.persist();
         self.status_message = "已恢复默认设置".to_owned();
+    }
+}
+
+fn defaults_preserving_connections(current: &AppSettings) -> AppSettings {
+    AppSettings {
+        enabled_plugins: current.enabled_plugins.clone(),
+        network_ports: current.network_ports.clone(),
+        selected_port: current.selected_port.clone(),
+        ssh_ports: current.ssh_ports.clone(),
+        selected_ssh_profile: current.selected_ssh_profile.clone(),
+        send_history: current.send_history.clone(),
+        port_aliases: current.port_aliases.clone(),
+        port_groups: current.port_groups.clone(),
+        port_profiles: current.port_profiles.clone(),
+        ..AppSettings::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::defaults_preserving_connections;
+    use crate::config::{AppSettings, ConnectionMode};
+    use tool_core::SshSerialConfig;
+
+    #[test]
+    fn restore_defaults_keeps_saved_connection_profiles_but_resets_preferences() {
+        let profile = SshSerialConfig {
+            host: "172.18.30.90".into(),
+            username: "root".into(),
+            ..SshSerialConfig::default()
+        };
+        let current = AppSettings {
+            selected_port: Some("COM3".into()),
+            connection_mode: ConnectionMode::Ssh,
+            selected_ssh_profile: Some("root@172.18.30.90".into()),
+            enabled_plugins: vec!["demo".into()],
+            ssh_ports: vec![profile.clone()],
+            send_history: vec!["help".into(), "status".into()],
+            port_aliases: std::collections::BTreeMap::from([("COM3".into(), "主板".into())]),
+            port_groups: std::collections::BTreeMap::from([("COM3".into(), "台架".into())]),
+            port_profiles: std::collections::BTreeMap::from([(
+                "COM3".into(),
+                crate::config::SerialProfile {
+                    baud_rate: "921600".into(),
+                    ..Default::default()
+                },
+            )]),
+            baud_rate: "921600".into(),
+            monospace_font_size: 20.0,
+            network_proxy_url: "http://127.0.0.1:8080".into(),
+            ..AppSettings::default()
+        };
+        let restored = defaults_preserving_connections(&current);
+        assert_eq!(restored.selected_port, current.selected_port);
+        assert_eq!(restored.enabled_plugins, current.enabled_plugins);
+        assert_eq!(restored.ssh_ports, vec![profile]);
+        assert_eq!(restored.selected_ssh_profile, current.selected_ssh_profile);
+        assert_eq!(restored.send_history, current.send_history);
+        assert_eq!(restored.port_aliases, current.port_aliases);
+        assert_eq!(restored.port_groups, current.port_groups);
+        assert_eq!(restored.port_profiles, current.port_profiles);
+        assert_eq!(restored.connection_mode, ConnectionMode::Serial);
+        assert_ne!(restored.baud_rate, current.baud_rate);
+        assert_ne!(restored.monospace_font_size, current.monospace_font_size);
+        assert!(restored.network_proxy_url.is_empty());
     }
 }

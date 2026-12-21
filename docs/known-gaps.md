@@ -38,22 +38,39 @@
 - `network_config_matches` 已把 `display_name()` / `port_id()` 两种形态收敛到一处，
   路由输入保持 bool 是最小表示。
 
-## 独立 SSH 终端边界（v1）
+## SSH 终端边界（v2：Dock 面板 + 统一连接栏）
 
-- 状态：保留。Owner：`tool-transport` / `hardware-workbench-app`。归属独立原生窗口（顶栏「SSH」），
-  不进入串口端口列表、发送器、Dock 或插件 serial API；关闭条件：需要多标签会话、鼠标/图形终端协议时才升级。
+- 状态：保留。Owner：`tool-transport` / `hardware-workbench-app`。归属 Dock 内置面板 `PanelKind::Ssh`
+  （单 SSH 面板单会话）：可随 Dock 合并、四向拆分、拖拽排序、隐藏/显示与持久化；不进入串口端口列表、
+  发送器或插件 serial API。顶栏端口菜单统一列出已保存 SSH 配置与串口/网络端口，顶栏连接/断开、跟随/复制/清空
+  与底部状态栏的 RX/TX、终端行列数共用同一套状态；面板内不再保留独立顶栏/底栏。关闭或隐藏面板时断开会话。
+  关闭条件：需要多会话标签或图形终端协议时再扩展。
 - 仿真：使用成熟 `vt100` crate 的 `vt100::Parser`（光标寻址、备用屏、ANSI 16/256/真彩色、粗体/斜体/
   下划线/反显、宽字符、滚动回退、应用光标键），GPUI 仅做等宽字符网格渲染；Windows ConPTY 的
-  `ESC[6n` 光标位置查询由引擎回报，输入按键支持应用光标模式 `ESC O A..D`。
+  `ESC[6n` 光标位置查询由引擎回报，输入按键支持应用光标模式 `ESC O A..D`。依赖通过 `vendor/vt100`
+  本地补丁修复 0.15.2 `visible_rows` 在滚动偏移超过一屏时的整数下溢，使完整多页历史回退可用。
 - PTY 与缩放：`portable-pty` 创建本地真实 PTY（Windows ConPTY / Unix openpty），OpenSSH 在 PTY 内以
-  `-tt -e none` 运行；窗口或连接侧栏宽度变化会调用 `MasterPty::resize` 触发远端 `window-change`。
-- 认证：SSH Agent、默认密钥、`~/.ssh/config`、`ssh -i` 或登录密码。密码通过本程序隐藏
+  `-tt -e none` 运行；按面板终端区域的实际边界计算行列并调用 `MasterPty::resize` 触发远端 `window-change`。
+- 认证：SSH Agent、默认密钥、`~/.ssh/config`、`ssh -i`、保存密码，或留空密码后由 OpenSSH
+  在 PTY 内交互提示输入密码/密钥口令（`BatchMode=no`、`SSH_ASKPASS_REQUIRE=never`）。保存的密码通过本程序隐藏
   `SSH_ASKPASS` 入口（`SSH_ASKPASS_REQUIRE=force`，需 OpenSSH 8.4+）传入子进程环境，不进入 argv。
-- 密码按用户要求保存在本机工作区 JSON（本机明文，界面 TextInput 掩码显示，Debug 输出脱敏）；
-  请按本机账户权限保护工作区配置文件。暂不支持多轮验证码/OTP 或交互式键盘菜单。
+- 密码按用户要求保存在本机工作区 JSON（本机明文，界面 TextInput 默认掩码显示并可切换显示/隐藏，Debug 输出脱敏；
+  收起侧栏、切换标签、打开菜单/浮层、保存/连接/断开时都会自动恢复掩码，掩码输入框的无障碍值只暴露圆点，
+  且掩码状态下禁止剪切/复制选中文本，点击「显示」后才可复制）；
+  请按本机账户权限保护工作区配置文件。已保存密码的 Askpass 路径只提交一次密码，不适用于多轮 OTP；留空密码时由 PTY 内的 OpenSSH 交互提示处理文本式键盘验证，应用不额外解析或保存这些响应。
+- 串口控制台复用 SSH 面板的终端与连接 UI，固定 8N1、无流控，波特率 1–12000000；不做自动登录，不带 XMODEM/ZMODEM 文件传输；串口链路无法协商 VT100 窗口尺寸（普通 Linux 控制台初始 80×24），宽字符全屏应用显示以设备自身设置为准。
+- 连接生命周期：全局连接栏支持连接、取消连接与断开；交互式 Shell 在收到可见远端输出后标记已连接，
+  远程命令模式在进程就绪后标记，串口控制台在串口端口打开后立即标记已连接；取消连接会立即终止进程
+  并提示「已取消 SSH 连接」或「已取消串口控制台连接」而不等待超时。
+  切到 SSH 面板/模式会先断开串口/网络连接，保持同一窗口单活动连接。
+- 字号与缩放：SSH 终端跟随全局等宽字体大小设置，动态测量字符宽度与行高并重排 PTY；窗口/侧栏尺寸
+  变化同样触发缩放。
 - 远程命令：原样作为一个参数交给 `ssh`，适合 `picocom` / `screen` / `minicom` / Shell；留空进入交互 Shell。
-- 未覆盖：Sixel/Kitty 图形协议、终端鼠标上报、内嵌图片与多标签/分屏 SSH 会话；当前单窗口单会话，
-  可重复打开多个 SSH 窗口；滚动回退保留最近 4000 行；复制为整屏文本复制（无鼠标拖选高亮）。
+- 交互：侧栏双击已保存配置可直接发起 SSH 连接；终端支持拖选高亮、双击按空白分词（宽字符按终端单元格列对齐）、三击整行、选区复制
+  （`Ctrl+Shift+C`，无选区时复制全部历史）、右键按是否存在选区复制/粘贴、`Ctrl+Shift+V` 粘贴、`Ctrl+Shift+X` 断开；
+  `Shift+PageUp/PageDown` 历史翻页并显示「回到底部 · 历史 -N 行」悬浮入口；`Ctrl+Shift+F` 或顶栏「搜索」
+  对完整滚动历史搜索并高亮跳转当前命中（支持 `re:` 正则与 `Aa` 大小写开关）；顶栏「导出」或 `Ctrl+Shift+S` 将完整滚动历史保存为 TXT；滚动回退保留最近 4000 行。
+- 未覆盖：Sixel/Kitty 图形协议、终端鼠标上报、内嵌图片与多标签 SSH 会话；当前单 SSH 面板单会话。
 - 进程：打开本地 PTY 并由会话析构负责 kill/wait 与线程回收；Windows 不加载控制台窗口。
 
 ## 平台与构建
@@ -61,7 +78,7 @@
 ### 已关闭：Linux clippy 的 `-D warnings` 缺口
 
 2026-12-05 关闭：自动更新链路改为 `#[cfg(not(target_os = "linux"))]` 整体编译门控
-（`runtime/update.rs` 模块、`UpdateState`/`CheckResult`/`cached_check_result`、
+（`crates/app/src/runtime_update.rs` 模块、`UpdatePhase`/`UpdateCheckResult`/`cached_check_result`、
 状态栏更新图标与 `WorkbenchApp::update_state` 字段），Linux 不再产生更新相关的
 dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 `--exclude hardware-workbench-app`，与 Windows 作业同样执行
@@ -125,9 +142,10 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 
 2026-12-20 随 GPUI 迁移恢复：`crates/app/tests/unsafe_allowlist.rs` 扫描 `crates/**/*.rs` 的测试前生产代码，
 忽略注释与字符串，把每文件 `unsafe` 行数与 `EXPECTED` 对账；新增或消失都会变红。
-当前登记 5 个文件、35 行：`transport/src/windows_native/{io,mod,probe,state}.rs`
-（Windows Overlapped IO / 句柄封装）与 `updater/src/helper.rs`（Windows FFI）；
-`crates/app` 与 `crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码，不计入。
+当前登记 6 个文件、36 行：`transport/src/windows_native/{io,mod,probe,state}.rs`
+（Windows Overlapped IO / 句柄封装）、`updater/src/helper.rs`（Windows FFI）与
+`crates/app/src/window_chrome.rs`（自绘标题栏从最大化状态还原窗口，调用 `ShowWindow(SW_RESTORE)`）；
+`crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码，不计入。
 
 ## 测试
 

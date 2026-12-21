@@ -12,7 +12,7 @@
 
 ## 版本号与提交约定
 
-版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `3.0.0`）。
+版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `4.0.0`）。
 发布时四者必须一致：
 
 | 载体 | 约定 |
@@ -52,10 +52,10 @@ cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 
 ```bash
 git add -A
-git commit -m "release: v3.0.0"
-git tag -a v3.0.0 -m "v3.0.0"
+git commit -m "release: v4.0.0"
+git tag -a v4.0.0 -m "v4.0.0"
 git push origin main
-git push origin v3.0.0
+git push origin v4.0.0
 ```
 
 ## CI 自动流程
@@ -123,6 +123,7 @@ git push origin v3.0.0
 |------|------|------|
 | `version` | 是 | 最新版本号 |
 | `date` | 是 | 发布日期（CI 用中国标准时间，格式 `yyyy-MM-dd`） |
+| `tag` | 否 | 发布标签（缺省按 `v<version>` 生成发布页链接；CI 写入 `v<version>`） |
 | `download_url` | 是 | 指向 GitHub Release 中 `hardware-workbench-app.zip` 的 URL |
 | `sha256` | 是 | 发布产物的 SHA256，恰好 64 位十六进制 |
 | `changelog` | 否 | 该版本 CHANGELOG 的 `- ` 条目 |

@@ -1,22 +1,35 @@
-//! Dedicated interactive SSH terminal window.
+//! Dockable interactive SSH terminal panel.
 //!
-//! SSH sessions live in their own native window rather than the serial dock:
-//! keyboard events are forwarded directly to a local PTY running OpenSSH and
-//! remote output is emulated with `vt100` (cursor addressing, alternate
-//! screen, colors and scrollback) and drawn as a monospace cell grid.
+//! Keyboard events are forwarded to a local PTY running OpenSSH and remote
+//! output is emulated with `vt100` (cursor addressing, alternate screen,
+//! colors and scrollback), drawn as a monospace cell grid. The panel is a
+//! first-class dock panel so it can tab, split, reorder and persist with the
+//! rest of the workspace.
 
 use super::*;
-use crate::ssh_terminal::{
-    CELL_HEIGHT, CELL_WIDTH, GridRow, SshTerminal, TERMINAL_BG, TERMINAL_FONT_SIZE,
-};
+use crate::ssh_terminal::{CELL_WIDTH, GridRow, SshTerminal, TERMINAL_BG, TERMINAL_FONT_SIZE};
 use gpui::{ScrollEvent, WeakEntity, point};
-use tool_core::SshSerialConfig;
+use tool_core::{SshSerialConfig, SshTransport};
 use tool_transport::{SshTerminalEvent, SshTerminalSession};
 
+#[path = "ssh_window_console.rs"]
+mod console;
+#[path = "ssh_window_input.rs"]
+mod input;
+#[path = "ssh_window_search.rs"]
+mod search;
 #[path = "ssh_window_sidebar.rs"]
 mod sidebar;
 
+#[derive(Clone, Copy)]
+struct TerminalSelectionState {
+    anchor: (u16, u16),
+    focus: (u16, u16),
+    dragging: bool,
+}
+
 struct SshProfileForm {
+    transport: SshTransport,
     name: Entity<TextInput>,
     host: Entity<TextInput>,
     port: Entity<TextInput>,
@@ -24,20 +37,44 @@ struct SshProfileForm {
     password: Entity<TextInput>,
     key_path: Entity<TextInput>,
     remote_command: Entity<TextInput>,
+    serial_port: Entity<TextInput>,
+    serial_baud_rate: Entity<TextInput>,
 }
 
-pub(crate) struct SshTerminalWindow {
+#[derive(Clone)]
+pub(crate) struct SshConnectionSummary {
+    pub connected: bool,
+    pub connecting: bool,
+    pub label: String,
+    pub error: Option<String>,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rows: u16,
+    pub cols: u16,
+    pub serial_console: bool,
+}
+
+pub(crate) struct SshTerminalPanel {
     main: WeakEntity<Showcase>,
     profiles: Vec<SshSerialConfig>,
     editing_profile: Option<usize>,
     active_profile: Option<usize>,
     active_label: String,
+    active_serial_console: bool,
     form: SshProfileForm,
+    password_visible: bool,
     sidebar_open: bool,
     terminal_focus: FocusHandle,
     terminal: SshTerminal,
     rows: Arc<Vec<GridRow>>,
-    window_title: String,
+    cell_width: f32,
+    font_size: f32,
+    grid_bounds: Rc<Cell<Bounds<Pixels>>>,
+    selection: Option<TerminalSelectionState>,
+    search: search::SshSearchState,
+    scrollbar_dragging: bool,
+    confirm_delete: Option<Instant>,
+    interactive_shell: bool,
     follow_tail: bool,
     session: Option<SshTerminalSession>,
     connected: bool,
@@ -47,33 +84,19 @@ pub(crate) struct SshTerminalWindow {
     error: Option<String>,
     rx_bytes: u64,
     tx_bytes: u64,
+    defer_parent_updates: bool,
+    pending_status: Option<String>,
+    pending_mode_ssh: bool,
+    pending_profiles: Option<Vec<SshSerialConfig>>,
 }
 
-impl SshTerminalWindow {
-    fn new(
-        window: &mut Window,
+impl SshTerminalPanel {
+    pub(super) fn new(
         main: WeakEntity<Showcase>,
         profiles: Vec<SshSerialConfig>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let form = SshProfileForm {
-            name: cx.new(|cx| TextInput::new("名称（可选）", "", cx).font_size(px(11.5))),
-            host: cx.new(|cx| TextInput::new("主机名或 IP", "", cx).font_size(px(11.5))),
-            port: cx.new(|cx| TextInput::new("22", "22", cx).mono().font_size(px(11.5))),
-            username: cx.new(|cx| TextInput::new("用户名（可选）", "", cx).font_size(px(11.5))),
-            password: cx.new(|cx| {
-                TextInput::new("登录密码（保存在本机工作区配置）", "", cx)
-                    .font_size(px(11.5))
-                    .masked()
-            }),
-            key_path: cx.new(|cx| {
-                TextInput::new("私钥路径（可选，如 ~/.ssh/id_ed25519）", "", cx).font_size(px(11.5))
-            }),
-            remote_command: cx.new(|cx| {
-                TextInput::new("留空进入交互 Shell，或填 picocom / screen 命令", "", cx)
-                    .font_size(px(11.5))
-            }),
-        };
+        let form = SshProfileForm::new(cx);
         let terminal = SshTerminal::new(24, 80, false);
         let rows = terminal.grid();
         let mut this = Self {
@@ -82,12 +105,24 @@ impl SshTerminalWindow {
             editing_profile: None,
             active_profile: None,
             active_label: String::new(),
+            active_serial_console: false,
             form,
+            password_visible: false,
             sidebar_open: true,
             terminal_focus: cx.focus_handle(),
             terminal,
             rows,
-            window_title: "SSH 终端 - 硬件调试工作台".to_owned(),
+            cell_width: CELL_WIDTH,
+            font_size: TERMINAL_FONT_SIZE,
+            grid_bounds: Rc::new(Cell::new(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(0.), px(0.)),
+            ))),
+            selection: None,
+            search: search::SshSearchState::new(cx),
+            scrollbar_dragging: false,
+            confirm_delete: None,
+            interactive_shell: true,
             follow_tail: true,
             session: None,
             connected: false,
@@ -97,9 +132,13 @@ impl SshTerminalWindow {
             error: None,
             rx_bytes: 0,
             tx_bytes: 0,
+            defer_parent_updates: false,
+            pending_status: None,
+            pending_mode_ssh: false,
+            pending_profiles: None,
         };
         if !this.profiles.is_empty() {
-            this.load_profile(0, window, cx);
+            this.load_profile(0, cx);
         }
         Self::start_poll_loop(cx);
         this
@@ -112,7 +151,8 @@ impl SshTerminalWindow {
                     .timer(Duration::from_millis(16))
                     .await;
                 let updated = this.update(cx, |this, cx| {
-                    if this.tick() {
+                    if this.tick(cx) {
+                        this.main.update(cx, |_, cx| cx.notify()).ok();
                         cx.notify();
                     }
                 });
@@ -124,7 +164,7 @@ impl SshTerminalWindow {
         .detach();
     }
 
-    fn tick(&mut self) -> bool {
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
         let events: Vec<SshTerminalEvent> = self
             .session
             .as_ref()
@@ -132,7 +172,15 @@ impl SshTerminalWindow {
             .unwrap_or_default();
         let mut changed = false;
         for event in events {
-            changed |= self.apply_session_event(event);
+            changed |= self.apply_session_event(event, cx);
+        }
+        changed |= self.sync_search(cx);
+        if self
+            .confirm_delete
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(3))
+        {
+            self.confirm_delete = None;
+            changed = true;
         }
         if self.connecting
             && self
@@ -141,35 +189,35 @@ impl SshTerminalWindow {
         {
             self.session = None;
             self.connecting = false;
-            self.error = Some("SSH 连接超时（16 秒）".to_owned());
-            self.status = "SSH 连接超时".to_owned();
-            self.append_terminal_line("[SSH] 连接超时，已停止本次尝试");
+            let prefix = if self.active_serial_console {
+                "串口控制台"
+            } else {
+                "SSH"
+            };
+            self.error = Some(format!("{prefix}连接超时（16 秒）"));
+            self.status = format!("{prefix}连接超时");
+            self.sidebar_open = true;
+            self.append_terminal_line(&format!("[{prefix}] 连接超时，已停止本次尝试"));
             changed = true;
         }
         changed
     }
 
-    fn apply_session_event(&mut self, event: SshTerminalEvent) -> bool {
+    fn apply_session_event(&mut self, event: SshTerminalEvent, cx: &mut Context<Self>) -> bool {
         match event {
             SshTerminalEvent::Connected => {
-                if self.connected {
+                if self.connected || self.interactive_shell {
                     return false;
                 }
-                self.connected = true;
-                self.connecting = false;
-                self.error = None;
-                self.status = format!("已连接 {}", self.active_label);
-                self.terminal.refresh(true);
-                self.sync_grid();
+                self.mark_ssh_connected(cx);
                 true
             }
             SshTerminalEvent::Output(bytes) => {
                 self.rx_bytes = self.rx_bytes.saturating_add(bytes.len() as u64);
-                if !self.connected {
-                    self.connected = true;
-                    self.connecting = false;
-                    self.error = None;
-                    self.status = format!("已连接 {}", self.active_label);
+                self.selection = None;
+                self.terminal.clear_selection();
+                if !self.connected && !self.interactive_shell {
+                    self.mark_ssh_connected(cx);
                 }
                 if self.follow_tail {
                     self.terminal.set_scrollback(0, self.connected);
@@ -180,6 +228,12 @@ impl SshTerminalWindow {
                 {
                     let _ = session.write(&response);
                 }
+                if !self.connected
+                    && self.interactive_shell
+                    && !self.terminal.plain_text().trim().is_empty()
+                {
+                    self.mark_ssh_connected(cx);
+                }
                 self.rows = self.terminal.grid();
                 true
             }
@@ -187,23 +241,91 @@ impl SshTerminalWindow {
                 self.session = None;
                 self.connected = false;
                 self.connecting = false;
+                let prefix = if self.active_serial_console {
+                    "串口控制台"
+                } else {
+                    "SSH"
+                };
                 if success && self.error.is_none() {
-                    self.status = "SSH 连接已关闭".to_owned();
-                    self.append_terminal_line(&format!("[SSH] 连接已关闭（{detail}）"));
+                    self.report_status(format!("{prefix}连接已关闭"), cx);
+                    self.append_terminal_line(&format!("[{prefix}] 连接已关闭（{detail}）"));
                 } else {
                     let message = self
                         .error
                         .clone()
-                        .unwrap_or_else(|| format!("SSH 连接失败（{detail}）"));
+                        .unwrap_or_else(|| format!("{prefix}连接失败（{detail}）"));
                     self.error = Some(message.clone());
-                    self.status = "SSH 连接失败".to_owned();
-                    self.append_terminal_line(&format!("[SSH] {message}"));
+                    self.sidebar_open = true;
+                    self.report_status(format!("{prefix}连接失败：{message}"), cx);
+                    self.append_terminal_line(&format!("[{prefix}] {message}"));
                 }
                 self.terminal.refresh(false);
                 self.sync_grid();
                 true
             }
         }
+    }
+
+    fn mark_ssh_connected(&mut self, cx: &mut Context<Self>) {
+        self.connected = true;
+        self.connecting = false;
+        self.error = None;
+        let prefix = if self.active_serial_console {
+            "串口控制台"
+        } else {
+            "SSH"
+        };
+        self.report_status(format!("已连接{prefix} {}", self.active_label), cx);
+        self.terminal.refresh(true);
+        self.sync_grid();
+    }
+
+    fn report_status(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        let message = message.into();
+        self.status = message.clone();
+        if self.defer_parent_updates {
+            self.pending_status = Some(message);
+            return;
+        }
+        self.main
+            .update(cx, |main, cx| {
+                main.status_message = message;
+                cx.notify();
+            })
+            .ok();
+    }
+
+    fn publish_mode(&mut self, cx: &mut Context<Self>) {
+        if self.defer_parent_updates {
+            self.pending_mode_ssh = true;
+            return;
+        }
+        let selected = self.selected_profile_name();
+        self.main
+            .update(cx, |main, cx| {
+                main.prepare_ssh_mode();
+                let changed = main.connection_mode != ConnectionMode::Ssh
+                    || main.settings.connection_mode != ConnectionMode::Ssh
+                    || main.settings.selected_ssh_profile != selected;
+                main.connection_mode = ConnectionMode::Ssh;
+                main.settings.connection_mode = ConnectionMode::Ssh;
+                main.settings.selected_ssh_profile = selected;
+                if changed {
+                    main.persist();
+                }
+                cx.notify();
+            })
+            .ok();
+    }
+
+    pub(crate) fn take_deferred_updates(
+        &mut self,
+    ) -> (Option<String>, bool, Option<Vec<SshSerialConfig>>) {
+        (
+            self.pending_status.take(),
+            std::mem::take(&mut self.pending_mode_ssh),
+            self.pending_profiles.take(),
+        )
     }
 
     fn append_terminal_line(&mut self, line: &str) {
@@ -220,16 +342,26 @@ impl SshTerminalWindow {
         self.rows = self.terminal.grid();
     }
 
-    fn connect_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn connect_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.defer_parent_updates = true;
+        self.connect_inner(window, cx);
+        self.defer_parent_updates = false;
+    }
+
+    fn connect_inner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_password_visibility(cx);
         let (config, profile_index) = match self.build_form_config(cx) {
             Ok(value) => value,
             Err(error) => {
                 self.error = Some(error.clone());
-                self.status = error;
+                self.sidebar_open = true;
+                self.focus_form_error(&error, window, cx);
+                self.report_status(format!("SSH 配置无效：{error}"), cx);
                 cx.notify();
                 return;
             }
         };
+        self.publish_mode(cx);
         if let Some(index) = profile_index {
             self.profiles[index] = config.clone();
         } else {
@@ -239,162 +371,231 @@ impl SshTerminalWindow {
         self.sync_profiles(cx);
         self.session = None;
         self.connected = false;
-        self.terminal.reset(false);
-        self.rows = self.terminal.grid();
+        self.reset_terminal_display(false, true);
         self.rx_bytes = 0;
         self.tx_bytes = 0;
         self.error = None;
-        self.follow_tail = true;
-        self.status = format!("正在连接 {}…", config.target());
         self.active_label = if config.display_name() == config.target() {
             config.target()
         } else {
             format!("{} · {}", config.display_name(), config.target())
         };
+        self.active_serial_console = config.is_serial();
+        if self.active_serial_console {
+            self.report_status(format!("正在打开串口控制台 {}…", config.target()), cx);
+        } else {
+            self.report_status(format!("正在连接 SSH {}…", config.target()), cx);
+        }
         self.active_profile = profile_index.or(Some(self.profiles.len() - 1));
+        self.interactive_shell =
+            !self.active_serial_console && config.remote_command.trim().is_empty();
         match SshTerminalSession::spawn(&config, self.terminal.rows(), self.terminal.cols()) {
             Ok(session) => {
                 self.session = Some(session);
                 self.connecting = true;
                 self.connect_started = Some(Instant::now());
                 self.sidebar_open = false;
+                self.reset_password_visibility(cx);
                 window.focus(&self.terminal_focus, cx);
             }
             Err(error) => {
                 self.error = Some(error.clone());
-                self.status = "SSH 启动失败".to_owned();
-                self.append_terminal_line(&format!("[SSH] {error}"));
+                self.sidebar_open = true;
+                let prefix = if self.active_serial_console {
+                    "串口控制台"
+                } else {
+                    "SSH"
+                };
+                self.report_status(format!("{prefix}启动失败：{error}"), cx);
+                self.append_terminal_line(&format!("[{prefix}] {error}"));
             }
         }
         cx.notify();
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {
+        let was_connecting = self.connecting;
         self.connected = false;
         self.connecting = false;
+        self.selection = None;
+        self.terminal.clear_selection();
+        let prefix = if self.active_serial_console {
+            "串口控制台"
+        } else {
+            "SSH"
+        };
         if self.session.take().is_some() {
-            self.append_terminal_line("[SSH] 已断开连接");
+            self.append_terminal_line(&format!(
+                "[{prefix}] {}",
+                if was_connecting {
+                    "已取消连接"
+                } else {
+                    "已断开连接"
+                }
+            ));
         }
         self.connect_started = None;
         self.error = None;
-        self.status = "已断开连接".to_owned();
+        self.report_status(
+            if was_connecting {
+                format!("已取消{prefix}连接")
+            } else {
+                format!("{prefix}连接已断开")
+            },
+            cx,
+        );
         self.sidebar_open = true;
+        self.reset_password_visibility(cx);
         self.terminal.refresh(false);
         self.sync_grid();
         cx.notify();
     }
 
-    fn copy_all(&mut self, cx: &mut Context<Self>) {
-        let text = self.terminal.plain_text();
+    pub(crate) fn copy_all_from_main(&mut self, cx: &mut Context<Self>) {
+        self.defer_parent_updates = true;
+        self.copy_all(cx);
+        self.defer_parent_updates = false;
+    }
+
+    pub(crate) fn clear_screen_from_main(&mut self, cx: &mut Context<Self>) {
+        self.defer_parent_updates = true;
+        self.clear_screen(cx);
+        self.defer_parent_updates = false;
+    }
+
+    pub(crate) fn copy_all(&mut self, cx: &mut Context<Self>) {
+        let selected = self
+            .terminal
+            .selection_text()
+            .filter(|text| !text.trim().is_empty());
+        let (text, label) = match selected {
+            Some(text) => (text, "已复制选中内容"),
+            None => (self.terminal.full_text(), "已复制终端全部内容"),
+        };
         if text.trim().is_empty() {
-            self.status = "终端暂无可复制的输出".to_owned();
+            self.report_status("终端暂无可复制的输出", cx);
         } else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            self.status = "已复制终端内容".to_owned();
+            self.report_status(label, cx);
         }
         cx.notify();
     }
 
-    fn clear_screen(&mut self, cx: &mut Context<Self>) {
-        self.terminal.reset(self.connected);
-        self.follow_tail = true;
-        self.rows = self.terminal.grid();
-        self.status = "已清空终端显示".to_owned();
+    pub(crate) fn clear_screen(&mut self, cx: &mut Context<Self>) {
+        self.reset_terminal_display(self.connected, true);
+        self.report_status("已清空终端显示", cx);
         cx.notify();
     }
 
-    fn terminal_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let keystroke = &event.keystroke;
-        if keystroke.modifiers.control
-            && keystroke.modifiers.shift
-            && keystroke.key.eq_ignore_ascii_case("x")
-        {
-            cx.stop_propagation();
-            self.disconnect(cx);
-            return;
-        }
-        if keystroke.modifiers.control
-            && keystroke.modifiers.shift
-            && keystroke.key.eq_ignore_ascii_case("c")
-        {
-            cx.stop_propagation();
-            self.copy_all(cx);
-            return;
-        }
-        if !self.connected {
-            return;
-        }
-        let Some(bytes) = terminal_interactive::interactive_key_bytes(event) else {
+    pub(crate) fn select_profile_from_main(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(config) = self.profiles.get(index).cloned() else {
             return;
         };
-        let bytes = if self.terminal.application_cursor() {
-            application_cursor_sequence(&keystroke.key, bytes)
+        self.defer_parent_updates = true;
+        self.load_profile(index, cx);
+        self.publish_mode(cx);
+        let kind = if config.is_serial() {
+            "串口控制台"
         } else {
-            bytes
+            "SSH 连接"
         };
-        if let Some(session) = self.session.as_ref() {
-            match session.write(&bytes) {
-                Ok(()) => {}
-                Err(error) => {
-                    self.error = Some(error.clone());
-                    self.status = error.clone();
-                    self.append_terminal_line(&format!("[SSH] {error}"));
-                    cx.notify();
-                }
-            }
+        self.report_status(format!("已选择{kind} {}", config.display_name()), cx);
+        if !self.connected && !self.connecting {
+            self.sidebar_open = true;
         }
-        self.tx_bytes = self.tx_bytes.saturating_add(bytes.len() as u64);
-        cx.stop_propagation();
+        self.defer_parent_updates = false;
+        cx.notify();
     }
 
-    fn sync_terminal_size(&mut self, window: &Window) {
-        let viewport = window.viewport_size();
-        let sidebar_width = if self.sidebar_open { 304.0 } else { 0.0 };
-        let cols = (((viewport.width.as_f32() - sidebar_width) / CELL_WIDTH).floor() as i64)
-            .clamp(20, 400) as u16;
-        let rows =
-            (((viewport.height.as_f32() - 73.0) / CELL_HEIGHT).floor() as i64).clamp(4, 200) as u16;
-        if rows == self.terminal.rows() && cols == self.terminal.cols() {
-            return;
+    pub(crate) fn start_new_from_main(&mut self, cx: &mut Context<Self>) {
+        self.defer_parent_updates = true;
+        self.reset_form(cx);
+        self.sidebar_open = true;
+        self.defer_parent_updates = false;
+        cx.notify();
+    }
+
+    fn sync_terminal_size(&mut self) -> bool {
+        let bounds = self.grid_bounds.get();
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            return false;
         }
+        let cols = ((bounds.size.width.as_f32() / self.cell_width.max(1.0)).floor() as i64)
+            .clamp(20, 400) as u16;
+        let rows = ((bounds.size.height.as_f32() / self.line_height()).floor() as i64).clamp(4, 200)
+            as u16;
+        if rows == self.terminal.rows() && cols == self.terminal.cols() {
+            return false;
+        }
+        self.selection = None;
+        self.terminal.clear_selection();
         self.terminal.resize(rows, cols, self.connected);
         if let Some(session) = self.session.as_mut() {
             let _ = session.resize(rows, cols);
         }
         self.rows = self.terminal.grid();
+        true
     }
 
-    fn handle_terminal_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(CELL_HEIGHT)).y.as_f32();
-        if delta.abs() < 0.2 {
-            return;
-        }
-        let lines = ((delta.abs() / CELL_HEIGHT).ceil() as usize).max(1);
-        if delta > 0.0 {
-            self.follow_tail = false;
-            let current = self.terminal.scrollback();
+    fn set_terminal_scroll(&mut self, up: bool, lines: usize, cx: &mut Context<Self>) {
+        self.selection = None;
+        self.terminal.clear_selection();
+        let current = self.terminal.scrollback();
+        let offset = if up {
             self.terminal
-                .set_scrollback(current + lines, self.connected);
+                .set_scrollback(current.saturating_add(lines), self.connected)
         } else {
-            let current = self.terminal.scrollback();
-            let offset = self
-                .terminal
-                .set_scrollback(current.saturating_sub(lines), self.connected);
-            if offset == 0 {
-                self.follow_tail = true;
-            }
-        }
+            self.terminal
+                .set_scrollback(current.saturating_sub(lines), self.connected)
+        };
+        self.follow_tail = offset == 0;
         self.rows = self.terminal.grid();
+        let _ = self.main.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    fn render_terminal(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.set_terminal_scroll(false, usize::MAX, cx);
+    }
+
+    fn scroll_terminal_page(&mut self, up: bool, cx: &mut Context<Self>) {
+        let lines = (self.terminal.rows() as usize).saturating_sub(1).max(1);
+        self.set_terminal_scroll(up, lines, cx);
+    }
+
+    fn handle_terminal_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let line_height = self.line_height();
+        let delta = event.delta.pixel_delta(px(line_height)).y.as_f32();
+        if delta.abs() < 0.2 {
+            return;
+        }
+        let lines = ((delta.abs() / line_height).ceil() as usize).max(1);
+        self.set_terminal_scroll(delta > 0.0, lines, cx);
+    }
+
+    fn render_terminal(&mut self, cx: &mut Context<Self>) -> Div {
         let empty = self.terminal.plain_text().trim().is_empty();
+        let grid_bounds = Rc::clone(&self.grid_bounds);
+        let weak = cx.weak_entity();
+        let bounds_recorder = canvas(
+            move |bounds, window, _| {
+                let old = grid_bounds.get();
+                let resized = (old.size.width.as_f32() - bounds.size.width.as_f32()).abs() > 0.5
+                    || (old.size.height.as_f32() - bounds.size.height.as_f32()).abs() > 0.5;
+                if resized || old.origin.x != bounds.origin.x || old.origin.y != bounds.origin.y {
+                    grid_bounds.set(bounds);
+                }
+                if resized {
+                    let weak = weak.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         div()
             .relative()
             .flex()
@@ -404,6 +605,7 @@ impl SshTerminalWindow {
             .min_h(px(0.))
             .overflow_hidden()
             .bg(tool_ui::theme::c(TERMINAL_BG))
+            .child(bounds_recorder)
             .child(
                 div()
                     .flex()
@@ -411,52 +613,41 @@ impl SshTerminalWindow {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
-                    .children(self.rows.iter().map(Self::render_grid_row)),
+                    .children(self.rows.iter().map(|row| self.render_grid_row(row))),
             )
             .when(empty && self.connecting, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .px(px(14.))
-                                .py(px(8.))
-                                .rounded(px(8.))
-                                .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
-                                .border_1()
-                                .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
-                                .text_size(px(11.5))
-                                .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_SECONDARY))
-                                .child(format!("正在连接 {}…", self.active_label)),
-                        ),
-                )
+                el.child(self.render_connecting_overlay(cx))
             })
             .when(empty && !self.connecting && !self.connected, |el| {
                 el.child(self.render_terminal_welcome(cx))
             })
+            .child(self.render_terminal_scrollbar(cx))
+            .when(
+                !self.search.is_open() && !self.follow_tail && self.terminal.scrollback() > 0,
+                |el| el.child(self.render_scroll_indicator(cx)),
+            )
+            .when(self.search.is_open(), |el| {
+                el.child(self.render_search_bar(cx))
+            })
     }
 
-    fn render_grid_row(row: &GridRow) -> Div {
+    fn render_grid_row(&self, row: &GridRow) -> Div {
         div()
             .flex()
             .items_center()
-            .h(px(CELL_HEIGHT))
+            .h(px(self.line_height()))
             .flex_shrink_0()
             .overflow_hidden()
             .children(row.runs.iter().map(|run| {
                 let mut cell = div()
                     .flex_none()
-                    .w(px(run.width_px()))
+                    .w(px(run.width_cells as f32 * self.cell_width))
                     .h_full()
                     .flex()
                     .items_center()
                     .overflow_hidden()
                     .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(TERMINAL_FONT_SIZE))
+                    .text_size(px(self.font_size))
                     .text_color(tool_ui::theme::c(run.fg))
                     .whitespace_nowrap();
                 if let Some(background) = run.bg {
@@ -474,246 +665,36 @@ impl SshTerminalWindow {
                 cell.child(run.text.clone())
             }))
     }
-
-    fn render_terminal_welcome(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .child(icon(
-                icons::TERMINAL,
-                38.0,
-                tool_ui::theme::accent_with_alpha(0.75),
-            ))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-                    .child("SSH 交互终端"),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-                    .child("选择左侧已保存的 SSH 连接或填写主机后连接；连接成功后直接键入即可向远端发送按键。"),
-            )
-            .when(!self.sidebar_open, |el| {
-                el.child(ghost_button(
-                    "ssh-welcome-open-list",
-                    Some(icons::TERMINAL),
-                    "显示连接列表",
-                    cx.listener(|this, _, _, cx| {
-                        this.sidebar_open = true;
-                        cx.notify();
-                    }),
-                ))
-            })
-    }
-
-    fn render_top_bar(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .h(px(46.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
-            .child(ghost_button(
-                "ssh-sidebar-toggle",
-                Some(icons::TERMINAL),
-                if self.sidebar_open {
-                    "收起列表"
-                } else {
-                    "连接列表"
-                },
-                cx.listener(|this, _, _, cx| {
-                    this.sidebar_open = !this.sidebar_open;
-                    cx.notify();
-                }),
-            ))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-                    .child("SSH 终端"),
-            )
-            .when(!self.active_label.is_empty(), |el| {
-                el.child(self.render_connection_chip())
-            })
-            .child(div().flex_1())
-            .child(self.render_top_bar_actions(cx))
-    }
-
-    fn render_connection_chip(&self) -> Div {
-        let state_dot = if self.connected {
-            tool_ui::theme::GREEN
-        } else if self.connecting {
-            tool_ui::theme::AMBER
-        } else if self.error.is_some() {
-            tool_ui::theme::RED
-        } else {
-            tool_ui::theme::TEXT_FAINT
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                div()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(tool_ui::theme::c(state_dot)),
-            )
-            .child(
-                div()
-                    .max_w(px(300.))
-                    .truncate()
-                    .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_SECONDARY))
-                    .child(self.active_label.clone()),
-            )
-    }
-
-    fn render_top_bar_actions(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(chip(
-                "ssh-follow-tail",
-                "跟随末尾",
-                self.follow_tail,
-                cx.listener(|this, _, _, cx| {
-                    this.follow_tail = !this.follow_tail;
-                    if this.follow_tail {
-                        this.terminal.set_scrollback(0, this.connected);
-                        this.sync_grid();
-                    }
-                    cx.notify();
-                }),
-            ))
-            .child(ghost_button(
-                "ssh-copy-all",
-                Some(icons::COPY),
-                "复制",
-                cx.listener(|this, _, _, cx| this.copy_all(cx)),
-            ))
-            .child(ghost_button(
-                "ssh-clear-screen",
-                Some(icons::TRASH),
-                "清空",
-                cx.listener(|this, _, _, cx| this.clear_screen(cx)),
-            ))
-            .when(self.connected || self.connecting, |el| {
-                el.child(ghost_button(
-                    "ssh-window-disconnect",
-                    Some(icons::CLOSE),
-                    "断开",
-                    cx.listener(|this, _, _, cx| this.disconnect(cx)),
-                ))
-            })
-    }
-
-    fn render_status_bar(&self) -> Div {
-        let (dot, text) = if self.connected {
-            (
-                tool_ui::theme::GREEN,
-                format!("已连接 {}", self.active_label),
-            )
-        } else if self.connecting {
-            (
-                tool_ui::theme::AMBER,
-                format!("正在连接 {}", self.active_label),
-            )
-        } else if let Some(error) = &self.error {
-            (tool_ui::theme::RED, error.clone())
-        } else {
-            (tool_ui::theme::TEXT_FAINT, self.status.clone())
-        };
-        div()
-            .h(px(27.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(10.))
-            .flex_shrink_0()
-            .border_t(px(1.))
-            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE))
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
-            .text_size(px(10.5))
-            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_MUTED))
-            .child(div().size(px(6.)).rounded_full().bg(tool_ui::theme::c(dot)))
-            .child(div().flex_1().min_w(px(0.)).truncate().child(text))
-            .child(
-                div()
-                    .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_FAINT))
-                    .child(format!(
-                        "RX {} · TX {}",
-                        format_bytes(self.rx_bytes),
-                        format_bytes(self.tx_bytes)
-                    )),
-            )
-            .when(self.connected, |el| {
-                el.child(
-                    div()
-                        .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_FAINT))
-                        .child("Ctrl+Shift+X 断开"),
-                )
-            })
-    }
 }
 
-fn application_cursor_sequence(key: &str, normal: Vec<u8>) -> Vec<u8> {
-    match key {
-        "up" => b"\x1bOA".to_vec(),
-        "down" => b"\x1bOB".to_vec(),
-        "right" => b"\x1bOC".to_vec(),
-        "left" => b"\x1bOD".to_vec(),
-        "home" => b"\x1bOH".to_vec(),
-        "end" => b"\x1bOF".to_vec(),
-        _ => normal,
-    }
-}
-
-impl Render for SshTerminalWindow {
+impl Render for SshTerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let remote_title = self.terminal.title();
-        let lower = remote_title.to_ascii_lowercase();
-        let usable_remote_title = !remote_title.is_empty()
-            && !lower.contains("ssh.exe")
-            && !lower.contains("openssh")
-            && !lower.ends_with(".exe");
-        let window_title = if usable_remote_title {
-            format!("{remote_title} - SSH 终端")
-        } else {
-            "SSH 终端 - 硬件调试工作台".to_owned()
-        };
-        if window_title != self.window_title {
-            self.window_title = window_title.clone();
-            window.set_window_title(&window_title);
+        if self.take_search_refocus() {
+            let handle = self.terminal_focus.clone();
+            window.on_next_frame(move |window, cx| handle.focus(window, cx));
         }
-        self.sync_terminal_size(window);
+        let mono = tool_ui::theme::mono_font(FontWeight::NORMAL);
+        let font_size = px(self.font_size);
+        let font_id = window.text_system().resolve_font(&mono);
+        if let Ok(width) = window.text_system().ch_advance(font_id, font_size)
+            && width.as_f32() > 3.0
+        {
+            self.cell_width = width.as_f32();
+        }
+        if self.sync_terminal_size() {
+            let main = self.main.clone();
+            window.on_next_frame(move |_, cx| {
+                let _ = main.update(cx, |_, cx| cx.notify());
+            });
+        }
         div()
-            .id("ssh-terminal-window")
+            .id("ssh-terminal-panel")
             .size_full()
             .flex()
             .flex_col()
             .bg(tool_ui::theme::c(tool_ui::theme::BG_APP))
             .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
             .font(tool_ui::theme::ui_font(FontWeight::NORMAL))
-            .child(self.render_top_bar(cx))
             .child(
                 div()
                     .flex()
@@ -734,9 +715,20 @@ impl Render for SshTerminalWindow {
                             .cursor_text()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    window.focus(&this.terminal_focus, cx);
-                                }),
+                                cx.listener(Self::terminal_mouse_down),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(Self::terminal_right_mouse_down),
+                            )
+                            .on_mouse_move(cx.listener(Self::terminal_mouse_move))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.terminal_mouse_up(cx)),
+                            )
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.terminal_mouse_up(cx)),
                             )
                             .on_key_down(cx.listener(Self::terminal_key_down))
                             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
@@ -745,31 +737,46 @@ impl Render for SshTerminalWindow {
                             .child(self.render_terminal(cx)),
                     ),
             )
-            .child(self.render_status_bar())
     }
 }
 
-impl Showcase {
-    pub(crate) fn open_ssh_window(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let profiles = self.settings.ssh_ports.clone();
-        let main = cx.weak_entity();
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(160.), px(90.)),
-                size(px(920.), px(620.)),
-            ))),
-            window_min_size: Some(size(px(620.), px(400.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some(SharedString::from("SSH 终端 - 硬件调试工作台")),
-                appears_transparent: false,
-                traffic_light_position: None,
-            }),
-            app_id: Some("hardware-workbench-ssh".to_owned()),
-            ..Default::default()
+impl SshTerminalPanel {
+    pub(super) fn focus_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.terminal_focus, cx);
+    }
+
+    pub(crate) fn focus_sidebar_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = if self.form.transport == SshTransport::Serial {
+            self.form.serial_port.focus_handle(cx)
+        } else {
+            self.form.host.focus_handle(cx)
         };
-        cx.open_window(options, move |window, cx| {
-            cx.new(|cx| SshTerminalWindow::new(window, main, profiles, cx))
-        })
-        .detach_and_log_err(cx);
+        window.focus(&handle, cx);
+    }
+
+    pub(crate) fn mask_password(&mut self, cx: &mut Context<Self>) {
+        self.reset_password_visibility(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn owns_focus(&self, focus: &FocusHandle, cx: &App) -> bool {
+        &self.terminal_focus == focus
+            || &self.form.name.focus_handle(cx) == focus
+            || &self.form.host.focus_handle(cx) == focus
+            || &self.form.port.focus_handle(cx) == focus
+            || &self.form.username.focus_handle(cx) == focus
+            || &self.form.password.focus_handle(cx) == focus
+            || &self.form.key_path.focus_handle(cx) == focus
+            || &self.form.remote_command.focus_handle(cx) == focus
+            || &self.form.serial_port.focus_handle(cx) == focus
+            || &self.form.serial_baud_rate.focus_handle(cx) == focus
+            || &self.input_focus(cx) == focus
+    }
+
+    pub(crate) fn prepare_open(&mut self) {
+        let summary = self.connection_summary();
+        if !summary.connected && !summary.connecting {
+            self.sidebar_open = true;
+        }
     }
 }

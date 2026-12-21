@@ -8,6 +8,7 @@ const CLEAR_CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TerminalMenuAction {
+    SelectedText,
     SelectedFull,
     SelectedData,
     AllContent,
@@ -285,8 +286,9 @@ impl Showcase {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.terminal.text_selection.clear();
-        if !self.terminal.selection.is_selected(row_id) {
+        self.term_export_menu = false;
+        let has_text_selection = self.terminal.text_selection.points().is_some();
+        if !has_text_selection && !self.terminal.selection.is_selected(row_id) {
             self.terminal.selection.select_only(row_id);
         }
         self.terminal.ctx_menu = Some(TerminalContextMenu {
@@ -302,7 +304,7 @@ impl Showcase {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.terminal.text_selection.clear();
+        self.term_export_menu = false;
         self.terminal.ctx_menu = Some(TerminalContextMenu {
             origin: position,
             row_id: None,
@@ -373,6 +375,8 @@ impl Showcase {
             .is_some_and(|at| at.elapsed() < CLEAR_CONFIRM_WINDOW);
         if armed {
             self.terminal.clear_armed_at = None;
+            self.term_export_menu = false;
+            self.terminal.ctx_menu = None;
             self.serial_lines.clear();
             self.terminal.clear();
             self.status_message = "已清空接收区".to_owned();
@@ -450,12 +454,20 @@ impl Showcase {
         action: TerminalMenuAction,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, TerminalMenuAction::SelectedText) {
+            if let Some(text) = self.terminal_selected_text() {
+                self.terminal.text_selection.clear();
+                self.copy_terminal_clipboard(text, "已复制所选文本".to_owned(), cx);
+            }
+            return;
+        }
         let rows = self.terminal_visible_rows();
         let target = self.terminal_target_rows(self.terminal.ctx_menu);
         let visible_count = rows.len();
         let target_count = target.len();
         let mode = self.terminal.view_mode;
         let (text, feedback) = match action {
+            TerminalMenuAction::SelectedText => return,
             TerminalMenuAction::SelectedFull if target_count > 0 => (
                 terminal_full_text(&target, mode),
                 format!("已复制 {target_count} 行（含时间、端口和方向）"),
@@ -513,6 +525,15 @@ impl Showcase {
             .bg(tool_ui::theme::c(BG_ELEVATED))
             .border_1()
             .border_color(tool_ui::theme::c(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if let Some(focus) = this.terminal.focus.clone() {
+                        window.focus(&focus, cx);
+                    }
+                    window.prevent_default();
+                }),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 let close = this
                     .terminal
@@ -525,6 +546,26 @@ impl Showcase {
                 }
             }))
             .children(items)
+    }
+
+    fn terminal_selected_text_menu_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.terminal.text_selection.points().is_none() {
+            return Vec::new();
+        }
+        vec![
+            self.terminal_menu_item(
+                "term-menu-copy-text",
+                "复制所选文本",
+                true,
+                TerminalMenuAction::SelectedText,
+                cx,
+            ),
+            div()
+                .h(px(1.))
+                .my(px(4.))
+                .bg(tool_ui::theme::c(BORDER_SUBTLE))
+                .into_any_element(),
+        ]
     }
 
     fn terminal_context_menu_items(
@@ -543,21 +584,25 @@ impl Showcase {
         } else {
             ("复制此行（含元数据）".to_owned(), "复制此行数据".to_owned())
         };
-        let mut items: Vec<AnyElement> = [
-            (
-                "term-menu-copy-full",
-                full_label,
-                TerminalMenuAction::SelectedFull,
-            ),
-            (
-                "term-menu-copy-data",
-                data_label,
-                TerminalMenuAction::SelectedData,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, label, action)| self.terminal_menu_item(id, &label, target_present, action, cx))
-        .collect();
+        let mut items = self.terminal_selected_text_menu_items(cx);
+        items.extend(
+            [
+                (
+                    "term-menu-copy-full",
+                    full_label,
+                    TerminalMenuAction::SelectedFull,
+                ),
+                (
+                    "term-menu-copy-data",
+                    data_label,
+                    TerminalMenuAction::SelectedData,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, action)| {
+                self.terminal_menu_item(id, &label, target_present, action, cx)
+            }),
+        );
         let enabled = visible_count > 0;
         if target_present && enabled {
             items.push(
@@ -620,8 +665,9 @@ impl Showcase {
             item = item
                 .cursor_pointer()
                 .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0D)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.terminal_menu_action(action, cx);
+                    this.restore_focus_before_pointer_down(window, cx);
                 }));
         }
         item.into_any_element()

@@ -26,6 +26,95 @@ impl Showcase {
         connected: Option<String>,
         connecting: bool,
         cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ssh = { self.ssh_panel.read(cx).connection_summary() };
+        if self.connection_mode == ConnectionMode::Ssh && (ssh.connected || ssh.connecting) {
+            return self.devices_ssh_current_section(&ssh).into_any_element();
+        }
+        self.devices_serial_current_section(connected, connecting)
+            .into_any_element()
+    }
+
+    fn devices_ssh_detail(ssh: &ssh_window::SshConnectionSummary) -> String {
+        if ssh.connected {
+            format!(
+                "SSH 终端 · RX {} · TX {} · {}×{}",
+                format_bytes(ssh.rx_bytes),
+                format_bytes(ssh.tx_bytes),
+                ssh.cols,
+                ssh.rows
+            )
+        } else {
+            "SSH 终端 · 正在建立连接…".to_owned()
+        }
+    }
+
+    fn devices_ssh_current_section(
+        &self,
+        ssh: &ssh_window::SshConnectionSummary,
+    ) -> impl IntoElement {
+        let active = ssh.connected || ssh.connecting;
+        let detail = Self::devices_ssh_detail(ssh);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_title("当前连接"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(12.))
+                    .rounded(px(9.))
+                    .bg(linear_gradient(
+                        150.,
+                        linear_color_stop(
+                            tool_ui::theme::accent_with_alpha(if active { 0.10 } else { 0.03 }),
+                            0.0,
+                        ),
+                        linear_color_stop(tool_ui::theme::c(tool_ui::theme::BG_PANEL), 1.0),
+                    ))
+                    .border_1()
+                    .border_color(tool_ui::theme::accent_with_alpha(if active {
+                        0.18
+                    } else {
+                        0.0
+                    }))
+                    .child(
+                        div()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(tool_ui::theme::c(if ssh.connected { GREEN } else { AMBER })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                                    .child(ssh.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(tool_ui::theme::c(TEXT_MUTED))
+                                    .child(detail),
+                            ),
+                    ),
+            )
+    }
+
+    fn devices_serial_current_section(
+        &self,
+        connected: Option<String>,
+        connecting: bool,
     ) -> impl IntoElement {
         let active = connected.is_some() || connecting;
         div()
@@ -63,23 +152,7 @@ impl Showcase {
                             TEXT_FAINT
                         },
                     )))
-                    .child(self.devices_connection_summary(&connected, connecting))
-                    .child(if let Some(port) = connected.clone() {
-                        mini_button(
-                            "dev-disconnect",
-                            "断开",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                let _ = this.workbench.dispatch(AppCommand::Disconnect {
-                                    port: PortId::new(port.clone()),
-                                });
-                                cx.notify();
-                            }),
-                        )
-                        .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
+                    .child(self.devices_connection_summary(&connected, connecting)),
             )
     }
 
@@ -374,16 +447,17 @@ impl Showcase {
         let editing = self.port_meta_editing(&port_id);
         let meta_id = port_id.clone();
         let meta_label = name.clone();
+        let meta_aria = format!("编辑 {primary} 的端口别名与分组");
         let meta_button = Some(
             mini_button(
                 format!("port-meta-{index}"),
                 "资料",
                 false,
-                cx.listener(move |this, _, _, cx| {
-                    this.toggle_port_meta_editor(meta_id.clone(), meta_label.clone(), cx);
+                cx.listener(move |this, _, window, cx| {
+                    this.toggle_port_meta_editor(meta_id.clone(), meta_label.clone(), window, cx);
                 }),
             )
-            .aria_label("端口别名与分组"),
+            .aria_label(meta_aria),
         );
         let row = port_row(
             &primary,
@@ -392,7 +466,7 @@ impl Showcase {
             is_connecting,
             meta_button,
             cx,
-            move |this| {
+            move |this, cx| {
                 if is_connecting {
                     this.status_message = "正在连接，请稍候…".to_owned();
                 } else if open {
@@ -400,7 +474,7 @@ impl Showcase {
                         port: PortId::new(action_name.clone()),
                     });
                 } else {
-                    this.connect_port(action_name.clone());
+                    this.connect_port(action_name.clone(), cx);
                 }
             },
         );
@@ -448,13 +522,13 @@ impl Showcase {
                 "net-add-connect",
                 icons::PLUS,
                 "添加并连接",
-                cx.listener(|this, _, _, cx| {
-                    this.add_network_port(cx);
+                cx.listener(|this, _, window, cx| {
+                    this.add_network_port(window, cx);
                 }),
             ))
     }
 
-    fn add_network_port(&mut self, cx: &mut Context<Self>) {
+    fn add_network_port(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let host = self
             .device_forms
             .net_host
@@ -472,16 +546,23 @@ impl Showcase {
         let key = self.device_forms.net_key.read(cx).value().trim().to_owned();
         if host.is_empty() {
             self.status_message = "请输入主机地址".to_owned();
+            let handle = self.device_forms.net_host.focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return;
         }
+        let invalid_port = || "端口必须是 1–65535 的数字".to_owned();
         let Ok(port) = port_text.parse::<u16>() else {
-            self.status_message = "端口必须是 1–65535 的数字".to_owned();
+            self.status_message = invalid_port();
+            let handle = self.device_forms.net_port.focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return;
         };
         if port == 0 {
-            self.status_message = "端口必须是 1–65535 的数字".to_owned();
+            self.status_message = invalid_port();
+            let handle = self.device_forms.net_port.focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return;
         }
@@ -498,6 +579,8 @@ impl Showcase {
             .any(|existing| existing.display_name() == name)
         {
             self.status_message = format!("{name} 已存在，直接点击连接");
+            let handle = self.device_forms.net_host.focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return;
         }
@@ -510,8 +593,15 @@ impl Showcase {
         }
         self.settings.network_ports.push(config);
         self.persist();
+        for (input, value) in [
+            (self.device_forms.net_host.clone(), ""),
+            (self.device_forms.net_port.clone(), "7125"),
+            (self.device_forms.net_key.clone(), ""),
+        ] {
+            input.update(cx, |input, cx| input.set_text_silent(value, cx));
+        }
         let _ = self.workbench.dispatch(AppCommand::RefreshPorts);
-        self.connect_port(name);
+        self.connect_port(name, cx);
         cx.notify();
     }
 
@@ -526,72 +616,16 @@ impl Showcase {
         expired
     }
 
-    fn devices_network_port_row(
-        &self,
-        index: usize,
-        config: &NetworkSerialConfig,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let display = config.display_name();
-        let label = self
-            .settings
-            .port_aliases
-            .get(&display)
-            .map(|alias| alias.trim())
-            .filter(|alias| !alias.is_empty())
-            .map(|alias| format!("{alias} ({display})"))
-            .unwrap_or_else(|| display.clone());
-        let remove_name = display.clone();
-        let id = format!("net-remove-{index}");
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px(px(10.))
-            .py(px(6.))
-            .rounded(px(7.))
-            .bg(tool_ui::theme::a(0xFFFFFF04))
-            .child(
-                div()
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(TEXT_SECONDARY))
-                    .child(label),
-            )
-            .child(mini_button(
-                id,
-                "移除",
-                true,
-                cx.listener(move |this, _, _, cx| {
-                    this.remove_network_port(&remove_name, cx);
-                }),
-            ))
-    }
-
-    fn remove_network_port(&mut self, remove_name: &str, cx: &mut Context<Self>) {
-        self.settings
-            .network_ports
-            .retain(|item| item.display_name() != remove_name);
-        if self.selected_port.as_deref() == Some(remove_name) {
-            self.selected_port = None;
-        }
-        if self
-            .reconnect
+    pub(crate) fn tick_network_remove_confirm(&mut self) -> bool {
+        let expired = self
+            .device_forms
+            .net_remove_armed
             .as_ref()
-            .is_some_and(|state| state.port == remove_name)
-        {
-            self.cancel_auto_reconnect(cx);
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3));
+        if expired {
+            self.device_forms.net_remove_armed = None;
         }
-        self.persist();
-        let _ = self.workbench.dispatch(AppCommand::RemoveNetworkPort {
-            port: PortId::new(remove_name.to_owned()),
-        });
-        let _ = self.workbench.dispatch(AppCommand::Disconnect {
-            port: PortId::new(remove_name.to_owned()),
-        });
-        let _ = self.workbench.dispatch(AppCommand::RefreshPorts);
-        self.status_message = format!("已移除 {remove_name}");
-        cx.notify();
+        expired
     }
 
     pub(crate) fn toggle_line_signal(&mut self, is_dtr: bool, cx: &mut Context<Self>) {

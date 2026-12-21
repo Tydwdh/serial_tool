@@ -30,11 +30,12 @@ enum PendingFileDialog {
         panel_id: String,
         field_id: String,
     },
+    SshKey,
     Plugin(PluginDialogRequest),
 }
 
 impl Showcase {
-    pub(crate) fn poll_file_dialogs(&mut self) -> bool {
+    pub(crate) fn poll_file_dialogs(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         if let Ok(result) = self.file_dialog.rx.try_recv()
             && let Some(pending) = self.file_dialog.pending.take()
@@ -65,6 +66,18 @@ impl Showcase {
                         changed = true;
                     }
                 }
+                PendingFileDialog::SshKey => {
+                    if let Some(path) = result.path {
+                        let path = path.display().to_string();
+                        self.ssh_panel.update(cx, |panel, cx| {
+                            panel.set_key_path_from_browser(path, cx);
+                        });
+                    } else {
+                        self.status_message = "已取消选择 SSH 私钥".to_owned();
+                    }
+                    changed = true;
+                }
+
                 PendingFileDialog::Plugin(request) => {
                     let plugin_id = request.plugin_id.clone();
                     if let Some(path) = result.path.as_ref() {
@@ -138,6 +151,19 @@ impl Showcase {
                 panel_id,
                 field_id,
             },
+        );
+    }
+
+    pub(crate) fn browse_ssh_private_key(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog.pending.is_some() {
+            self.status_message = "已有文件选择窗口打开，请先完成或取消".to_owned();
+            cx.notify();
+            return;
+        }
+        self.spawn_file_picker(
+            "选择 SSH 私钥".to_owned(),
+            Vec::new(),
+            PendingFileDialog::SshKey,
         );
     }
 

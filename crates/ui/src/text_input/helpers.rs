@@ -10,7 +10,13 @@ impl TextInput {
     }
 
     pub(super) fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         self.escape_count = self.escape_count.wrapping_add(1);
+        cx.propagate();
         cx.notify();
     }
 }

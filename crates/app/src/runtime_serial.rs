@@ -35,7 +35,7 @@ impl Showcase {
             .or_else(|| self.view.ports.first().map(|port| port.label.clone()))
     }
 
-    pub(crate) fn connect_port(&mut self, port_name: String) {
+    pub(crate) fn connect_port(&mut self, port_name: String, cx: &mut Context<Self>) {
         if self
             .workbench
             .has_active_task_kind(TaskKind::ConnectSerial.as_str())
@@ -51,7 +51,19 @@ impl Showcase {
                 port: PortId::new(previous.port),
             });
         }
+        let ssh = self.ssh_panel.read(cx).connection_summary();
+        if ssh.connected || ssh.connecting {
+            self.ssh_panel
+                .update(cx, |panel, cx| panel.disconnect_panel(cx));
+            self.apply_ssh_deferred(cx);
+        }
+        let serial_mode_was_active = self.connection_mode == ConnectionMode::Serial;
+        self.connection_mode = ConnectionMode::Serial;
         let restored = self.switch_selected_port(&port_name);
+        if !serial_mode_was_active {
+            self.settings.connection_mode = ConnectionMode::Serial;
+            self.persist();
+        }
         let settings = self.serial_settings();
         let _ = self
             .workbench

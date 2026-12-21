@@ -12,6 +12,7 @@ pub(crate) struct LogContextMenu {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum LogMenuAction {
+    SelectedText,
     SelectedFull,
     SelectedData,
     AllContent,
@@ -74,10 +75,10 @@ impl Showcase {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if !self.logs.selection.is_selected(row_id) {
+        let has_text_selection = self.logs.message_selection.points().is_some();
+        if !has_text_selection && !self.logs.selection.is_selected(row_id) {
             self.logs.selection.select_only(row_id);
         }
-        self.logs.message_selection.clear();
         self.logs.ctx_menu = Some(LogContextMenu {
             origin: position,
             row_id: Some(row_id),
@@ -122,6 +123,16 @@ impl Showcase {
     }
 
     pub(crate) fn logs_menu_action(&mut self, action: LogMenuAction, cx: &mut Context<Self>) {
+        if matches!(action, LogMenuAction::SelectedText) {
+            if let Some(text) = self.logs_selected_message_text() {
+                self.logs.message_selection.clear();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.logs.ctx_menu = None;
+                self.status_message = "已复制所选文本".to_owned();
+                cx.notify();
+            }
+            return;
+        }
         let visible = self.logs_visible_rows();
         let target = self.logs_target_rows(self.logs.ctx_menu.unwrap_or(LogContextMenu {
             origin: point(px(0.), px(0.)),
@@ -131,6 +142,7 @@ impl Showcase {
         let visible_count = visible.len();
         let target_count = target.len();
         let (text, feedback) = match action {
+            LogMenuAction::SelectedText => return,
             LogMenuAction::SelectedFull if target_count > 0 => (
                 target
                     .iter()
@@ -203,6 +215,15 @@ impl Showcase {
             .bg(tool_ui::theme::c(BG_ELEVATED))
             .border_1()
             .border_color(tool_ui::theme::c(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if let Some(focus) = this.logs.focus.clone() {
+                        window.focus(&focus, cx);
+                    }
+                    window.prevent_default();
+                }),
+            )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 let close = this
                     .logs
@@ -215,6 +236,26 @@ impl Showcase {
                 }
             }))
             .children(items)
+    }
+
+    fn logs_selected_text_menu_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.logs.message_selection.points().is_none() {
+            return Vec::new();
+        }
+        vec![
+            self.logs_menu_item(
+                "log-menu-copy-text",
+                "复制所选文本",
+                true,
+                LogMenuAction::SelectedText,
+                cx,
+            ),
+            div()
+                .h(px(1.))
+                .my(px(4.))
+                .bg(tool_ui::theme::c(BORDER_SUBTLE))
+                .into_any_element(),
+        ]
     }
 
     fn logs_context_menu_items(
@@ -233,21 +274,23 @@ impl Showcase {
         } else {
             ("复制此行（含元数据）".to_owned(), "复制此行消息".to_owned())
         };
-        let mut items: Vec<AnyElement> = [
-            (
-                "log-menu-copy-full",
-                full_label,
-                LogMenuAction::SelectedFull,
-            ),
-            (
-                "log-menu-copy-message",
-                message_label,
-                LogMenuAction::SelectedData,
-            ),
-        ]
-        .into_iter()
-        .map(|(id, label, action)| self.logs_menu_item(id, &label, target_present, action, cx))
-        .collect();
+        let mut items = self.logs_selected_text_menu_items(cx);
+        items.extend(
+            [
+                (
+                    "log-menu-copy-full",
+                    full_label,
+                    LogMenuAction::SelectedFull,
+                ),
+                (
+                    "log-menu-copy-message",
+                    message_label,
+                    LogMenuAction::SelectedData,
+                ),
+            ]
+            .into_iter()
+            .map(|(id, label, action)| self.logs_menu_item(id, &label, target_present, action, cx)),
+        );
         let enabled = visible_count > 0;
         if target_present && enabled {
             items.push(
@@ -310,8 +353,9 @@ impl Showcase {
             item = item
                 .cursor_pointer()
                 .hover(|style| style.bg(tool_ui::theme::a(0xFFFFFF0D)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.logs_menu_action(action, cx);
+                    this.restore_focus_before_pointer_down(window, cx);
                 }));
         }
         item.into_any_element()

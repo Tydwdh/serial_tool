@@ -6,6 +6,7 @@ pub(crate) struct DeviceFormInputs {
     pub(crate) net_host: Entity<TextInput>,
     pub(crate) net_port: Entity<TextInput>,
     pub(crate) net_key: Entity<TextInput>,
+    pub(crate) net_remove_armed: Option<(String, Instant)>,
 }
 
 impl DeviceFormInputs {
@@ -26,6 +27,7 @@ impl DeviceFormInputs {
             net_host,
             net_port,
             net_key,
+            net_remove_armed: None,
         }
     }
 }

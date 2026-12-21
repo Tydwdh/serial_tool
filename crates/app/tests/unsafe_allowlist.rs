@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// 生产代码中允许出现 `unsafe` 的文件及其行数（2026-12-20 登记）。
 const EXPECTED: &[(&str, usize)] = &[
+    ("app/src/window_chrome.rs", 1),
     ("transport/src/windows_native/io.rs", 30),
     ("transport/src/windows_native/mod.rs", 2),
     ("transport/src/windows_native/probe.rs", 1),

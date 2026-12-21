@@ -1,5 +1,21 @@
 use super::*;
 
+const PLUGIN_UNINSTALL_CONFIRM_WINDOW: Duration = Duration::from_secs(3);
+
+fn plugin_uninstall_confirm_armed(pending: Option<&(String, Instant)>, plugin_id: &str) -> bool {
+    pending.is_some_and(|(id, armed_at)| {
+        id == plugin_id && armed_at.elapsed() < PLUGIN_UNINSTALL_CONFIRM_WINDOW
+    })
+}
+
+fn format_market_updated(raw: &str) -> String {
+    if raw.is_ascii() && raw.len() >= 16 && raw.as_bytes()[10] == b'T' && raw.ends_with('Z') {
+        format!("{} {} UTC", &raw[..10], &raw[11..16])
+    } else {
+        raw.to_owned()
+    }
+}
+
 impl Showcase {
     pub(crate) fn plugins_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let installed_tab = self.plugins_tab == 0;
@@ -52,27 +68,43 @@ impl Showcase {
             .px(px(16.))
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(chip(
-                "plugins-tab-installed",
-                "已安装",
-                installed_tab,
-                cx.listener(|this, _, _, cx| {
-                    this.plugins_tab = 0;
-                    cx.notify();
+            .child(
+                chip(
+                    "plugins-tab-installed",
+                    "已安装",
+                    installed_tab,
+                    cx.listener(|this, _, _, cx| {
+                        this.plugins_tab = 0;
+                        this.plugin_confirm_uninstall = None;
+                        cx.notify();
+                    }),
+                )
+                .aria_label(if installed_tab {
+                    "已安装插件，当前"
+                } else {
+                    "切换到已安装插件"
                 }),
-            ))
-            .child(chip(
-                "plugins-tab-market",
-                "插件市场",
-                !installed_tab,
-                cx.listener(|this, _, _, cx| {
-                    this.plugins_tab = 1;
-                    if this.market.view.is_none() && !this.market.refreshing {
-                        this.start_marketplace_refresh();
-                    }
-                    cx.notify();
+            )
+            .child(
+                chip(
+                    "plugins-tab-market",
+                    "插件市场",
+                    !installed_tab,
+                    cx.listener(|this, _, _, cx| {
+                        this.plugins_tab = 1;
+                        this.plugin_confirm_uninstall = None;
+                        if this.market.view.is_none() && !this.market.refreshing {
+                            this.start_marketplace_refresh();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .aria_label(if installed_tab {
+                    "切换到插件市场"
+                } else {
+                    "插件市场，当前"
                 }),
-            ))
+            )
             .child(div().flex_1())
             .when(installed_tab, |el| el.child(self.plugins_reload_button(cx)))
             .when(!installed_tab, |el| {
@@ -87,6 +119,7 @@ impl Showcase {
             None,
             "重新扫描",
             cx.listener(|this, _, _, cx| {
+                this.plugin_confirm_uninstall = None;
                 this.status_message = match this.workbench.dispatch(AppCommand::ReloadPlugins) {
                     Ok(_) => "正在重新扫描插件…".to_owned(),
                     Err(error) => error.to_string(),
@@ -122,6 +155,7 @@ impl Showcase {
             None,
             "打开目录",
             cx.listener(move |this, _, _, cx| {
+                this.plugin_confirm_uninstall = None;
                 let _ = std::fs::create_dir_all(&open_root);
                 if let Err(error) = open::that(&open_root) {
                     this.status_message = format!("打开插件目录失败：{error}");
@@ -246,7 +280,7 @@ impl Showcase {
                     .text_color(tool_ui::theme::c(TEXT_FAINT))
                     .child(format!(
                         "索引更新：{} · {} 个市场插件 · 已安装 {installed_count} 个",
-                        view.updated,
+                        format_market_updated(&view.updated),
                         view.plugins.len()
                     ))
                     .into_any_element(),
@@ -366,6 +400,7 @@ impl Showcase {
                     command.title.clone(),
                     false,
                     cx.listener(move |this, _, _, cx| {
+                        this.plugin_confirm_uninstall = None;
                         let context = this.contribution_context(&slot, cx);
                         if let Err(error) =
                             this.workbench.dispatch(AppCommand::ExecutePluginCommand {
@@ -407,7 +442,7 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let confirm_uninstall =
-            self.plugin_confirm_uninstall.as_deref() == Some(summary.id.as_str());
+            plugin_uninstall_confirm_armed(self.plugin_confirm_uninstall.as_ref(), &summary.id);
         let mut actions = vec![
             self.plugin_toggle_button(summary, active, cx),
             self.plugin_reload_button(summary, cx),
@@ -421,10 +456,9 @@ impl Showcase {
                     format!("plugin-settings:{}", summary.id),
                     "设置",
                     false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.overlay = Some(OverlayPage::Settings);
+                    cx.listener(move |this, _, window, cx| {
                         this.settings_category = SettingsCategory::Plugins;
-                        cx.notify();
+                        this.show_overlay(OverlayPage::Settings, window, cx);
                     }),
                 )
                 .aria_label(format!("打开 {plugin_name} 的插件设置"))
@@ -441,15 +475,22 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let plugin_id = summary.id.clone();
+        let plugin_name = summary.name.clone();
         mini_button(
             format!("plugin-toggle:{}", summary.id),
             if active { "禁用" } else { "启用" },
             false,
             cx.listener(move |this, _, _, cx| {
+                this.plugin_confirm_uninstall = None;
                 this.set_plugin_enabled(&plugin_id, !active);
                 cx.notify();
             }),
         )
+        .aria_label(if active {
+            format!("禁用插件 {plugin_name}")
+        } else {
+            format!("启用插件 {plugin_name}")
+        })
         .into_any_element()
     }
 
@@ -459,14 +500,17 @@ impl Showcase {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let plugin_id = summary.id.clone();
+        let plugin_name = summary.name.clone();
         mini_button(
             format!("plugin-reload:{}", summary.id),
             "重载",
             false,
             cx.listener(move |this, _, _, cx| {
+                this.plugin_confirm_uninstall = None;
                 this.reload_plugin(&plugin_id, cx);
             }),
         )
+        .aria_label(format!("重载插件 {plugin_name}"))
         .into_any_element()
     }
 
@@ -478,6 +522,7 @@ impl Showcase {
     ) -> AnyElement {
         let plugin_id_uninstall = summary.id.clone();
         let plugin_id_confirm = summary.id.clone();
+        let plugin_name = summary.name.clone();
         mini_button(
             format!("plugin-uninstall:{}", summary.id),
             if confirm_uninstall {
@@ -487,41 +532,25 @@ impl Showcase {
             },
             confirm_uninstall,
             cx.listener(move |this, _, _, cx| {
-                if this.plugin_confirm_uninstall.as_deref() == Some(plugin_id_uninstall.as_str()) {
+                if plugin_uninstall_confirm_armed(
+                    this.plugin_confirm_uninstall.as_ref(),
+                    plugin_id_uninstall.as_str(),
+                ) {
                     this.uninstall_plugin(&plugin_id_uninstall);
                     this.plugin_confirm_uninstall = None;
                 } else {
-                    this.plugin_confirm_uninstall = Some(plugin_id_confirm.clone());
-                    this.status_message = format!("再次点击确认卸载 {}", plugin_id_confirm);
+                    this.plugin_confirm_uninstall =
+                        Some((plugin_id_confirm.clone(), Instant::now()));
+                    this.status_message = format!("3 秒内再次点击确认卸载 {}", plugin_id_confirm);
                 }
                 cx.notify();
             }),
         )
-        .into_any_element()
-    }
-
-    fn plugin_open_dir_button(
-        &self,
-        summary: &PluginSummaryView,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let path = PathBuf::from(&summary.path);
-        let open_dir = if path.is_dir() {
-            path
+        .aria_label(if confirm_uninstall {
+            format!("确认卸载插件 {plugin_name}")
         } else {
-            path.parent().map(Path::to_path_buf).unwrap_or_default()
-        };
-        mini_button(
-            format!("plugin-open-dir:{}", summary.id),
-            "打开目录",
-            false,
-            cx.listener(move |this, _, _, cx| {
-                if let Err(error) = open::that(&open_dir) {
-                    this.status_message = format!("打开插件目录失败：{error}");
-                }
-                cx.notify();
-            }),
-        )
+            format!("卸载插件 {plugin_name}")
+        })
         .into_any_element()
     }
 
@@ -713,6 +742,17 @@ impl Showcase {
             )
     }
 
+    pub(crate) fn tick_plugin_uninstall_confirm(&mut self) -> bool {
+        let expired = self
+            .plugin_confirm_uninstall
+            .as_ref()
+            .is_some_and(|(_, armed_at)| armed_at.elapsed() >= PLUGIN_UNINSTALL_CONFIRM_WINDOW);
+        if expired {
+            self.plugin_confirm_uninstall = None;
+        }
+        expired
+    }
+
     fn market_install_action(
         &self,
         plugin: &MarketplacePluginView,
@@ -738,5 +778,21 @@ impl Showcase {
         )
         .aria_label(format!("{label}插件 {plugin_name}"))
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_uninstall_confirm_window_expires() {
+        let fresh = ("demo".to_owned(), Instant::now());
+        assert!(plugin_uninstall_confirm_armed(Some(&fresh), "demo"));
+        assert!(!plugin_uninstall_confirm_armed(Some(&fresh), "other"));
+
+        let expired = ("demo".to_owned(), Instant::now() - Duration::from_secs(4));
+        assert!(!plugin_uninstall_confirm_armed(Some(&expired), "demo"));
+        assert!(!plugin_uninstall_confirm_armed(None, "demo"));
     }
 }

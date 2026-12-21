@@ -17,10 +17,14 @@ members = [
 # 默认入口为 GPUI 组合根（`crates/app` 的 `hardware-workbench-app` 二进制）。
 default-members = ["crates/app"]
 resolver = "3"
+exclude = ["vendor/vt100"]
+
+[patch.crates-io]
+vt100 = { path = "vendor/vt100" }
 
 [workspace.package]
 edition = "2024"
-version = "3.0.0"
+version = "4.0.0"
 authors = ["Tydwdh"]
 license = "MIT"
 repository = "https://github.com/Tydwdh/serial_tool"

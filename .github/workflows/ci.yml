@@ -67,6 +67,7 @@ jobs:
           $manifest = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
           if ($manifest.sha256 -ne $sha) { throw "manifest sha256 mismatch" }
           if ($manifest.version -ne "2.0.0") { throw "manifest version mismatch" }
+          if ($manifest.tag -ne "v2.0.0") { throw "manifest tag mismatch" }
           if ($manifest.date -ne "2026-01-01") { throw "manifest date mismatch" }
           if (@($manifest.changelog).Count -eq 0) { throw "manifest changelog empty" }
           $failed = $false

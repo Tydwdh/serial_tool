@@ -1,4 +1,34 @@
 use super::*;
+use gpui::{Animation, AnimationExt as _, ElementId, Styled, ease_out_quint};
+use std::time::Duration;
+
+pub(crate) fn fade_in_element(
+    id: impl Into<ElementId>,
+    element: impl Styled + IntoElement + 'static,
+    duration_ms: u64,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
+        |element, delta| element.opacity(delta.clamp(0.0, 1.0)),
+    )
+}
+
+pub(crate) fn rise_in_element(
+    id: impl Into<ElementId>,
+    element: impl Styled + IntoElement + 'static,
+    duration_ms: u64,
+    rise: f32,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
+        move |element, delta| {
+            let progress = delta.clamp(0.0, 1.0);
+            element.opacity(progress).top(px(rise * (1.0 - progress)))
+        },
+    )
+}
 
 struct TextTooltip {
     text: String,
@@ -6,16 +36,20 @@ struct TextTooltip {
 
 impl Render for TextTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
-            .border_1()
-            .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
-            .text_size(px(11.))
-            .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
-            .child(self.text.clone())
+        fade_in_element(
+            "tooltip-fade-in",
+            div()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(6.))
+                .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
+                .border_1()
+                .border_color(tool_ui::theme::c(tool_ui::theme::BORDER))
+                .text_size(px(11.))
+                .text_color(tool_ui::theme::c(tool_ui::theme::TEXT_PRIMARY))
+                .child(self.text.clone()),
+            90,
+        )
     }
 }
 
@@ -40,9 +74,10 @@ pub(crate) fn port_row(
     connecting: bool,
     meta_button: Option<Stateful<Div>>,
     cx: &mut Context<Showcase>,
-    on_action: impl Fn(&mut Showcase) + 'static,
+    on_action: impl Fn(&mut Showcase, &mut Context<Showcase>) + 'static,
 ) -> Div {
     let action_id = format!("port-connect-{name}");
+    let action_aria = format!("连接 {name}");
     div()
         .flex()
         .items_center()
@@ -65,23 +100,20 @@ pub(crate) fn port_row(
         .child(port_labels(name, kind_detail))
         .child(port_state_label(open, connecting))
         .when_some(meta_button, |el, button| el.child(button))
-        .child(mini_button(
-            action_id,
-            if connecting {
-                "连接中…"
-            } else if open {
-                "断开"
-            } else {
-                "连接"
-            },
-            false,
-            cx.listener(move |this, _, _, cx| {
-                if !connecting {
-                    on_action(this);
-                }
-                cx.notify();
-            }),
-        ))
+        .when(!open && !connecting, |el| {
+            el.child(
+                mini_button(
+                    action_id,
+                    "连接",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        on_action(this, cx);
+                        cx.notify();
+                    }),
+                )
+                .aria_label(action_aria),
+            )
+        })
 }
 
 fn port_dot(open: bool, connecting: bool) -> Div {
@@ -293,6 +325,11 @@ pub(crate) fn short_port_display(
         return alias.to_owned();
     }
     let host = port.rsplit_once(':').map_or(port, |(host, _)| host);
+    if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+        return port
+            .rsplit_once(':')
+            .map_or_else(|| "本机".to_owned(), |(_, port)| format!("本机:{port}"));
+    }
     let segments: Vec<&str> = host.split('.').collect();
     if segments.len() == 4
         && segments
@@ -489,6 +526,7 @@ pub(crate) fn cached_check_result(
         download_url: String::new(),
         sha256: cache.sha256,
         changelog: Vec::new(),
+        tag: None,
         cached: true,
     })
 }
@@ -519,6 +557,15 @@ mod line_tests {
         assert_eq!(format_terminal_text("\x1b]0;窗口标题\x07result"), "result");
         assert_eq!(format_terminal_text("abc\x08\x08d"), "ad");
         assert_eq!(format_terminal_text("中\x08文"), "文");
+    }
+
+    #[test]
+    fn network_port_display_keeps_loopback_context() {
+        let aliases = std::collections::BTreeMap::new();
+        assert_eq!(short_port_display("127.0.0.1:9123", &aliases), "本机:9123");
+        assert_eq!(short_port_display("localhost:7125", &aliases), "本机:7125");
+        assert_eq!(short_port_display("192.168.1.20:7125", &aliases), "1.20");
+        assert_eq!(short_port_display("COM2", &aliases), "COM2");
     }
 
     #[test]

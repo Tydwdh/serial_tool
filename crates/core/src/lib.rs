@@ -390,10 +390,20 @@ impl NetworkSerialConfig {
 /// keys, `~/.ssh/config`, an explicit private key, or a remembered password).
 /// Remembered passwords stay in the local workspace config and are redacted
 /// from Debug output.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SshTransport {
+    #[default]
+    Network,
+    Serial,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SshSerialConfig {
     #[serde(default)]
     pub name: String,
+    #[serde(default)]
+    pub transport: SshTransport,
     #[serde(default)]
     pub host: String,
     #[serde(default = "default_ssh_port")]
@@ -408,6 +418,12 @@ pub struct SshSerialConfig {
     /// Optional login password remembered in the local workspace config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// Serial console transport: port name such as `COM10`.
+    #[serde(default)]
+    pub serial_port: String,
+    /// Serial console transport baud rate, always 8N1.
+    #[serde(default = "default_serial_baud_rate")]
+    pub serial_baud_rate: u32,
 }
 
 impl std::fmt::Debug for SshSerialConfig {
@@ -415,12 +431,15 @@ impl std::fmt::Debug for SshSerialConfig {
         formatter
             .debug_struct("SshSerialConfig")
             .field("name", &self.name)
+            .field("transport", &self.transport)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)
             .field("key_path", &self.key_path)
             .field("remote_command", &self.remote_command)
             .field("password", &self.password.as_ref().map(|_| "***"))
+            .field("serial_port", &self.serial_port)
+            .field("serial_baud_rate", &self.serial_baud_rate)
             .finish()
     }
 }
@@ -429,16 +448,23 @@ const fn default_ssh_port() -> u16 {
     22
 }
 
+const fn default_serial_baud_rate() -> u32 {
+    115_200
+}
+
 impl Default for SshSerialConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
+            transport: SshTransport::Network,
             host: String::new(),
             port: default_ssh_port(),
             username: String::new(),
             key_path: String::new(),
             remote_command: String::new(),
             password: None,
+            serial_port: String::new(),
+            serial_baud_rate: default_serial_baud_rate(),
         }
     }
 }
@@ -451,10 +477,23 @@ impl SshSerialConfig {
         self.key_path = self.key_path.trim().to_owned();
         self.remote_command = self.remote_command.trim().to_owned();
         self.password = self.password.filter(|password| !password.is_empty());
+        self.serial_port = self.serial_port.trim().to_owned();
         self
     }
 
+    pub fn is_serial(&self) -> bool {
+        matches!(self.transport, SshTransport::Serial)
+    }
+
     pub fn target(&self) -> String {
+        if self.is_serial() {
+            let serial_port = self.serial_port.trim();
+            return if serial_port.is_empty() {
+                format!("串口控制台 @ {}", self.serial_baud_rate)
+            } else {
+                format!("{serial_port} @ {}", self.serial_baud_rate)
+            };
+        }
         let host = self.host.trim();
         let username = self.username.trim();
         if username.is_empty() {
@@ -482,6 +521,25 @@ impl SshSerialConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.name.chars().any(char::is_control) {
+            return Err("SSH 名称不能包含换行或控制字符".to_owned());
+        }
+        if self.is_serial() {
+            let serial_port = self.serial_port.trim();
+            if serial_port.is_empty() {
+                return Err("请填写串口控制台端口（如 COM10）".to_owned());
+            }
+            if serial_port
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err("串口控制台端口不能包含空白或控制字符".to_owned());
+            }
+            if !(1..=12_000_000).contains(&self.serial_baud_rate) {
+                return Err("串口控制台波特率必须在 1–12000000 之间".to_owned());
+            }
+            return Ok(());
+        }
         if self.port == 0 {
             return Err("SSH 端口必须在 1–65535 之间".to_owned());
         }
@@ -493,7 +551,7 @@ impl SshSerialConfig {
             || host.contains('@')
             || host.chars().any(|ch| ch.is_whitespace() || ch.is_control())
         {
-            return Err("SSH 主机地址不能包含空白、控制字符或以 - 开头".to_owned());
+            return Err("SSH 主机地址不能包含 @、空白、控制字符或以 - 开头".to_owned());
         }
         let username = self.username.trim();
         if username.starts_with('-')
@@ -502,15 +560,7 @@ impl SshSerialConfig {
                 .chars()
                 .any(|ch| ch.is_whitespace() || ch.is_control())
         {
-            return Err("SSH 用户名不能包含空白、@ 或以 - 开头".to_owned());
-        }
-        if self
-            .name
-            .chars()
-            .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
-            || self.name.contains(['\n', '\r'])
-        {
-            return Err("SSH 名称不能包含换行或控制字符".to_owned());
+            return Err("SSH 用户名不能包含 @、空白、控制字符或以 - 开头".to_owned());
         }
         if self
             .key_path
@@ -535,7 +585,7 @@ impl SshSerialConfig {
 
 #[cfg(test)]
 mod ssh_config_tests {
-    use super::SshSerialConfig;
+    use super::{SshSerialConfig, SshTransport};
 
     #[test]
     fn display_name_and_target_cover_defaults_and_overrides() {
@@ -558,6 +608,44 @@ mod ssh_config_tests {
     }
 
     #[test]
+    fn serial_console_config_uses_port_and_baud_without_ssh_credentials() {
+        let serial = SshSerialConfig {
+            transport: SshTransport::Serial,
+            serial_port: " COM10 ".into(),
+            serial_baud_rate: 3_000_000,
+            ..SshSerialConfig::default()
+        }
+        .normalized();
+        assert!(serial.is_serial());
+        assert_eq!(serial.serial_port, "COM10");
+        assert_eq!(serial.target(), "COM10 @ 3000000");
+        assert_eq!(serial.display_name(), "COM10 @ 3000000");
+        assert!(serial.validate().is_ok());
+
+        let bad_port = SshSerialConfig {
+            transport: SshTransport::Serial,
+            serial_port: "COM 10".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(
+            bad_port
+                .validate()
+                .is_err_and(|error| error.contains("空白"))
+        );
+        let bad_baud = SshSerialConfig {
+            transport: SshTransport::Serial,
+            serial_port: "COM10".into(),
+            serial_baud_rate: 0,
+            ..SshSerialConfig::default()
+        };
+        assert!(
+            bad_baud
+                .validate()
+                .is_err_and(|error| error.contains("波特率"))
+        );
+    }
+
+    #[test]
     fn validation_rejects_option_injection_and_control_characters() {
         let valid = SshSerialConfig {
             host: "192.168.1.20".into(),
@@ -571,6 +659,15 @@ mod ssh_config_tests {
             ..SshSerialConfig::default()
         };
         assert!(option_host.validate().is_err());
+        let host_with_user = SshSerialConfig {
+            host: "root@lab.local".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(
+            host_with_user
+                .validate()
+                .is_err_and(|error| error.contains('@'))
+        );
         let bad_port = SshSerialConfig {
             host: "host".into(),
             port: 0,
@@ -582,7 +679,31 @@ mod ssh_config_tests {
             username: "a b".into(),
             ..SshSerialConfig::default()
         };
-        assert!(bad_user.validate().is_err());
+        assert!(
+            bad_user
+                .validate()
+                .is_err_and(|error| error.contains("空白"))
+        );
+        let control_user = SshSerialConfig {
+            host: "host".into(),
+            username: "pi\u{7}".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(
+            control_user
+                .validate()
+                .is_err_and(|error| error.contains("控制字符"))
+        );
+        let control_name = SshSerialConfig {
+            name: "板端\t调试".into(),
+            host: "host".into(),
+            ..SshSerialConfig::default()
+        };
+        assert!(
+            control_name
+                .validate()
+                .is_err_and(|error| error.contains("控制字符"))
+        );
     }
 }
 

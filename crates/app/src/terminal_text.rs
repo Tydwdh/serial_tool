@@ -108,7 +108,7 @@ impl TerminalTextSelection {
     }
 }
 
-fn char_is_wide(ch: char) -> bool {
+pub(crate) fn char_is_wide(ch: char) -> bool {
     let code = ch as u32;
     matches!(code,
         0x1100..=0x115F
@@ -121,6 +121,10 @@ fn char_is_wide(ch: char) -> bool {
         | 0x1F300..=0x1FAFF
         | 0x20000..=0x3FFFD
     )
+}
+
+fn text_x_in_body(x: f32, body_left: f32, body_width: f32, clamp: bool) -> bool {
+    clamp || (x >= body_left && x <= body_left + body_width)
 }
 
 pub(crate) fn offset_for_cells(text: &str, target_cell: f32, clamp: bool) -> Option<usize> {
@@ -247,17 +251,19 @@ impl Showcase {
                 self.terminal.list_width.get(),
             ),
         };
-        let preview_extra = if self.terminal.view_mode == TerminalMode::Hex {
-            150.0
+        let body_width = if self.terminal.view_mode == TerminalMode::Hex {
+            TERMINAL_HEX_COLUMN_WIDTH.min((row_width - BODY_X_OFFSET - 14.0 - 9.0).max(char_width))
         } else {
-            0.0
+            (row_width - BODY_X_OFFSET - 14.0).max(char_width)
         };
-        let body_width = (row_width - BODY_X_OFFSET - preview_extra).max(char_width);
         let columns = (body_width / char_width).floor().max(1.0);
         let line_height = self.settings.monospace_font_size * 1.618;
         let relative_y = (position.y.as_f32() - row_top - 7.0).max(0.0);
         let line = (relative_y / line_height).floor();
         let body_left = row_left + BODY_X_OFFSET;
+        if !text_x_in_body(position.x.as_f32(), body_left, body_width, clamp) {
+            return None;
+        }
         let column = ((position.x.as_f32() - body_left) / char_width).max(0.0);
         let offset = offset_for_cells(&text, line * columns + column, clamp)?;
         Some(TextPoint { row_id, offset })
@@ -304,7 +310,7 @@ impl Showcase {
         if range.is_empty() { None } else { Some(range) }
     }
 
-    fn terminal_selected_text(&self) -> Option<String> {
+    pub(crate) fn terminal_selected_text(&self) -> Option<String> {
         let bounds = self.terminal_text_bounds()?;
         let mut parts = Vec::with_capacity(bounds.end_pos - bounds.start_pos + 1);
         for position in bounds.start_pos..=bounds.end_pos {
@@ -330,6 +336,7 @@ impl Showcase {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
+        self.term_export_menu = false;
         let ctrl = event.modifiers.control || event.modifiers.platform;
         let shift = event.modifiers.shift;
         let text_point = if ctrl || shift {
@@ -385,6 +392,7 @@ impl Showcase {
     }
 
     pub(crate) fn terminal_navigate_to_row(&mut self, row_id: u64, cx: &mut Context<Self>) {
+        self.terminal.clear_armed_at = None;
         self.terminal.query.clear();
         self.terminal.filter = TermFilter::All;
         self.terminal.dirty_visible = true;
@@ -454,13 +462,25 @@ impl Showcase {
         if let Some(text) = self.terminal_selected_text() {
             self.terminal.text_selection.clear();
             self.copy_terminal_clipboard(text, "已复制所选文本".to_owned(), cx);
+            return;
         }
+        self.status_message = "请先选择要复制的接收行或文本".to_owned();
+        cx.notify();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_initial_click_requires_body_bounds() {
+        assert!(text_x_in_body(100.0, 100.0, 360.0, false));
+        assert!(text_x_in_body(460.0, 100.0, 360.0, false));
+        assert!(!text_x_in_body(99.9, 100.0, 360.0, false));
+        assert!(!text_x_in_body(460.1, 100.0, 360.0, false));
+        assert!(text_x_in_body(500.0, 100.0, 360.0, true));
+    }
 
     #[test]
     fn offset_for_cells_maps_ascii_wide_and_clamped_offsets() {
@@ -532,6 +552,16 @@ mod tests {
             join_selected_parts(vec!["a".to_owned()], true),
             Some("a".to_owned())
         );
+    }
+
+    #[test]
+    fn terminal_row_hover_is_suppressed_during_selection() {
+        use crate::terminal::terminal_row_hover_enabled;
+
+        assert!(terminal_row_hover_enabled(false, false, false));
+        assert!(!terminal_row_hover_enabled(true, false, false));
+        assert!(!terminal_row_hover_enabled(false, true, false));
+        assert!(!terminal_row_hover_enabled(false, false, true));
     }
 
     #[test]

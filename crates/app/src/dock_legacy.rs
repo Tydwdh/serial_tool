@@ -82,6 +82,7 @@ fn builtin_panel(name: &str) -> Option<PanelKind> {
         "terminal" => Some(PanelKind::Terminal),
         "logs" => Some(PanelKind::Logs),
         "devices" => Some(PanelKind::Devices),
+        "ssh" => Some(PanelKind::Ssh),
         _ => None,
     }
 }

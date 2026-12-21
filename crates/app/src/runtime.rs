@@ -29,15 +29,40 @@ type FileDialogChannel = (
     std::sync::mpsc::Receiver<FileDialogResult>,
 );
 
+pub(crate) fn next_periodic_deadline(
+    scheduled: Instant,
+    interval: Duration,
+    now: Instant,
+) -> Instant {
+    let mut next = scheduled + interval;
+    if next <= now {
+        let behind = now.saturating_duration_since(next);
+        let interval_ns = interval.as_nanos().max(1);
+        let steps = (behind.as_nanos() / interval_ns) as u64;
+        let steps = (steps + 1).min(u64::from(u32::MAX - 1)) as u32;
+        next += interval.saturating_mul(steps);
+    }
+    next
+}
+
 impl Showcase {
     pub(crate) fn new(
         window: &mut Window,
         saved: layout::LayoutState,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = saved.settings.clone();
+        let mut settings = saved.settings.clone();
         let config = Self::application_config(&settings);
-        let (handles, status_message) = Self::start_workbench(&settings, config);
+        let (handles, status_message, theme_fallback) = Self::start_workbench(&settings, config);
+        if theme_fallback {
+            settings.theme_path = None;
+        }
+        let custom_baud = cx.new(|cx| {
+            TextInput::new("自定义波特率", settings.baud_rate.clone(), cx)
+                .mono()
+                .font_size(px(11.5))
+                .aria_label("自定义波特率")
+        });
         let serial = SerialUi {
             baud_rate: settings.baud_rate.clone(),
             data_bits: settings.data_bits.clone(),
@@ -46,6 +71,7 @@ impl Showcase {
             auto_reconnect: settings.auto_reconnect,
             dtr: true,
             rts: true,
+            custom_baud,
             port_meta_editor: None,
         };
         let inputs = Self::create_initial_inputs(cx, &settings);
@@ -53,7 +79,7 @@ impl Showcase {
         let sender_input = inputs.sender.clone();
         let history_search = inputs.sender_history_search.clone();
         let mut state =
-            Self::assemble_state(saved, settings, handles, serial, inputs, status_message);
+            Self::assemble_state(saved, settings, handles, serial, inputs, status_message, cx);
         state.terminal.focus = Some(cx.focus_handle());
         state.logs.focus = Some(cx.focus_handle());
         state._subscriptions = vec![
@@ -82,6 +108,9 @@ impl Showcase {
                     this.window_state.dirty = true;
                 }
             }));
+        if theme_fallback {
+            state.persist();
+        }
         Self::start_poll_loop(cx);
         state
     }
@@ -117,7 +146,7 @@ impl Showcase {
     fn start_workbench(
         settings: &AppSettings,
         config: ApplicationConfig,
-    ) -> (WorkbenchHandles, String) {
+    ) -> (WorkbenchHandles, String, bool) {
         let bus = DataBus::new();
         let rx = bus.subscribe_lossy_bounded(TopicFilter::exact(topics::SERIAL_RX), 65_536);
         let tx = bus.subscribe_lossy_bounded(TopicFilter::exact(topics::SERIAL_TX), 65_536);
@@ -137,10 +166,12 @@ impl Showcase {
         let view = workbench.query_transport();
 
         let mut status_message = "已就绪".to_owned();
+        let mut theme_fallback = false;
         if let Some(theme_choice) = settings.theme_path.as_deref()
             && let Err(error) = apply_theme_choice(theme_choice)
         {
-            status_message = format!("加载主题失败：{error}");
+            status_message = format!("加载主题失败，已回落默认主题：{error}");
+            theme_fallback = true;
         }
 
         let handles = WorkbenchHandles {
@@ -152,12 +183,17 @@ impl Showcase {
             ui_events,
             view,
         };
-        (handles, status_message)
+        (handles, status_message, theme_fallback)
     }
 
     fn create_initial_inputs(cx: &mut Context<Self>, settings: &AppSettings) -> InitialInputs {
         let sender = cx.new(|cx| {
-            TextInput::new("输入指令（Enter 换行，Ctrl+Enter 发送）", "", cx)
+            let placeholder = if settings.sender_hex {
+                crate::sender::SENDER_HEX_PLACEHOLDER
+            } else {
+                crate::sender::SENDER_TEXT_PLACEHOLDER
+            };
+            TextInput::new(placeholder, "", cx)
                 .mono()
                 .font_size(px(12.))
                 .multiline()
@@ -166,8 +202,7 @@ impl Showcase {
         });
         let sender_history_search =
             cx.new(|cx| TextInput::new("搜索发送历史", "", cx).font_size(px(13.)));
-        let term_search =
-            cx.new(|cx| TextInput::new("搜索时间 / 端口 / 内容 / HEX", "", cx).font_size(px(11.5)));
+        let term_search = cx.new(|cx| TextInput::new("搜索内容 / HEX", "", cx).font_size(px(11.5)));
         let log_search =
             cx.new(|cx| TextInput::new("搜索时间 / 来源 / 消息", "", cx).font_size(px(11.5)));
         let proxy = cx.new({
@@ -215,6 +250,20 @@ impl Showcase {
         }
     }
 
+    fn create_ssh_panel(
+        cx: &mut Context<Self>,
+        settings: &AppSettings,
+    ) -> Entity<ssh_window::SshTerminalPanel> {
+        let main = cx.weak_entity();
+        let profiles = settings.ssh_ports.clone();
+        let panel = cx.new(move |cx| ssh_window::SshTerminalPanel::new(main, profiles, cx));
+        if let Some(name) = settings.selected_ssh_profile.as_deref() {
+            panel.update(cx, |panel, cx| panel.restore_profile_by_name(name, cx));
+        }
+        panel
+    }
+
+    #[rustfmt::skip]
     fn assemble_state(
         saved: layout::LayoutState,
         settings: AppSettings,
@@ -222,25 +271,28 @@ impl Showcase {
         serial: SerialUi,
         inputs: InitialInputs,
         status_message: String,
+        cx: &mut Context<Self>,
     ) -> Self {
         let (workbench, bus, rx, tx, system_logs, ui_events, view) = handles.into_parts();
         let ((export_tx, export_rx), (file_dialog_tx, file_dialog_rx)) = Self::dialog_channels();
         let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
         Self {
             workbench,
+            font_zoom_accumulator: 0.0,
             rx,
             tx,
             system_logs,
             ui_events,
             view,
             selected_port: settings.selected_port.clone(),
+            connection_mode: settings.connection_mode,
             serial,
             serial_lines: HashMap::new(),
             settings: settings.clone(),
             sender,
             sender_history_search: inputs.sender_history_search,
             sender_history_scroll: 0,
-            sender_history_clear_armed: false,
+            sender_history_clear_armed: None,
             sender_history_closed_at: None,
             _subscriptions: Vec::new(),
             terminal,
@@ -255,27 +307,26 @@ impl Showcase {
             plugin_confirm_uninstall: None,
             started: Instant::now(),
             last_refresh: Instant::now(),
-            rx_bytes: 0,
-            tx_bytes: 0,
+            rx_bytes: 0, tx_bytes: 0,
             notification_ui: NotificationUi::new(&status_message),
-            status_message,
-            sender_error: None,
+            status_message, sender_error: None,
             window_state: WindowUiState::new(saved.window, saved.read_only),
-            resize: None,
-            dock: saved.dock,
+            resize: None, dock: saved.dock,
+            ssh_panel: Self::create_ssh_panel(cx, &settings),
             layout_menu: layout_menu::LayoutMenuState::default(),
             sender_panel_bounds: Rc::new(RefCell::new(None)),
             dragging_tab: None,
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
-            overlay: None,
-            settings_category: SettingsCategory::Workspace,
+            root_focus: cx.focus_handle(), return_focus: None, focus_before_pointer_down: None,
+            focus_restore: render::FocusRestore::None,
+            #[cfg(target_os = "windows")]
+            titlebar_close_hovered: false,
+            overlay: None, settings_category: SettingsCategory::Workspace,
             plugins_tab: 0,
             market: MarketplaceRuntime::default(),
             update: UpdateRuntime::initial(),
-            term_export_menu: false,
-            log_export_menu: false,
-            port_menu_open: false,
-            port_menu_closed_at: None,
+            term_export_menu: false, log_export_menu: false,
+            port_menu_open: false, port_menu_closed_at: None,
             port_pill_bounds: Rc::new(RefCell::new(None)),
             top_param_menu: None,
             top_param_closed_at: None,
@@ -313,18 +364,46 @@ impl Showcase {
     pub(crate) fn start_poll_loop(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                let delay = this
+                    .read_with(cx, |this, _| this.poll_delay())
+                    .unwrap_or(POLL_INTERVAL);
+                cx.background_executor().timer(delay).await;
                 let updated = this.update(cx, |this, cx| {
                     if this.tick(cx) {
                         cx.notify();
                     }
+                    this.focus_restore != render::FocusRestore::None
                 });
-                if updated.is_err() {
+                let Ok(restore_focus) = updated else {
+                    break;
+                };
+                if restore_focus
+                    && this
+                        .update_in(cx, |this, window, cx| {
+                            if this.finish_deferred_focus_restore(window, cx) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    pub(crate) fn poll_delay(&self) -> Duration {
+        const MIN_POLL: Duration = Duration::from_millis(1);
+        if self.sender.periodic_enabled
+            && let Some(next) = self.sender.periodic_next
+        {
+            return next
+                .saturating_duration_since(Instant::now())
+                .min(POLL_INTERVAL)
+                .max(MIN_POLL);
+        }
+        POLL_INTERVAL
     }
 
     pub(crate) fn tick(&mut self, cx: &mut Context<Self>) -> bool {
@@ -337,9 +416,10 @@ impl Showcase {
         }
         self.workbench.tick(self.started.elapsed().as_secs_f64());
         let mut changed = self.sync_inputs(cx);
+        changed |= self.sync_ssh_panel_font(cx);
         changed |= self.tick_plugins(cx);
         changed |= self.tick_dynamic(cx);
-        changed |= self.poll_file_dialogs();
+        changed |= self.poll_file_dialogs(cx);
         changed |= self.tick_periodic_send(cx);
         changed |= self.tick_marketplace();
         changed |= self.tick_update(cx);
@@ -352,16 +432,34 @@ impl Showcase {
         changed |= self.tick_logs_nav_highlight();
         changed |= self.tick_terminal_clear_confirm();
         changed |= self.tick_logs_clear_confirm();
+        changed |= self.tick_sender_history_confirm();
         changed |= self.tick_force_close_confirm();
+        changed |= self.tick_network_remove_confirm();
         changed |= self.tick_window_confirm();
+        changed |= self.tick_plugin_uninstall_confirm();
+        changed |= self
+            .ssh_panel
+            .update(cx, |panel, cx| panel.tick_confirm_delete(cx));
         let idle_rows = self.flush_idle_serial_lines();
         changed |= idle_rows;
         terminal_rows |= idle_rows;
         changed |= self.sync_transport_view();
-        changed |= self.tick_reconnect();
+        changed |= self.tick_reconnect(cx);
         self.push_data_loss_notifications();
         self.sync_status_notification();
         if self.notification_ui.center.tick() {
+            changed = true;
+        }
+        if self.notification_ui.overflow_open && self.notification_ui.center.visible_count() <= 1 {
+            self.notification_ui.overflow_open = false;
+            self.focus_restore =
+                if self.return_focus.is_some() && self.focus_before_pointer_down.is_none() {
+                    render::FocusRestore::ReturnFocus
+                } else {
+                    self.return_focus = None;
+                    render::FocusRestore::None
+                };
+            self.focus_before_pointer_down = None;
             changed = true;
         }
 
@@ -569,6 +667,7 @@ impl Showcase {
         }
         for id in result.closed {
             if self.dock.close_plugin_panel(id) {
+                self.focus_restore = render::FocusRestore::Root;
                 self.persist();
                 changed = true;
             }
@@ -582,6 +681,7 @@ impl Showcase {
         }
         let mut settings = self.settings.clone();
         settings.selected_port = self.selected_port.clone();
+        settings.connection_mode = self.connection_mode;
         let state = layout::LayoutState {
             schema_version: layout::SCHEMA_VERSION,
             main_ratio: layout::DEFAULT_MAIN_RATIO,
