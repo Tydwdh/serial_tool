@@ -31,12 +31,7 @@ pub enum CommandError {
 pub enum AppCommand {
     RefreshPorts,
 
-    /// Browser-only permission request. Native backends may implement this as
-    /// a best-effort selection from already known ports.
-    RequestPort,
-
     /// Register a user-configured network endpoint in the platform port list.
-    /// Native and Web compositions can then use the same connect/send flow.
     RegisterNetworkPort {
         config: NetworkSerialConfig,
     },

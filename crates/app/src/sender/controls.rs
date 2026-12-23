@@ -1,8 +1,11 @@
 //! Sender toolbar mode controls.
 
-use crate::*;
+use gpui::{Context, FontWeight, IntoElement, ParentElement, Role, Styled, div, prelude::*, px};
+use tool_ui::theme::{BG_SELECTED, TEXT_PRIMARY, TEXT_SECONDARY};
 
-impl Showcase {
+use crate::WorkbenchApp;
+
+impl WorkbenchApp {
     pub(super) fn sender_mode_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let sender = &self.sender;
         div()

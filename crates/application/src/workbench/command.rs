@@ -87,22 +87,6 @@ impl Workbench {
         pending(task_id, "正在刷新串口列表")
     }
 
-    fn spawn_request_port(&mut self) -> CommandOutcome {
-        // Native has no browser permission prompt. Returning the first
-        // known port keeps the command portable while preserving the
-        // user-driven request semantics on Web.
-        if let Some(task_id) = self.tasks.active_task_id(TaskKind::RequestPort.as_str()) {
-            return pending(task_id, "正在获取串口");
-        }
-        let backend = self.transport.clone();
-        let task_id = self.tasks.spawn(TaskKind::RequestPort, move |_context| {
-            block_on_transport(backend.request_port())
-                .map(|port| TaskResult::PlatformPortsRefreshed(vec![port]))
-                .map_err(|error| tool_platform::translate_error(&error))
-        });
-        pending(task_id, "正在获取串口")
-    }
-
     /// 把当前串口参数写回应用配置，供后续 connect/reconnect 复用。
     fn apply_serial_settings(&mut self, settings: SerialSettings) {
         self.app_config.baud_rate = settings.baud_rate.to_string();
@@ -471,10 +455,6 @@ impl Workbench {
 impl crate::command::CommandEffects for Workbench {
     fn refresh_ports(&mut self) -> Result<CommandOutcome, crate::command::CommandError> {
         Ok(self.spawn_refresh_ports())
-    }
-
-    fn request_port(&mut self) -> Result<CommandOutcome, crate::command::CommandError> {
-        Ok(self.spawn_request_port())
     }
 
     fn register_network_port(

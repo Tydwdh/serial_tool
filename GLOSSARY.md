@@ -1,11 +1,11 @@
 # Hardware Workbench
 
-Rust + egui 的串口调试工作台。本文件只定义项目内特有、容易混淆的词；实现细节见 `docs/ARCHITECTURE.md`。
+Rust + GPUI 的串口调试工作台。本文件只定义项目内特有、容易混淆的词；实现细节见 `docs/ARCHITECTURE.md`。
 
 ## 运行形态
 
 **Native / 桌面版**:
-Windows/Linux 上由 `crates/app` 的 eframe 壳 + `Workbench` 组成的唯一运行形态。
+Windows/Linux 上由 `crates/app` 的 GPUI 组合根（`WorkbenchApp`）+ `Workbench` 组成的唯一运行形态。
 _Avoid_: 本地版、客户端
 
 **Web 版 / 在线模式**:
@@ -23,7 +23,7 @@ native 的应用核心与组合根，拥有 transport/plugins，并实现命令�
 _Avoid_: 应用、后端
 
 **面板 (Panel)**:
-`tool-panels` 中只负责渲染并返回 Action 的 View；不直接依赖领域 crate。
+`crates/app/src/dock/` 中由 `PanelKind` 标识的 Dock 窗格视图（内置接收/日志/设备/SSH/发送器面板及 `crates/app/src/dynamic/` 渲染的动态插件面板），界面原语来自 `tool-ui`；不直接依赖底层传输实现。
 _Avoid_: 控件、组件
 
 **能力门控 (Capability gate)**:
@@ -53,7 +53,7 @@ _Avoid_: 简单模式、串口模式
 _Avoid_: 多端口、串口标签页
 
 **多实例**:
-通过启动多个应用进程同时监视多个端口；窗口本身不并列多个端口。
+通过启动多个应用进程同时监视多个端口；窗口本身不并列多个端口。各进程通过 `crates/app/src/config/instances.rs` 占用 `gpui-workspace.instance.<slot>.json`（`.lock` 文件锁）隔离连接、布局与发送状态，并在写回共享偏好 `gpui-workspace.json` 时做字段级合并。
 _Avoid_: 多开标签、多端口窗口
 
 ## 传输与数据
@@ -75,7 +75,7 @@ _Avoid_: 模拟串口、假串口
 _Avoid_: 消息队列、事件系统
 
 **View / DTO**:
-`tool-application` 暴露给 `tool-panels` 的只读快照（如 `TransportView`、`PortView`）；跨界数据只走这些类型。
+`tool-application` 暴露给 UI 组合根（`hardware-workbench-app`）的只读快照（如 `TransportView`、`PortView`）；跨界数据只走这些类型。
 _Avoid_: 模型、状态
 
 ## 插件

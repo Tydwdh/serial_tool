@@ -187,10 +187,8 @@ fn the_storage_mapper_never_borrows_a_transport_sentence() {
     // transport 侧每一句中文，都不许出现在本枚举的任何一句里（相等算最严重的那种）。
     let transport_cases = [
         TransportError::Unsupported,
-        TransportError::NoPortAvailable,
         TransportError::PortNotKnown(tool_platform::PortId::new("serial:COM3")),
         TransportError::PortNotConnected(tool_platform::PortId::new("serial:COM3")),
-        TransportError::PermissionDenied,
         TransportError::Operation("发送队列已满：发送过快，请降低频率".to_owned()),
     ];
     let transport_messages: Vec<String> = transport_cases

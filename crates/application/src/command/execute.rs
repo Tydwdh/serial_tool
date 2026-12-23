@@ -20,7 +20,6 @@ use super::{AppCommand, CommandError, CommandOutcome};
 pub trait CommandEffects {
     // ── ports / transport ────────────────────────────────────────────────
     fn refresh_ports(&mut self) -> Result<CommandOutcome, CommandError>;
-    fn request_port(&mut self) -> Result<CommandOutcome, CommandError>;
     fn register_network_port(&mut self, config: NetworkSerialConfig) -> Result<(), CommandError>;
     fn remove_network_port(&mut self, port: PortId) -> Result<(), CommandError>;
     fn connect(
@@ -90,7 +89,6 @@ pub fn execute<E: CommandEffects + ?Sized>(
 ) -> Result<CommandOutcome, CommandError> {
     match command {
         AppCommand::RefreshPorts => effects.refresh_ports(),
-        AppCommand::RequestPort => effects.request_port(),
         AppCommand::RegisterNetworkPort { config } => {
             effects.register_network_port(config)?;
             Ok(CommandOutcome::Done)

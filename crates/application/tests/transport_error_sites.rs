@@ -19,7 +19,6 @@ const SOURCE: &str = include_str!("../src/workbench/command.rs");
 /// 中间那项是防空调的凭据：没有那次传输调用，映射器计数就是在数空气。
 const UNREACHABLE_SITES: &[(&str, &str, (usize, usize))] = &[
     ("spawn_refresh_ports", "backend.list_known_ports(", (0, 1)),
-    ("spawn_request_port", "backend.request_port(", (0, 1)),
     // 只有网络分支驱动不出来；串口分支的同一函数由 headless 那节逐字钉着。
     ("connect", ".open_network_serial(", (1, 1)),
 ];

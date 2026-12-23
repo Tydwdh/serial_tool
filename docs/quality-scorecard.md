@@ -30,7 +30,7 @@
 | S6 | 关键规则各有一个唯一所有者：`AppCommand` 路由、`send_plan`、`DataBus`、`TransportView`、插件权限表 | 代码引用 + 架构测试 |
 | S7 | 公开 API 是有意的：无 dead public surface；`cargo doc` 无 broken intra-doc link；导出项有文档 | `cargo doc --workspace --no-deps` |
 | S8 | 领域错误是类型化的；UI 只在边界翻译文案；不用字符串控制流程 | 错误类型 + 评审记录 |
-| S9 | 配置 schema、迁移、损坏隔离各有唯一所有者；没有重复 DTO | `crates/app/src/config.rs` + 迁移测试 |
+| S9 | 配置 schema、迁移、损坏隔离各有唯一所有者；没有重复 DTO | `crates/app/src/config/mod.rs` + 迁移测试 |
 | S10 | 所有边界规则自动化：依赖方向、无 wasm 回流、单端口、无录制/回放 | 架构测试 + `no_wasm_target` 守卫 |
 
 ## 局部可读性轴（10 条）

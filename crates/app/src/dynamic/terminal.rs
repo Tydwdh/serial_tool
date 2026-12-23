@@ -1,7 +1,14 @@
 //! 插件动态终端面板：写入缓冲、输入历史与 `ui.terminal.input` 事件发布。
 
-use super::*;
-use gpui::{Context, ScrollHandle};
+use std::collections::VecDeque;
+
+use gpui::{Context, Entity, ScrollHandle};
+use serde_json::json;
+use tool_core::{Direction, Event, Payload, topics};
+use tool_ui::TextInput;
+
+use super::{DynamicKind, DynamicPanels};
+use crate::WorkbenchApp;
 
 pub(super) const MAX_TERMINAL_LINES: usize = 5_000;
 pub(super) const MAX_TERMINAL_HISTORY: usize = 200;
@@ -17,10 +24,15 @@ pub struct TerminalState {
     seen_submits: u64,
     seen_history_up: u64,
     seen_history_down: u64,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl TerminalState {
-    pub fn new(prompt: String, input: Entity<TextInput>) -> Self {
+    pub fn new(
+        prompt: String,
+        input: Entity<TextInput>,
+        subscriptions: Vec<gpui::Subscription>,
+    ) -> Self {
         Self {
             prompt: if prompt.is_empty() {
                 "#".to_owned()
@@ -36,6 +48,7 @@ impl TerminalState {
             seen_submits: 0,
             seen_history_up: 0,
             seen_history_down: 0,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -101,7 +114,7 @@ impl TerminalState {
 }
 
 impl DynamicPanels {
-    pub fn submit_terminal_from_ui(&mut self, id: u64, cx: &mut Context<Showcase>) {
+    pub fn submit_terminal_from_ui(&mut self, id: u64, cx: &mut Context<WorkbenchApp>) {
         let Some(panel) = self.panels.get(&id) else {
             return;
         };
@@ -124,7 +137,7 @@ impl DynamicPanels {
         true
     }
 
-    pub(super) fn sync_terminal_inputs(&mut self, cx: &mut Context<Showcase>) -> bool {
+    pub(super) fn sync_terminal_inputs(&mut self, cx: &mut Context<WorkbenchApp>) -> bool {
         let mut changed = false;
         let mut submits: Vec<(String, Entity<TextInput>)> = Vec::new();
         for panel in self.panels.values_mut() {
@@ -172,7 +185,7 @@ impl DynamicPanels {
         &mut self,
         key: &str,
         input: &Entity<TextInput>,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> bool {
         let command = input.read(cx).value().trim().to_owned();
         if command.is_empty() {

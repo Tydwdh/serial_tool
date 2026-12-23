@@ -50,10 +50,7 @@ impl From<tool_transport::PortType> for PortTypeView {
     }
 }
 
-/// One port entry shared by both composition roots.
-///
-/// `id`/`label`/`kind`/`vendor_id`/`product_id`/`authorized` come from the
-/// platform-neutral descriptor. `detail` is the native-only display detail.
+/// One port entry exposed to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortView {
     pub id: PortId,
@@ -62,7 +59,6 @@ pub struct PortView {
     pub detail: PortTypeView,
     pub vendor_id: Option<u16>,
     pub product_id: Option<u16>,
-    pub authorized: bool,
 }
 
 impl PortView {
@@ -76,7 +72,6 @@ impl PortView {
             detail: PortTypeView::Network,
             vendor_id: None,
             product_id: None,
-            authorized: true,
         }
     }
 }
@@ -94,7 +89,6 @@ impl From<PortDescriptor> for PortView {
             detail,
             vendor_id: port.vendor_id,
             product_id: port.product_id,
-            authorized: port.authorized,
         }
     }
 }
@@ -115,7 +109,6 @@ impl From<tool_transport::SerialPortDescriptor> for PortView {
             detail,
             vendor_id: None,
             product_id: None,
-            authorized: true,
         }
     }
 }
@@ -221,7 +214,7 @@ impl TransportView {
             .as_ref()
             .is_some_and(|port| port.as_str().starts_with("network://"))
         {
-            TransportCapabilities::WEB_NETWORK
+            TransportCapabilities::NETWORK_SERIAL
         } else {
             self.base_capabilities
         };
@@ -257,11 +250,11 @@ mod tests {
 
     #[test]
     fn connection_lifecycle_clears_connecting_state() {
-        let mut view = TransportView::new(TransportCapabilities::WEB_SERIAL);
+        let mut view = TransportView::new(TransportCapabilities::NATIVE_SERIAL);
         assert!(!view.connecting);
 
         view.connecting = true;
-        let port = PortId::new("browser-port");
+        let port = PortId::new("COM3");
         view.set_connected(Some(port.clone()));
         assert_eq!(view.connected, Some(port.clone()));
         assert!(!view.connecting);

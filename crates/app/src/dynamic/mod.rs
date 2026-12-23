@@ -7,9 +7,9 @@ mod render_widgets;
 mod schema;
 mod terminal;
 
-use crate::Showcase;
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, px};
-use schema::{DynamicField, DynamicFieldKind, compact_number, parse_fields};
+use crate::WorkbenchApp;
+use gpui::{App, Context, Entity, FocusHandle, Focusable};
+use schema::{DynamicField, DynamicFieldKind, compact_number};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use terminal::TerminalState;
@@ -87,6 +87,7 @@ pub struct FormState {
     pub show_apply: bool,
     pub inputs: HashMap<String, Entity<TextInput>>,
     input_cache: HashMap<String, String>,
+    pub(super) _subscriptions: Vec<gpui::Subscription>,
 }
 
 pub struct AttitudeState {
@@ -176,7 +177,7 @@ impl DynamicPanels {
         ids
     }
 
-    pub fn tick(&mut self, cx: &mut Context<Showcase>) -> DynamicTick {
+    pub fn tick(&mut self, cx: &mut Context<WorkbenchApp>) -> DynamicTick {
         let mut tick = DynamicTick::default();
         self.ingest_ui_events(cx, &mut tick);
         tick.changed |= self.ingest_data();
@@ -205,7 +206,7 @@ impl DynamicPanels {
         self.last_error = Some(message);
     }
 
-    pub fn toggle_bool(&mut self, id: u64, field_id: &str, cx: &mut Context<Showcase>) {
+    pub fn toggle_bool(&mut self, id: u64, field_id: &str, cx: &mut Context<WorkbenchApp>) {
         if let Some(panel) = self.panels.get_mut(&id)
             && let DynamicKind::Form(form) = &mut panel.kind
             && let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id)
@@ -221,7 +222,13 @@ impl DynamicPanels {
         let _ = cx;
     }
 
-    pub fn step_field(&mut self, id: u64, field_id: &str, delta: f64, cx: &mut Context<Showcase>) {
+    pub fn step_field(
+        &mut self,
+        id: u64,
+        field_id: &str,
+        delta: f64,
+        cx: &mut Context<WorkbenchApp>,
+    ) {
         if let Some(panel) = self.panels.get_mut(&id)
             && let DynamicKind::Form(form) = &mut panel.kind
             && let Some(field) = form.fields.iter_mut().find(|f| f.id == field_id)

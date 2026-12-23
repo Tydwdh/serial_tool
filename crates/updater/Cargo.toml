@@ -12,12 +12,7 @@ dirs-next = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 log.workspace = true
-
-reqwest = { version = "0.12", features = ["json", "native-tls", "rustls-tls-webpki-roots", "system-proxy"], default-features = false }
-tokio = { version = "1", features = ["rt", "time"] }
-zip = { version = "9", default-features = false, features = ["deflate"] }
-sha2 = "0.10"
-url = "2"
+tool-download = { path = "../download" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -29,3 +24,4 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }

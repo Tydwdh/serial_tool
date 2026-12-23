@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -76,6 +76,15 @@ struct TaskControl {
 }
 
 type TaskWork = Box<dyn FnOnce(TaskContext) -> Result<TaskResult, String> + Send + 'static>;
+type WakeHook = Arc<dyn Fn() + Send + Sync>;
+type SharedWakeHook = Arc<Mutex<Option<WakeHook>>>;
+
+fn notify_wake(wake_hook: &SharedWakeHook) {
+    let hook = wake_hook.lock().ok().and_then(|guard| guard.clone());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
 
 struct OrderedTask {
     id: TaskId,
@@ -83,6 +92,7 @@ struct OrderedTask {
     context: TaskContext,
     work: TaskWork,
     events: Sender<AppEvent>,
+    wake_hook: SharedWakeHook,
 }
 
 fn run_task(
@@ -91,6 +101,7 @@ fn run_task(
     context: TaskContext,
     work: TaskWork,
     events: Sender<AppEvent>,
+    wake_hook: SharedWakeHook,
 ) {
     let _ = events.send(AppEvent::TaskStateChanged {
         snapshot: TaskSnapshot {
@@ -100,11 +111,13 @@ fn run_task(
             message: "后台任务运行中".to_owned(),
         },
     });
+    notify_wake(&wake_hook);
 
     // A queued transport task can be cancelled before it reaches its per-port
     // runner. Do not start the I/O in that case.
     if context.is_cancelled() {
         let _ = events.send(AppEvent::TaskCancelled { id });
+        notify_wake(&wake_hook);
         return;
     }
 
@@ -129,10 +142,11 @@ fn run_task(
             });
         }
     }
+    notify_wake(&wake_hook);
 }
 
 /// Workbench 持有的任务调度器。它本身只在 UI 线程访问，worker 只持有 channel
-/// 和取消令牌，因此不会把 Workbench 或任何 egui 状态跨线程借出。
+/// 和取消令牌，因此不会把 Workbench 或任何 UI 状态跨线程借出。
 pub struct TaskManager {
     next_id: AtomicU64,
     events_tx: Sender<AppEvent>,
@@ -140,6 +154,7 @@ pub struct TaskManager {
     snapshots: BTreeMap<TaskId, TaskSnapshot>,
     controls: BTreeMap<TaskId, TaskControl>,
     ordered_queues: BTreeMap<String, Sender<OrderedTask>>,
+    wake_hook: SharedWakeHook,
 }
 
 impl Default for TaskManager {
@@ -158,6 +173,14 @@ impl TaskManager {
             snapshots: BTreeMap::new(),
             controls: BTreeMap::new(),
             ordered_queues: BTreeMap::new(),
+            wake_hook: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// 设置后台任务状态变化时的唤醒回调。
+    pub fn set_wake_hook(&self, hook: WakeHook) {
+        if let Ok(mut guard) = self.wake_hook.lock() {
+            *guard = Some(hook);
         }
     }
 
@@ -193,17 +216,19 @@ impl TaskManager {
         let (id, context) = self.register(&kind);
 
         let events = self.events_tx.clone();
+        let wake_hook = Arc::clone(&self.wake_hook);
         let work: TaskWork = Box::new(work);
         if let Err(error) = std::thread::Builder::new()
             .name(format!("app-task-{}", id.0))
             .spawn(move || {
-                run_task(id, kind, context, work, events);
+                run_task(id, kind, context, work, events, wake_hook);
             })
         {
             let _ = self.events_tx.send(AppEvent::TaskFailed {
                 id,
                 error: format!("启动后台任务失败：{error}"),
             });
+            notify_wake(&self.wake_hook);
         }
 
         id
@@ -240,7 +265,14 @@ impl TaskManager {
                 ))
                 .spawn(move || {
                     while let Ok(task) = thread_receiver.recv() {
-                        run_task(task.id, task.kind, task.context, task.work, task.events);
+                        run_task(
+                            task.id,
+                            task.kind,
+                            task.context,
+                            task.work,
+                            task.events,
+                            task.wake_hook,
+                        );
                     }
                 })
             {
@@ -248,6 +280,7 @@ impl TaskManager {
                     id,
                     error: format!("启动后台任务队列失败：{error}"),
                 });
+                notify_wake(&self.wake_hook);
                 return id;
             }
             self.ordered_queues.insert(key, sender.clone());
@@ -260,12 +293,14 @@ impl TaskManager {
             context,
             work: Box::new(work),
             events: self.events_tx.clone(),
+            wake_hook: Arc::clone(&self.wake_hook),
         };
         if sender.send(task).is_err() {
             let _ = self.events_tx.send(AppEvent::TaskFailed {
                 id,
                 error: "后台任务队列已停止".to_owned(),
             });
+            notify_wake(&self.wake_hook);
         }
         id
     }

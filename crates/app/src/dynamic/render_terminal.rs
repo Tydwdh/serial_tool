@@ -1,7 +1,7 @@
 //! 动态终端面板的 GPUI 渲染：滚动输出、提示符、单行输入与执行按钮。
 
 use super::terminal::TerminalState;
-use crate::Showcase;
+use crate::WorkbenchApp;
 use gpui::{
     AnyElement, Context, Focusable, InteractiveElement, IntoElement, MouseButton, SharedString,
     Styled, prelude::*, px,
@@ -12,7 +12,7 @@ use tool_ui::theme;
 pub(super) fn terminal_body(
     id: u64,
     terminal: &TerminalState,
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
 ) -> AnyElement {
     gpui::div()
         .flex()
@@ -26,7 +26,7 @@ pub(super) fn terminal_body(
         .into_any_element()
 }
 
-fn terminal_header(id: u64, cx: &mut Context<Showcase>) -> AnyElement {
+fn terminal_header(id: u64, cx: &mut Context<WorkbenchApp>) -> AnyElement {
     gpui::div()
         .flex()
         .items_center()
@@ -100,7 +100,11 @@ fn terminal_lines(id: u64, terminal: &TerminalState) -> AnyElement {
         .into_any_element()
 }
 
-fn terminal_input_row(id: u64, terminal: &TerminalState, cx: &mut Context<Showcase>) -> AnyElement {
+fn terminal_input_row(
+    id: u64,
+    terminal: &TerminalState,
+    cx: &mut Context<WorkbenchApp>,
+) -> AnyElement {
     let input = terminal.input.clone();
     let focus_input = terminal.input.clone();
     gpui::div()

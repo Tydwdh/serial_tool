@@ -74,12 +74,15 @@ pub struct DataBus {
     inner: Arc<Inner>,
 }
 
+type WakeHook = Arc<dyn Fn() + Send + Sync>;
+
 struct Inner {
     subscribers: Mutex<Vec<Subscriber>>,
     history: Mutex<VecDeque<Arc<Event>>>,
     next_id: AtomicU64,
     history_limit: usize,
     perf: DataBusPerfCounters,
+    wake_hook: Mutex<Option<WakeHook>>,
 }
 
 #[derive(Default)]
@@ -373,8 +376,14 @@ impl DataBus {
                 next_id: AtomicU64::new(1),
                 history_limit,
                 perf: DataBusPerfCounters::default(),
+                wake_hook: Mutex::new(None),
             }),
         }
+    }
+
+    /// 注册可选的事件发布唤醒回调；每次 `publish` 完成后在无锁状态下触发。
+    pub fn set_wake_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *self.inner.wake_hook.lock() = Some(hook);
     }
 
     /// 发布事件并返回共享句柄；全程只分配一次 `Arc`，不再复制 `Event` 负载。
@@ -447,6 +456,11 @@ impl DataBus {
             tool_core::monotonic_now_nanos().saturating_sub(started),
             Ordering::Relaxed,
         );
+
+        let wake = self.inner.wake_hook.lock().clone();
+        if let Some(hook) = wake {
+            hook();
+        }
 
         arc
     }

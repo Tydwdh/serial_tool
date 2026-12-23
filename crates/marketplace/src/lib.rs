@@ -1,13 +1,13 @@
 //! 插件市场客户端：拉取 registry.json、下载并安装插件。
 //!
-//! 复用 `tool-updater` 的安全/下载/解压能力（域白名单 + https + SHA256 + 扩展名黑名单），
-//! 避免重复引入 reqwest/tokio/zip/sha2 等大依赖。
+//! 复用 `tool-download` 的安全/下载/解压/验签能力（域白名单 + https + SHA256 + 扩展名黑名单），
+//! 不再反向依赖 `tool-updater`。
 //!
 //! 安装目标：`install_dir/<plugin_id>/`（跟随 exe，卸载干净）。
 //! 不持久化"已安装列表"——由 PluginManager::discover_roots 扫描决定。
 
 use std::path::{Path, PathBuf};
-use tool_updater as updater;
+pub use tool_download::{NetworkDiagnostics, NetworkSettings};
 
 /// 默认市场 registry URL。
 pub const DEFAULT_REGISTRY_URL: &str =
@@ -20,12 +20,32 @@ pub struct Registry {
     pub version: u32,
     pub updated: String,
     pub plugins: Vec<RegistryPlugin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+impl Registry {
+    /// 规范签名载荷：不含 `signature` 字段本身的紧凑 JSON。
+    pub fn signing_payload(&self) -> Result<Vec<u8>, String> {
+        #[derive(serde::Serialize)]
+        struct UnsignedRegistry<'a> {
+            version: u32,
+            updated: &'a str,
+            plugins: &'a [RegistryPlugin],
+        }
+        serde_json::to_vec(&UnsignedRegistry {
+            version: self.version,
+            updated: &self.updated,
+            plugins: &self.plugins,
+        })
+        .map_err(|error| format!("序列化市场签名载荷失败：{error}"))
+    }
 }
 
 /// 一次市场索引刷新结果，含实际成功的网络路径。
 pub struct RegistryFetch {
     pub registry: Registry,
-    pub network_diagnostics: tool_updater::NetworkDiagnostics,
+    pub network_diagnostics: NetworkDiagnostics,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -65,14 +85,11 @@ pub struct RegistryPlugin {
 ///
 /// 复用 updater 的多路径 HTTP 客户端（系统/自定义代理、TLS 回退、HTTP/2）。
 /// 必须在 tokio runtime 上下文中调用。
-pub async fn fetch_registry(
-    url: &str,
-    network: &tool_updater::NetworkSettings,
-) -> Result<RegistryFetch, String> {
+pub async fn fetch_registry(url: &str, network: &NetworkSettings) -> Result<RegistryFetch, String> {
     // 安全：registry 源 URL 同样要走域白名单 + https 校验（纵深防御，与 download_url 一致）。
-    updater::validate_download_url(url)?;
+    tool_download::validate_download_url(url)?;
 
-    let network_response = updater::send_update_get_with_network_settings(url, network)
+    let network_response = tool_download::send_update_get_with_network_settings(url, network)
         .await
         .map_err(|e| format!("拉取市场索引失败：{e}"))?;
     let resp = network_response.response;
@@ -85,6 +102,13 @@ pub async fn fetch_registry(
         .map_err(|e| format!("读取市场索引失败：{e}"))?;
     let registry: Registry =
         serde_json::from_str(&text).map_err(|e| format!("解析市场索引失败：{e}"))?;
+    let signing_payload = registry.signing_payload()?;
+    tool_download::verify_optional_manifest_signature(
+        option_env!("HARDWARE_WORKBENCH_MARKETPLACE_PUBLIC_KEY"),
+        &signing_payload,
+        registry.signature.as_deref(),
+        "registry.json",
+    )?;
     Ok(RegistryFetch {
         registry,
         network_diagnostics: network_response.diagnostics,
@@ -150,20 +174,20 @@ impl Drop for TempGuard {
 pub async fn install_plugin(
     entry: &RegistryPlugin,
     install_dir: &Path,
-    network: &tool_updater::NetworkSettings,
+    network: &NetworkSettings,
     on_progress: impl Fn(u64, u64),
 ) -> Result<(), String> {
     // 防止恶意 registry 用 `../` 之类 id 写到 install_dir 之外。
     validate_plugin_id(&entry.id)?;
 
     // 与 download_url 同一条安全路径：域白名单 + https。
-    updater::validate_download_url(&entry.download_url)?;
+    tool_download::validate_download_url(&entry.download_url)?;
 
     std::fs::create_dir_all(install_dir).map_err(|e| format!("创建插件目录失败：{e}"))?;
 
     // 复用通用下载：含原子 rename + 流式 SHA256，返回实际摘要。
     let tmp_zip = install_dir.join(format!("{}.download.zip", entry.id));
-    let actual_sha = updater::download_to_file_with_network_settings(
+    let actual_sha = tool_download::download_to_file_with_network_settings(
         &entry.download_url,
         &tmp_zip,
         network,
@@ -192,7 +216,7 @@ pub async fn install_plugin(
     };
 
     // 安全：解压时拒绝危险可执行扩展名（纵深防御）。
-    updater::extract_zip_filtered(&tmp_zip, &extract_dir)?;
+    tool_download::extract_zip_filtered(&tmp_zip, &extract_dir)?;
 
     let plugin_root = find_plugin_root_in_extracted(&extract_dir, &entry.id).ok_or_else(|| {
         format!(
@@ -570,16 +594,15 @@ mod tests {
     }
 
     #[test]
-    fn validate_download_url_reused_from_updater() {
-        // 复用 updater 的域白名单：github 三域通过，其他域拒绝。
+    fn validate_download_url_reused_from_download_crate() {
         assert!(
-            updater::validate_download_url(
+            tool_download::validate_download_url(
                 "https://raw.githubusercontent.com/Tydwdh/serial_tool/main/plugin-marketplace/registry.json"
             )
             .is_ok()
         );
-        assert!(updater::validate_download_url("https://evil.example.com/x.zip").is_err());
-        assert!(updater::validate_download_url("http://github.com/x.zip").is_err());
+        assert!(tool_download::validate_download_url("https://evil.example.com/x.zip").is_err());
+        assert!(tool_download::validate_download_url("http://github.com/x.zip").is_err());
     }
 
     #[test]
@@ -639,7 +662,7 @@ mod tests {
                 plugin.id
             );
             assert_eq!(
-                updater::sha256_file(&zip_path).expect("hash plugin zip"),
+                tool_download::sha256_file(&zip_path).expect("hash plugin zip"),
                 plugin.sha256,
                 "SHA256 mismatch for {}",
                 plugin.id

@@ -16,7 +16,7 @@
   `crates/application/tests/headless.rs::send_routing_dispatches_by_port_kind_and_rejects_invalid_hex`
   逐字钉住：
   `传输错误：HEX 解析失败：严格模式: "C" 规范化后为 1 个字符，必须恰为 2（偶数 hex 长度），请补0或关闭严格模式`。
-  用户可见站点：GPUI 发送器底部错误标签（`crates/app/src/sender.rs` 渲染 `SendView.error`）；
+  用户可见站点：GPUI 发送器底部错误标签（`crates/app/src/sender/mod.rs` 渲染 `SendView.error`）；
   状态栏的活错误站点只来自 DTR/RTS。
 
 ### 已关闭：预检的规则来源
@@ -78,8 +78,8 @@
 ### 已关闭：Linux clippy 的 `-D warnings` 缺口
 
 2026-12-05 关闭：自动更新链路改为 `#[cfg(not(target_os = "linux"))]` 整体编译门控
-（`crates/app/src/runtime_update.rs` 模块、`UpdatePhase`/`UpdateCheckResult`/`cached_check_result`、
-状态栏更新图标与 `WorkbenchApp::update_state` 字段），Linux 不再产生更新相关的
+（`crates/app/src/update/runtime.rs` 模块、`UpdatePhase`/`UpdateCheckResult`/`cached_check_result`、
+状态栏更新图标与 `WorkbenchApp::update` 字段），Linux 不再产生更新相关的
 dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 `--exclude hardware-workbench-app`，与 Windows 作业同样执行
 `cargo clippy --workspace --all-targets -- -D warnings`。
@@ -144,7 +144,7 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 忽略注释与字符串，把每文件 `unsafe` 行数与 `EXPECTED` 对账；新增或消失都会变红。
 当前登记 6 个文件、36 行：`transport/src/windows_native/{io,mod,probe,state}.rs`
 （Windows Overlapped IO / 句柄封装）、`updater/src/helper.rs`（Windows FFI）与
-`crates/app/src/window_chrome.rs`（自绘标题栏从最大化状态还原窗口，调用 `ShowWindow(SW_RESTORE)`）；
+`crates/app/src/app/window_chrome.rs`（自绘标题栏从最大化状态还原窗口，调用 `ShowWindow(SW_RESTORE)`）；
 `crates/ui` 无 `unsafe`。`lua_host/src/sandbox.rs` 的 2 处仅位于测试代码，不计入。
 
 ## 测试
@@ -171,7 +171,7 @@ dead_code。`.github/workflows/ci.yml` 的 `linux-deb` 已删除
 
 ### 已关闭：无 `log` logger sink
 
-2026-12-05 关闭：`crates/app/src/logging.rs` 在 `main` 启动时安装按大小轮转的文件
+2026-12-05 关闭：`crates/app/src/app/logging.rs` 在 `main` 启动时安装按大小轮转的文件
 logger（默认 `info`，环境变量 `HARDWARE_WORKBENCH_LOG` 可调），写入
 `<用户数据目录>/logs/workbench.log`，单文件上限 4 MiB、保留一份 `.1` 备份。
 GPUI 迁移后不再有每 5 秒的常驻性能诊断行；性能采集方式见

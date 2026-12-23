@@ -28,17 +28,17 @@
 
 | 项 | 状态 | 说明与证据 |
 |---|---|---|
-| `workspace.json` schema v2 | 保持 | `CONFIG_SCHEMA_VERSION = 2`；字段见 `crates/app/src/config.rs::PersistedConfig`。 |
+| `workspace.json` schema v2 | 保持 | 旧版读入兼容与迁移映射见 `crates/app/src/config/mod.rs::AppSettings` 与 `crates/app/src/config/layout.rs`。 |
 | 历史 `version` 键 | 迁移 | 仍按版本键读取；不得在升级后把旧配置当损坏文件隔离。 |
 | `custom_theme_path` → `theme_path` | 迁移 | v0 配置继续迁移；不得丢失主题。 |
 | 原子写 + `.backup` | 保持 | 先临时文件再 rename；旧文件保留 `.backup`；`workspace_save_creates_backup_before_overwrite` 钉住。 |
 | 损坏隔离 | 保持 | 解析失败时隔离为 `.corrupt-*.backup`，不静默覆盖。 |
 | 未来版本只读 | 保持 | `schema_version` 高于当前程序时只读，不写回。 |
-| 配置路径 | 保持 | 旧版 `HardwareWorkbench/workspace.json` 只读迁移；GPUI 主配置为 `HardwareWorkbench/gpui-workspace.json`。 |
+| 配置路径 | 保持 | 旧版 `HardwareWorkbench/workspace.json` 只读迁移；GPUI 共享配置为 `HardwareWorkbench/gpui-workspace.json`，并发多实例使用 `gpui-workspace.instance.<slot>.json`/`.lock` 与 `gpui-workspace.shared.lock` 隔离独占状态并对共享偏好做字段级合并（`HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖走单文件隔离模式）。 |
 | 新增可选字段 | 允许变化 | 必须 `#[serde(default)]`，旧客户端忽略未知字段。 |
 | 删除/重命名字段 | 迁移 | 必须升 schema 版本并提供迁移；不得让旧版把新配置当损坏。 |
 | 布局/主题/发送历史 | 迁移 | 现有字段继续读取；布局版本迁移保留。 |
-| 内部配置类型 | 允许变化 | `PersistedConfig` 的模块位置与序列化实现可重写，JSON 形状不变。 |
+| 内部配置类型 | 允许变化 | `AppSettings` / `LayoutState` / `InstanceConfig` 的模块位置与序列化实现可重写，JSON 形状与迁移契约不变。 |
 
 ## 3. 发布与更新
 

@@ -56,9 +56,8 @@ fn network_port_identity_cannot_collide_with_a_serial_port() {
     let descriptor = tool_platform::network_descriptor(&config);
     assert_eq!(descriptor.kind, PortKind::Network);
     assert_eq!(descriptor.label, "nexus.local:7125");
-    assert!(descriptor.authorized, "配置过的网络端点不需要额外授权");
 
-    // 浏览器串口端口用不透明 id；前缀保证两者不会撞成同一个 PortId。
+    // 网络端点用不透明 id；前缀保证两者不会撞成同一个 PortId。
     assert_ne!(descriptor.id, PortId::new(config.display_name()));
 }
 
@@ -75,23 +74,19 @@ fn network_serial_config_defaults_port_and_api_key() {
 
 #[test]
 fn network_capabilities_do_not_advertise_line_signals() {
-    // 三套能力放在同一处比较：断言的是「哪一端开了哪些位」，不是单个位的绝对值。
     let native = TransportCapabilities::NATIVE_SERIAL;
-    let web = TransportCapabilities::WEB_SERIAL;
-    let network = TransportCapabilities::WEB_NETWORK;
+    let network = TransportCapabilities::NETWORK_SERIAL;
 
     assert!(!network.set_dtr);
     assert!(!network.set_rts);
     assert!(network.connect);
     assert!(network.send);
-    assert!(!network.request_port, "网络端点不需要浏览器设备授权");
     assert!(
         !network.list_known_ports,
-        "网络端点由用户配置，不是浏览器枚举出来的"
+        "网络端点由用户配置，不是串口枚举出来的"
     );
 
-    assert!(native.set_dtr && native.set_rts && native.request_port);
-    assert!(web.set_dtr && web.send && web.connect);
+    assert!(native.set_dtr && native.set_rts && native.list_known_ports);
 }
 
 #[test]

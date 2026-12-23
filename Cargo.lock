@@ -5958,6 +5958,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tool-download"
+version = "4.0.5"
+dependencies = [
+ "log",
+ "reqwest",
+ "ring",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "zip",
+]
+
+[[package]]
 name = "tool-extension"
 version = "4.0.5"
 dependencies = [
@@ -6001,7 +6015,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tool-updater",
+ "tool-download",
 ]
 
 [[package]]
@@ -6072,15 +6086,12 @@ version = "4.0.5"
 dependencies = [
  "dirs-next",
  "log",
- "reqwest",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
- "url",
+ "tool-download",
  "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]

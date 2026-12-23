@@ -12,10 +12,8 @@
 use tool_platform::{PortId, TransportError, translate_error};
 
 const UNSUPPORTED: &str = "此平台不支持该传输能力";
-const NO_PORT_AVAILABLE: &str = "没有可用的串口（请先连接设备或申请端口）";
-const PORT_NOT_KNOWN: &str = "未知串口 serial:COM3（授权列表里没有它，请重新申请端口）";
+const PORT_NOT_KNOWN: &str = "未知串口 serial:COM3（端口列表里没有它，请刷新后重试）";
 const PORT_NOT_CONNECTED: &str = "串口 serial:COM3 未打开（可能已断开，请重连）";
-const PERMISSION_DENIED: &str = "浏览器拒绝了串口授权请求";
 
 /// `tool_transport::translate_error` 对 `QueueFull` 的那句话，逐字抄来。
 /// 它同时是本文件里 `Operation` 的载荷 —— 桌面端 `operation_error` 放进来正是这种东西。
@@ -29,11 +27,6 @@ fn all_variants() -> Vec<(&'static str, TransportError, &'static str)> {
     vec![
         ("Unsupported", TransportError::Unsupported, UNSUPPORTED),
         (
-            "NoPortAvailable",
-            TransportError::NoPortAvailable,
-            NO_PORT_AVAILABLE,
-        ),
-        (
             "PortNotKnown",
             TransportError::PortNotKnown(port()),
             PORT_NOT_KNOWN,
@@ -44,11 +37,6 @@ fn all_variants() -> Vec<(&'static str, TransportError, &'static str)> {
             PORT_NOT_CONNECTED,
         ),
         (
-            "PermissionDenied",
-            TransportError::PermissionDenied,
-            PERMISSION_DENIED,
-        ),
-        (
             "Operation",
             TransportError::Operation(QUEUE_FULL.to_owned()),
             QUEUE_FULL,
@@ -57,14 +45,12 @@ fn all_variants() -> Vec<(&'static str, TransportError, &'static str)> {
 }
 
 /// 变体名清单**刻意不写 `_ =>` 分支**：给 `TransportError` 加一个变体而忘了配中文，
-/// 这里就编译不过（而不是悄悄落进兜底文案）。这是「六个变体全覆盖」的机器形式。
+/// 这里就编译不过（而不是悄悄落进兜底文案）。这是「四个变体全覆盖」的机器形式。
 fn variant_name(err: &TransportError) -> &'static str {
     match err {
         TransportError::Unsupported => "Unsupported",
-        TransportError::NoPortAvailable => "NoPortAvailable",
         TransportError::PortNotKnown(_) => "PortNotKnown",
         TransportError::PortNotConnected(_) => "PortNotConnected",
-        TransportError::PermissionDenied => "PermissionDenied",
         TransportError::Operation(_) => "Operation",
     }
 }
@@ -80,14 +66,6 @@ fn unsupported_capability_gets_its_own_chinese_message() {
 }
 
 #[test]
-fn no_available_port_gets_its_own_chinese_message() {
-    assert_eq!(
-        translate_error(&TransportError::NoPortAvailable),
-        NO_PORT_AVAILABLE
-    );
-}
-
-#[test]
 fn unknown_port_names_itself_and_gets_its_own_chinese_message() {
     assert_eq!(
         translate_error(&TransportError::PortNotKnown(port())),
@@ -100,14 +78,6 @@ fn unconnected_port_gets_the_same_words_transport_uses_for_a_closed_port() {
     assert_eq!(
         translate_error(&TransportError::PortNotConnected(port())),
         PORT_NOT_CONNECTED
-    );
-}
-
-#[test]
-fn browser_permission_denial_gets_its_own_chinese_message() {
-    assert_eq!(
-        translate_error(&TransportError::PermissionDenied),
-        PERMISSION_DENIED
     );
 }
 

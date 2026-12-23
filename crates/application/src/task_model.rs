@@ -28,7 +28,6 @@ pub enum TaskState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskKind {
     RefreshPorts,
-    RequestPort,
     ConnectSerial,
     ConnectNetwork,
     ReconnectSerial,
@@ -55,7 +54,6 @@ impl TaskKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RefreshPorts => "refresh_ports",
-            Self::RequestPort => "request_port",
             Self::ConnectSerial => "connect_serial",
             Self::ConnectNetwork => "connect_network",
             Self::ReconnectSerial => "reconnect_serial",
@@ -82,7 +80,6 @@ impl TaskKind {
     pub fn from_name(value: &str) -> Option<Self> {
         Some(match value {
             "refresh_ports" => Self::RefreshPorts,
-            "request_port" => Self::RequestPort,
             "connect_serial" => Self::ConnectSerial,
             "connect_network" => Self::ConnectNetwork,
             "reconnect_serial" => Self::ReconnectSerial,

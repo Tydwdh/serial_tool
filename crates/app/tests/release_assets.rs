@@ -20,7 +20,7 @@ fn read(relative: &str) -> String {
 
 #[test]
 fn bundled_fonts_are_shipped_by_every_package_channel() {
-    let loader = read("crates/app/src/fonts.rs");
+    let loader = read("crates/app/src/app/fonts.rs");
     let windows_package = read("package.bat");
     let linux_package = read("installer/linux/build-deb.sh");
     for font in ["JetBrainsMonoNerdFontMono-Regular.ttf", "NotoSansSC-VF.ttf"] {
@@ -71,6 +71,9 @@ fn windows_uninstaller_removes_gpui_and_legacy_user_data() {
     for entry in [
         r#"{userappdata}\HardwareWorkbench\gpui-workspace.json"#,
         r#"{userappdata}\HardwareWorkbench\gpui-workspace.json.backup"#,
+        r#"{userappdata}\HardwareWorkbench\gpui-workspace.instance.*.json"#,
+        r#"{userappdata}\HardwareWorkbench\gpui-workspace.instance.*.lock"#,
+        r#"{userappdata}\HardwareWorkbench\gpui-workspace.shared.lock"#,
         r#"{userappdata}\HardwareWorkbench\*.corrupt-*.backup"#,
         r#"{userappdata}\hardware-workbench"#,
         r#"{app}\plugins"#,

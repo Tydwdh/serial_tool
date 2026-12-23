@@ -91,6 +91,11 @@ jobs:
       - name: Pressure gates
         run: cargo test -p tool-databus -- --ignored
 
+      - name: Documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
       - name: Verify release metadata
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -159,6 +164,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgl1-mesa-dev \
+            libgl1-mesa-dri \
             libssl-dev \
             libudev-dev \
             libwayland-dev \
@@ -172,7 +178,9 @@ jobs:
             libxcb-xfixes0-dev \
             libxkbcommon-x11-dev \
             libvulkan-dev \
-            pkg-config
+            mesa-vulkan-drivers \
+            pkg-config \
+            xvfb
 
       - name: Linux cargo check
         run: cargo check --workspace
@@ -187,6 +195,11 @@ jobs:
         run: |
           rustc scripts/quality_metrics.rs -o target/quality_metrics
           ./target/quality_metrics --check
+
+      - name: Linux documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
 
       - name: Build Ubuntu package
         run: bash ./installer/linux/build-deb.sh
@@ -214,6 +227,18 @@ jobs:
           test -f "$resource_dir/NotoSansSC-VF.ttf"
           ! ldd "$binary" | grep -F 'not found'
           test "$(dpkg -L "$package" | grep -Fx "$desktop")" = "$desktop"
+          smoke_dir="$(mktemp -d)"
+          set +e
+          XDG_CONFIG_HOME="$smoke_dir/cfg" \
+            XDG_DATA_HOME="$smoke_dir/data" \
+            WAYLAND_DISPLAY= \
+            xvfb-run -a -s "-screen 0 1280x800x24" -- timeout -k 2s 5s "$binary" </dev/null >/dev/null 2>&1
+          smoke_status=$?
+          set -e
+          test "$smoke_status" -eq 124 -o "$smoke_status" -eq 0
+          grep -F 'bundled font loaded: NotoSansSC-VF.ttf' "$smoke_dir/data/HardwareWorkbench/logs/workbench.log"
+          grep -F 'bundled font loaded: JetBrainsMonoNerdFontMono-Regular.ttf' "$smoke_dir/data/HardwareWorkbench/logs/workbench.log"
+          rm -rf "$smoke_dir"
           sudo apt-get remove -y "$package"
 
       - name: Generate Linux checksum

@@ -197,12 +197,12 @@ sudo usermod -aG dialout $USER
 | 用途 | Windows（便携 / 安装器） | Ubuntu `.deb` | 依据 |
 |------|--------------------------|----------------|------|
 | 程序与只读资源 | 便携：解压目录；安装器：`%LOCALAPPDATA%\Programs\HardwareWorkbench` | `/usr/lib/hardware-workbench/` | `hardware-workbench-app.iss:16` |
-| 主配置 | `%APPDATA%\HardwareWorkbench\gpui-workspace.json` | `~/.config/HardwareWorkbench/gpui-workspace.json` | `crates/app/src/layout.rs` |
-| 插件配置 | `%APPDATA%\HardwareWorkbench\plugin-config\` | `~/.config/HardwareWorkbench/plugin-config/` | `crates/app/src/config.rs` |
-| 用户数据根 | 安装目录（Windows 取 exe 所在目录） | `~/.local/share/HardwareWorkbench/` | `crates/app/src/config.rs` |
-| 插件 | 用户数据根 `plugins\` | 用户数据根 `plugins/` | `config.rs::user_plugins_dir` |
-| 主题 | 用户数据根 `themes\` | 用户数据根 `themes/` | `config.rs::user_themes_dir` |
-| 运行日志 | 用户数据根 `logs\workbench.log` | 用户数据根 `logs/workbench.log` | `crates/app/src/logging.rs` |
+| 主配置 | `%APPDATA%\HardwareWorkbench\gpui-workspace.json`（多实例附加 `gpui-workspace.instance.<slot>.json`） | `~/.config/HardwareWorkbench/gpui-workspace.json` | `crates/app/src/config/layout.rs`、`crates/app/src/config/instances.rs` |
+| 插件配置 | `%APPDATA%\HardwareWorkbench\plugin-config\` | `~/.config/HardwareWorkbench/plugin-config/` | `crates/app/src/config/mod.rs` |
+| 用户数据根 | 安装目录（Windows 取 exe 所在目录） | `~/.local/share/HardwareWorkbench/` | `crates/app/src/config/mod.rs` |
+| 插件 | 用户数据根 `plugins\` | 用户数据根 `plugins/` | `crates/app/src/config/mod.rs::user_plugins_dir` |
+| 主题 | 用户数据根 `themes\` | 用户数据根 `themes/` | `crates/app/src/config/mod.rs::user_themes_dir` |
+| 运行日志 | 用户数据根 `logs\workbench.log` | 用户数据根 `logs/workbench.log` | `crates/app/src/app/logging.rs` |
 | 更新下载与清单 | `%APPDATA%\HardwareWorkbench\update\` | `~/.config/HardwareWorkbench/update/` | `crates/updater/src/lib.rs:415` |
 | 更新 helper 日志 | `%APPDATA%\HardwareWorkbench\updater\` | `~/.config/HardwareWorkbench/updater/` | `crates/updater/src/lib.rs:437` |
 | 旧版 eframe 窗口/记忆（仅遗留） | `%APPDATA%\hardware-workbench\` | `~/.local/share/hardware-workbench/` | 升级卸载兼容清理 |

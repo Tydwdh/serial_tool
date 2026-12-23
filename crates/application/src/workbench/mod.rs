@@ -125,6 +125,15 @@ impl Workbench {
     ) {
         self.transport.set_repaint_waker(waker);
     }
+
+    /// 统一注册底层唤醒回调（传输 RX/TX + 后台任务事件 + 总线发布）。
+    pub fn set_wake_hook(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.bus.set_wake_hook(std::sync::Arc::clone(&hook));
+        self.tasks.set_wake_hook(std::sync::Arc::clone(&hook));
+        let transport_waker: std::sync::Arc<dyn tool_transport::RepaintWaker> =
+            std::sync::Arc::new(move || hook());
+        self.transport.set_repaint_waker(transport_waker);
+    }
 }
 
 fn pending(task_id: TaskId, message: impl Into<String>) -> CommandOutcome {

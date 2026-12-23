@@ -80,25 +80,10 @@ impl TransportBackend for TransportManager {
                             kind: PortKind::Serial,
                             vendor_id: None,
                             product_id: None,
-                            authorized: true,
                         })
                         .collect()
                 })
                 .map_err(operation_error)
-        })
-    }
-
-    fn request_port(&self) -> TransportFuture<PortDescriptor> {
-        // Native has no permission prompt. The closest equivalent is choosing
-        // the first currently known port; desktop UI normally exposes the
-        // complete list separately.
-        let future = self.list_known_ports();
-        Box::pin(async move {
-            future
-                .await?
-                .into_iter()
-                .next()
-                .ok_or(TransportError::NoPortAvailable)
         })
     }
 

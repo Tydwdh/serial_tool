@@ -2009,7 +2009,6 @@ fn leaked_english_frame(words: &str) -> Option<(&'static str, &'static str)> {
         ("PortNotOpen 原文", "port '"),
         ("Io 原文", "io error:"),
         ("Serial 原文", "serial error:"),
-        ("NoPortAvailable 原文", "no authorized serial port"),
     ]
     .into_iter()
     .find(|(_, frame)| words.contains(frame))
@@ -2284,50 +2283,42 @@ fn toggling_dtr_or_rts_on_a_port_that_was_never_opened_reads_in_chinese() {
     }
 }
 
-/// `Workbench::spawn_refresh_ports` 与 `spawn_request_port` 的两条失败出口。
+/// `Workbench::spawn_refresh_ports` 的失败出口守卫。
 ///
-/// **这两格在有串口的机器上是空跑的**（本机实测两个任务都 Completed），它们是
-/// 「驱动不出失败」那条注释的落地：`request_port` 的 `NoPortAvailable` 需要一台一个
-/// 串口都没有的机器，`list_known_ports` 需要 OS 枚举真的报错。真到了那种机器上，
-/// 退回 `to_string()` 的泄漏是一整句英文（`no authorized serial port is available`、
-/// `transport operation failed: …`），所以这层守卫值得留；逐字中文在
-/// `crates/platform/tests/transport_error_wording.rs`。
+/// 在有串口的机器上该任务通常会直接 `Completed`；真失败时不得把 `tool_platform`
+/// 英文 `Display` 原样漏给用户。
 #[test]
-fn refreshing_and_requesting_ports_do_not_leak_the_platform_display_frame() {
+fn refreshing_ports_does_not_leak_the_platform_display_frame() {
     let bus = DataBus::new();
     let mut wb = Workbench::new(bus);
 
-    for (kind, command) in [
-        ("refresh_ports", AppCommand::RefreshPorts),
-        ("request_port", AppCommand::RequestPort),
-    ] {
-        let task = expect_pending(&mut wb, command);
-        assert_eq!(
-            task_kind(&wb, task).as_deref(),
-            Some(kind),
-            "命令必须落到 {kind} 任务本身，否则下面测的不是那条出口"
-        );
-        let ended = tick_until(&mut wb, Duration::from_secs(10), |wb| {
-            matches!(
-                task_state(wb, task),
-                Some(TaskState::Completed | TaskState::Failed)
-            )
-        });
-        assert!(
-            ended,
-            "{kind} 任务必须在 10s 内结束，实际: {:?}",
-            task_state(&wb, task)
-        );
-        if task_state(&wb, task) == Some(TaskState::Failed) {
-            let words = task_message(&wb, task).expect("任务快照必须带着失败原文");
-            if let Some((name, frame)) = leaked_english_frame(&words) {
-                panic!("{kind} 把英文 Display（{name} = {frame:?}）当成了用户文案：{words:?}");
-            }
-            assert!(
-                reads_as_chinese(&words),
-                "{kind} 失败时用户看到的那句必须带中文框架，实际: {words:?}"
-            );
+    let (kind, command) = ("refresh_ports", AppCommand::RefreshPorts);
+    let task = expect_pending(&mut wb, command);
+    assert_eq!(
+        task_kind(&wb, task).as_deref(),
+        Some(kind),
+        "命令必须落到 {kind} 任务本身，否则下面测的不是那条出口"
+    );
+    let ended = tick_until(&mut wb, Duration::from_secs(10), |wb| {
+        matches!(
+            task_state(wb, task),
+            Some(TaskState::Completed | TaskState::Failed)
+        )
+    });
+    assert!(
+        ended,
+        "{kind} 任务必须在 10s 内结束，实际: {:?}",
+        task_state(&wb, task)
+    );
+    if task_state(&wb, task) == Some(TaskState::Failed) {
+        let words = task_message(&wb, task).expect("任务快照必须带着失败原文");
+        if let Some((name, frame)) = leaked_english_frame(&words) {
+            panic!("{kind} 把英文 Display（{name} = {frame:?}）当成了用户文案：{words:?}");
         }
+        assert!(
+            reads_as_chinese(&words),
+            "{kind} 失败时用户看到的那句必须带中文框架，实际: {words:?}"
+        );
     }
 }
 

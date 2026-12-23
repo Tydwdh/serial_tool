@@ -1,0 +1,24 @@
+[package]
+name = "tool-download"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tool_download"
+path = "src/lib.rs"
+
+[dependencies]
+log.workspace = true
+reqwest = { version = "0.12", features = ["json", "native-tls", "rustls-tls-webpki-roots", "system-proxy"], default-features = false }
+ring = "0.17"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt", "time"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

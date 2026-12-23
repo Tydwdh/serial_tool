@@ -58,6 +58,10 @@ Type: files; Name: "{userappdata}\HardwareWorkbench\workspace.json"
 Type: files; Name: "{userappdata}\HardwareWorkbench\workspace.json.backup"
 Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.json"
 Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.json.backup"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.instance.*.json"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.instance.*.json.backup"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.instance.*.lock"
+Type: files; Name: "{userappdata}\HardwareWorkbench\gpui-workspace.shared.lock"
 Type: files; Name: "{userappdata}\HardwareWorkbench\*.tmp"
 ; 解析失败被隔离的配置副本，文件名形如 workspace.json.corrupt-1727….backup。
 ; 上面精确/通配模式都匹配不到它，留着会让 HardwareWorkbench 目录非空、dirifempty 失效。

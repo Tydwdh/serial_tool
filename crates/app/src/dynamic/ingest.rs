@@ -1,13 +1,38 @@
-use super::*;
+use std::collections::{BTreeMap, HashMap};
+
+use gpui::{AppContext, Context, px};
+use serde_json::{Map, Value};
+use tool_core::{Event, Payload, topics};
+use tool_databus::TopicFilter;
+use tool_ui::TextInput;
+
+use super::schema::{DynamicFieldKind, parse_fields};
+use super::terminal::TerminalState;
+use super::{
+    AttitudeState, ChartState, DynamicKind, DynamicPanel, DynamicPanels, DynamicTick, FieldOp,
+    FormState, GaugeState, MAX_TABLE_ROWS, SUB_CAP, TableOp, TableState, UI_EVENT_DRAIN,
+    ingest_attitude, ingest_chart, ingest_gauge, panel_hash, parse_columns, parse_zones,
+    publish_form_changed, typed_field_value, value_text,
+};
+use crate::WorkbenchApp;
 
 impl DynamicPanels {
-    pub(super) fn ingest_ui_events(&mut self, cx: &mut Context<Showcase>, tick: &mut DynamicTick) {
+    pub(super) fn ingest_ui_events(
+        &mut self,
+        cx: &mut Context<WorkbenchApp>,
+        tick: &mut DynamicTick,
+    ) {
         for event in self.ui_sub.drain_limited(UI_EVENT_DRAIN) {
             self.apply_ui_event(event, cx, tick);
         }
     }
 
-    fn apply_ui_event(&mut self, event: Event, cx: &mut Context<Showcase>, tick: &mut DynamicTick) {
+    fn apply_ui_event(
+        &mut self,
+        event: Event,
+        cx: &mut Context<WorkbenchApp>,
+        tick: &mut DynamicTick,
+    ) {
         let topic = event.topic.clone();
         if let Some(op) = table_op_for_topic(&topic) {
             tick.changed |= self.apply_table(event, op);
@@ -47,7 +72,7 @@ impl DynamicPanels {
     fn handle_create_event(
         &mut self,
         event: Event,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
         tick: &mut DynamicTick,
     ) {
         match self.create_from_event(event, cx) {
@@ -85,7 +110,7 @@ impl DynamicPanels {
     pub(super) fn create_from_event(
         &mut self,
         event: Event,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> Result<Option<(String, u64)>, String> {
         let source = event.source.clone();
         let Payload::Json(value) = event.payload else {
@@ -128,7 +153,7 @@ impl DynamicPanels {
     pub(super) fn build_kind(
         &self,
         object: &Map<String, Value>,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> Result<DynamicKind, String> {
         let kind = object
             .get("kind")
@@ -164,7 +189,7 @@ impl DynamicPanels {
     fn build_form_kind(
         &self,
         object: &Map<String, Value>,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> Result<DynamicKind, String> {
         let fields = parse_fields(object.get("fields"))?;
         let auto_apply = object
@@ -177,6 +202,7 @@ impl DynamicPanels {
             .unwrap_or(true);
         let mut inputs = HashMap::new();
         let mut cache = HashMap::new();
+        let mut subscriptions = Vec::new();
         for field in &fields {
             if matches!(
                 field.kind,
@@ -193,6 +219,10 @@ impl DynamicPanels {
                         TextInput::new(label.clone(), initial.clone(), cx).font_size(px(11.5));
                     if multiline { input.multiline() } else { input }
                 });
+                subscriptions.push(cx.observe(&entity, |this, _, cx| {
+                    this.wake.notify();
+                    cx.notify();
+                }));
                 inputs.insert(field.id.clone(), entity);
                 cache.insert(field.id.clone(), initial);
             }
@@ -203,13 +233,14 @@ impl DynamicPanels {
             show_apply,
             inputs,
             input_cache: cache,
+            _subscriptions: subscriptions,
         }))
     }
 
     fn build_terminal_kind(
         &self,
         object: &Map<String, Value>,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> DynamicKind {
         let prompt = object
             .get("prompt")
@@ -224,7 +255,11 @@ impl DynamicPanels {
                 .submit_on_enter()
                 .history_navigation()
         });
-        DynamicKind::Terminal(TerminalState::new(prompt, input))
+        let sub = cx.observe(&input, |this, _, cx| {
+            this.wake.notify();
+            cx.notify();
+        });
+        DynamicKind::Terminal(TerminalState::new(prompt, input, vec![sub]))
     }
 
     fn build_attitude_kind(&self, object: &Map<String, Value>) -> DynamicKind {
@@ -289,7 +324,7 @@ impl DynamicPanels {
         &mut self,
         event: Event,
         op: FieldOp,
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> bool {
         let source = event.source.clone();
         let Payload::Json(value) = event.payload else {
@@ -359,7 +394,11 @@ impl DynamicPanels {
         result
     }
 
-    pub(super) fn apply_values_update(&mut self, event: Event, cx: &mut Context<Showcase>) -> bool {
+    pub(super) fn apply_values_update(
+        &mut self,
+        event: Event,
+        cx: &mut Context<WorkbenchApp>,
+    ) -> bool {
         let source = event.source.clone();
         let Payload::Json(value) = event.payload else {
             return false;
@@ -570,7 +609,7 @@ impl DynamicPanels {
         changed
     }
 
-    pub(super) fn sync_form_inputs(&mut self, cx: &mut Context<Showcase>) -> bool {
+    pub(super) fn sync_form_inputs(&mut self, cx: &mut Context<WorkbenchApp>) -> bool {
         let mut changed = false;
         let mut publish = Vec::new();
         for panel in self.panels.values_mut() {

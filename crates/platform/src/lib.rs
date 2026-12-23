@@ -45,8 +45,6 @@ pub struct PortDescriptor {
     pub kind: PortKind,
     pub vendor_id: Option<u16>,
     pub product_id: Option<u16>,
-    /// Whether the browser has already granted access to this port.
-    pub authorized: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +70,6 @@ pub fn network_descriptor(config: &NetworkSerialConfig) -> PortDescriptor {
         kind: PortKind::Network,
         vendor_id: None,
         product_id: None,
-        authorized: true,
     }
 }
 
@@ -109,7 +106,6 @@ pub enum SerialParity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportCapabilities {
     pub list_known_ports: bool,
-    pub request_port: bool,
     pub connect: bool,
     pub disconnect: bool,
     pub send: bool,
@@ -120,7 +116,6 @@ pub struct TransportCapabilities {
 impl TransportCapabilities {
     pub const NATIVE_SERIAL: Self = Self {
         list_known_ports: true,
-        request_port: true,
         connect: true,
         disconnect: true,
         send: true,
@@ -128,19 +123,8 @@ impl TransportCapabilities {
         set_rts: true,
     };
 
-    pub const WEB_SERIAL: Self = Self {
-        list_known_ports: true,
-        request_port: true,
-        connect: true,
-        disconnect: true,
-        send: true,
-        set_dtr: true,
-        set_rts: true,
-    };
-
-    pub const WEB_NETWORK: Self = Self {
+    pub const NETWORK_SERIAL: Self = Self {
         list_known_ports: false,
-        request_port: false,
         connect: true,
         disconnect: true,
         send: true,
@@ -153,14 +137,10 @@ impl TransportCapabilities {
 pub enum TransportError {
     #[error("transport capability is not supported on this platform")]
     Unsupported,
-    #[error("no authorized serial port is available")]
-    NoPortAvailable,
     #[error("port is not known: {0}")]
     PortNotKnown(PortId),
     #[error("port is not connected: {0}")]
     PortNotConnected(PortId),
-    #[error("browser denied the serial port request")]
-    PermissionDenied,
     #[error("transport operation failed: {0}")]
     Operation(String),
 }
@@ -185,15 +165,13 @@ pub type TransportFuture<T> = Pin<Box<dyn Future<Output = TransportResult<T>> + 
 pub fn translate_error(err: &TransportError) -> String {
     match err {
         TransportError::Unsupported => "此平台不支持该传输能力".into(),
-        TransportError::NoPortAvailable => "没有可用的串口（请先连接设备或申请端口）".into(),
         TransportError::PortNotKnown(port) => {
-            format!("未知串口 {port}（授权列表里没有它，请重新申请端口）")
+            format!("未知串口 {port}（端口列表里没有它，请刷新后重试）")
         }
         // 与 `tool_transport::translate_error` 的 `PortNotOpen` 逐字相同。
         TransportError::PortNotConnected(port) => {
             format!("串口 {port} 未打开（可能已断开，请重连）")
         }
-        TransportError::PermissionDenied => "浏览器拒绝了串口授权请求".into(),
         TransportError::Operation(detail) => detail.clone(),
     }
 }
@@ -245,7 +223,6 @@ pub fn serial_tx_event(port: &PortId, bytes: Vec<u8>) -> tool_core::Event {
 pub trait TransportBackend: Clone + 'static {
     fn capabilities(&self) -> TransportCapabilities;
     fn list_known_ports(&self) -> TransportFuture<Vec<PortDescriptor>>;
-    fn request_port(&self) -> TransportFuture<PortDescriptor>;
     fn connect(&self, port: PortId, settings: SerialSettings) -> TransportFuture<()>;
     fn disconnect(&self, port: PortId) -> TransportFuture<()>;
     fn send(&self, port: PortId, bytes: Vec<u8>) -> TransportFuture<()>;

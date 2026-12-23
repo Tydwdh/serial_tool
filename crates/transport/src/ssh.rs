@@ -51,17 +51,25 @@ impl Write for SerialWriter {
 
 impl SshTerminalSession {
     pub fn spawn(config: &SshSerialConfig, rows: u16, cols: u16) -> Result<Self, String> {
+        Self::spawn_with_wake(config, rows, cols, None)
+    }
+
+    pub fn spawn_with_wake(
+        config: &SshSerialConfig,
+        rows: u16,
+        cols: u16,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, String> {
         config.validate()?;
         if config.is_serial() {
-            return Self::spawn_serial_console(config, rows, cols);
+            return Self::spawn_serial_console(config, wake);
         }
-        Self::spawn_with_program(config, default_ssh_program(), Vec::new(), rows, cols)
+        Self::spawn_with_program(config, default_ssh_program(), Vec::new(), rows, cols, wake)
     }
 
     fn spawn_serial_console(
         config: &SshSerialConfig,
-        _rows: u16,
-        _cols: u16,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
         let port_name = config.serial_port.trim();
         let mut port = serialport::new(port_name, config.serial_baud_rate)
@@ -71,53 +79,16 @@ impl SshTerminalSession {
             .timeout(Duration::from_millis(20))
             .open()
             .map_err(|error| format!("打开串口控制台 {port_name} 失败：{error}"))?;
-        let mut reader = port
+        let reader = port
             .try_clone()
             .map_err(|error| format!("克隆串口控制台 {port_name} 失败：{error}"))?;
-        // 串口控制台设备可能已经停在 login: 但不再重新输出提示符；发送一个
-        // 回车唤醒当前行，让登录提示立即出现在内嵌终端中。
         let _ = port.write_all(b"\r");
         let _ = port.flush();
         let (output_tx, output_rx) = std::sync::mpsc::channel();
         let _ = output_tx.send(SshTerminalEvent::Connected);
+        notify_wake(&wake);
         let stop = Arc::new(AtomicBool::new(false));
-        let reader_stop = Arc::clone(&stop);
-        let reader_join = thread::spawn(move || {
-            let mut buffer = [0_u8; 4096];
-            loop {
-                if reader_stop.load(Ordering::Acquire) {
-                    break;
-                }
-                match reader.read(&mut buffer) {
-                    Ok(0) => thread::sleep(Duration::from_millis(10)),
-                    Ok(size) => {
-                        if output_tx
-                            .send(SshTerminalEvent::Output(buffer[..size].to_vec()))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::TimedOut
-                                | std::io::ErrorKind::WouldBlock
-                                | std::io::ErrorKind::Interrupted
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(error) => {
-                        let _ = output_tx.send(SshTerminalEvent::Closed {
-                            detail: format!("串口读取失败：{error}"),
-                            success: false,
-                        });
-                        break;
-                    }
-                }
-            }
-        });
+        let reader_join = spawn_serial_reader(reader, Arc::clone(&stop), output_tx, wake);
         Ok(Self {
             output_rx,
             writer: Arc::new(Mutex::new(Some(Box::new(SerialWriter(port))))),
@@ -135,14 +106,15 @@ impl SshTerminalSession {
         base_args: Vec<OsString>,
         rows: u16,
         cols: u16,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
         config.validate()?;
         let (master, child, reader, writer) = spawn_pty(program, base_args, config, rows, cols)?;
         let (output_tx, output_rx) = std::sync::mpsc::channel();
         let child = Arc::new(Mutex::new(child));
         let stop = Arc::new(AtomicBool::new(false));
-        let reader_join = spawn_reader(reader, output_tx.clone());
-        let waiter_join = spawn_waiter(Arc::clone(&child), Arc::clone(&stop), output_tx);
+        let reader_join = spawn_reader(reader, output_tx.clone(), wake.clone());
+        let waiter_join = spawn_waiter(Arc::clone(&child), Arc::clone(&stop), output_tx, wake);
         Ok(Self {
             output_rx,
             writer: Arc::new(Mutex::new(Some(writer))),
@@ -250,9 +222,62 @@ fn spawn_pty(
     Ok((pair.master, child, reader, writer))
 }
 
+fn notify_wake(wake: &Option<Arc<dyn Fn() + Send + Sync>>) {
+    if let Some(wake) = wake.as_ref() {
+        wake();
+    }
+}
+
+fn spawn_serial_reader(
+    mut reader: Box<dyn serialport::SerialPort>,
+    stop: Arc<AtomicBool>,
+    output_tx: std::sync::mpsc::Sender<SshTerminalEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        loop {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            match reader.read(&mut buffer) {
+                Ok(0) => thread::sleep(Duration::from_millis(10)),
+                Ok(size) => {
+                    if output_tx
+                        .send(SshTerminalEvent::Output(buffer[..size].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    notify_wake(&wake);
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => {
+                    let _ = output_tx.send(SshTerminalEvent::Closed {
+                        detail: format!("串口读取失败：{error}"),
+                        success: false,
+                    });
+                    notify_wake(&wake);
+                    break;
+                }
+            }
+        }
+    })
+}
+
 fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     output_tx: std::sync::mpsc::Sender<SshTerminalEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
@@ -266,11 +291,13 @@ fn spawn_reader(
                     {
                         break;
                     }
+                    notify_wake(&wake);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
+        notify_wake(&wake);
     })
 }
 
@@ -278,6 +305,7 @@ fn spawn_waiter(
     child: Arc<Mutex<Box<dyn portable_pty::Child + Send + Sync>>>,
     stop: Arc<AtomicBool>,
     output_tx: std::sync::mpsc::Sender<SshTerminalEvent>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let started = Instant::now();
@@ -299,11 +327,13 @@ fn spawn_waiter(
                     detail,
                     success: status.success(),
                 });
+                notify_wake(&wake);
                 break;
             }
             if !announced && started.elapsed() >= Duration::from_millis(250) {
                 announced = true;
                 let _ = output_tx.send(SshTerminalEvent::Connected);
+                notify_wake(&wake);
             }
             thread::sleep(Duration::from_millis(20));
         }
@@ -512,6 +542,7 @@ mod tests {
             ],
             24,
             80,
+            None,
         )
         .unwrap();
         session.resize(30, 100).unwrap();

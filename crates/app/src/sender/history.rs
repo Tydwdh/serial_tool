@@ -1,7 +1,20 @@
 //! 发送历史悬浮菜单：Apple 风格的分组浮层、过滤框、可滚动条目与两步清空。
 
-use crate::*;
-use gpui::point;
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, Bounds, Context, Focusable, FontWeight, IntoElement, MouseButton, ParentElement,
+    Role, Styled, Window, div, point, prelude::*, px,
+};
+use tool_ui::icons;
+use tool_ui::icons::icon;
+use tool_ui::theme::{
+    ACCENT, BORDER_SUBTLE, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+
+use crate::WorkbenchApp;
+use crate::app::helpers::{fade_in_element, tooltip_view};
+use crate::terminal::search::SearchQuery;
 
 const HISTORY_POPUP_WIDTH: f32 = 384.0;
 const HISTORY_ROW_HEIGHT: f32 = 34.0;
@@ -31,7 +44,7 @@ fn history_popup_metrics(viewport_height: f32, sender_top: f32, sender_height: f
     )
 }
 
-impl Showcase {
+impl WorkbenchApp {
     pub(crate) fn sender_history_popup(
         &self,
         window: &mut Window,
@@ -95,7 +108,7 @@ impl Showcase {
     }
 
     pub(crate) fn history_entries(&self, cx: &Context<Self>) -> Vec<String> {
-        let query = search::SearchQuery::new(self.sender_history_search.read(cx).value(), false);
+        let query = SearchQuery::new(self.sender_history_search.read(cx).value(), false);
         self.settings
             .send_history
             .iter()

@@ -42,6 +42,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
 cargo test -p tool-databus -- --ignored
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 ```
 
@@ -65,16 +66,16 @@ git push origin v4.0.5
 
 | 作业 | Runner | 作用 |
 |------|--------|------|
-| `test`（Test & Lint） | `windows-latest` | 格式、clippy、质量指标、测试、压力门禁；标签上再打包并构建安装器 |
-| `linux-deb`（Ubuntu .deb） | `ubuntu-22.04` | Linux 检查/测试，构建 `.deb` 并安装冒烟 |
+| `test`（Test & Lint） | `windows-latest` | 格式、clippy、质量指标、文档、测试、压力门禁；标签上再打包并构建安装器 |
+| `linux-deb`（Ubuntu .deb） | `ubuntu-22.04` | Linux 检查/文档/测试，构建 `.deb` 并通过 `xvfb-run` 无头启动冒烟 |
 | `audit`（Dependency audit） | `ubuntu-latest` | `rustsec/audit-check`；只忽略 E1 两条 advisory |
 | `release`（GitHub Release） | `windows-latest` | 仅在标签上运行，依赖前三个作业 |
 
 ### `test`
 
 始终执行：`cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
-质量指标 `./target/quality_metrics --check`、`cargo test --workspace --all-targets`、压力门禁
-`cargo test -p tool-databus -- --ignored`，以及
+质量指标 `./target/quality_metrics --check`、`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`、
+`cargo test --workspace --all-targets`、压力门禁 `cargo test -p tool-databus -- --ignored`，以及
 `scripts/generate-update-json.ps1` 的 1 MiB 合成产物正/负用例。
 
 推送 `v*` 标签时追加：
@@ -88,12 +89,13 @@ git push origin v4.0.5
 
 ### `linux-deb`
 
-安装 `libgl1-mesa-dev`、`libssl-dev`、`libudev-dev`、`libwayland-dev`、`libx11-dev`、
-`libxkbcommon-dev`、`pkg-config`，然后 `cargo check --workspace`、全 workspace
-`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --all-targets`。
+安装 `libgl1-mesa-dev`、`libgl1-mesa-dri`、`libssl-dev`、`libudev-dev`、`libwayland-dev`、`libx11-dev`、
+`libxkbcommon-dev`、`pkg-config`、`mesa-vulkan-drivers`、`xvfb` 等构建与无头运行库，然后 `cargo check --workspace`、全 workspace
+`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --all-targets` 与
+`RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`。
 
-随后构建 `.deb`（`bash ./installer/linux/build-deb.sh`），校验包元数据，并在
-`/usr/lib/hardware-workbench/`、桌面项、图标与字体上做安装冒烟；标签上再生成
+随后构建 `.deb`（`bash ./installer/linux/build-deb.sh`），校验包元数据，在
+`/usr/lib/hardware-workbench/`、桌面项、图标与字体上做安装检查，并通过 `xvfb-run` 启动已安装二进制验证无头启动与随包字体加载；标签上再生成
 `dist/SHA256SUMS-linux.txt` 并上传 `hardware-workbench-linux` artifact。
 
 ### `audit`
@@ -129,8 +131,11 @@ git push origin v4.0.5
 | `changelog` | 否 | 该版本 CHANGELOG 的 `- ` 条目 |
 
 `sha256` 为**必填**：缺失或不满足 64 位十六进制时，客户端直接拒绝并报「解析更新信息失败：…」，
-不会静默接受（`crates/updater/src/update_info.rs:30`、`:57`）。下载流哈希与外置固定值一致前不
-落最终名，apply 前再与磁盘文件比对一次。当前**没有代码签名**，信任根是 GitHub 仓库写权限 + TLS。
+不会静默接受（`crates/updater/src/update_info.rs`）。下载流哈希与外置固定值一致前不
+落最终名，apply 前再与磁盘文件比对一次。`crates/download/src/signing.rs` 额外提供可选
+`signature` 字段的 Ed25519 验签（分别由编译期 `HARDWARE_WORKBENCH_UPDATE_PUBLIC_KEY` 与
+`HARDWARE_WORKBENCH_MARKETPLACE_PUBLIC_KEY` 控制是否强制验签）；默认构建未配置公钥时，信任根仍为
+GitHub 仓库写权限 + TLS 域白名单 + pinned SHA256。当前无 Windows/macOS 代码签名。
 
 发布作业调用 `scripts/generate-update-json.ps1` 写入摘要，并做双重校核：
 

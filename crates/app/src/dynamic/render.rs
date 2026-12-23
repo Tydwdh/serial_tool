@@ -2,7 +2,7 @@
 
 use super::schema::{DynamicField, DynamicFieldKind};
 use super::{DynamicKind, DynamicPanels, FormState, value_text};
-use crate::Showcase;
+use crate::WorkbenchApp;
 use gpui::{
     AnyElement, Context, Entity, Focusable, InteractiveElement, IntoElement, SharedString, Styled,
     prelude::*, px, relative,
@@ -20,7 +20,7 @@ impl DynamicPanels {
         &self,
         id: u64,
         ports: &[String],
-        cx: &mut Context<Showcase>,
+        cx: &mut Context<WorkbenchApp>,
     ) -> AnyElement {
         let Some(panel) = self.panels.get(&id) else {
             return div_missing();
@@ -83,7 +83,7 @@ fn form_body(
     id: u64,
     form: &FormState,
     ports: &[String],
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
 ) -> AnyElement {
     let mut rows = Vec::new();
     for field in form.fields.iter().filter(|field| field.visible) {
@@ -126,7 +126,7 @@ fn form_field_row(
     field: &DynamicField,
     inputs: &std::collections::HashMap<String, Entity<TextInput>>,
     ports: &[String],
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
 ) -> AnyElement {
     let _ = panels;
     let label = gpui::div()
@@ -187,7 +187,7 @@ fn form_field_row(
 fn list_row(
     id: u64,
     field: &DynamicField,
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
     label: gpui::Div,
 ) -> AnyElement {
     let rows = field.rows.unwrap_or(6).clamp(2, 12);
@@ -239,7 +239,7 @@ fn list_option_row(
     field: &DynamicField,
     index: usize,
     option: &super::schema::FieldOption,
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
 ) -> AnyElement {
     let selected = option.value == value_text(&field.value);
     let value = option.value.clone();
@@ -360,7 +360,7 @@ fn status_row(field: &DynamicField) -> AnyElement {
         .into_any_element()
 }
 
-fn button_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyElement {
+fn button_row(id: u64, field: &DynamicField, cx: &mut Context<WorkbenchApp>) -> AnyElement {
     let field_id = field.id.clone();
     let variant = field.variant.as_deref();
     let text = if field.text.as_deref().unwrap_or("").is_empty() {
@@ -409,7 +409,7 @@ fn button_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyE
         .into_any_element()
 }
 
-fn file_row(id: u64, field: &DynamicField, cx: &mut Context<Showcase>) -> AnyElement {
+fn file_row(id: u64, field: &DynamicField, cx: &mut Context<WorkbenchApp>) -> AnyElement {
     let path = value_text(&field.value);
     let display = if path.is_empty() {
         "未选择".to_owned()
@@ -464,7 +464,7 @@ fn select_row(
     id: u64,
     field: &DynamicField,
     ports: &[String],
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
     label: gpui::Div,
 ) -> AnyElement {
     let current = value_text(&field.value);
@@ -528,7 +528,7 @@ fn number_row(
     id: u64,
     field: &DynamicField,
     inputs: &std::collections::HashMap<String, Entity<TextInput>>,
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
     label: gpui::Div,
 ) -> AnyElement {
     let field_id = field.id.clone();
@@ -552,7 +552,7 @@ fn number_row(
 fn number_step_button(
     id: u64,
     field: &DynamicField,
-    cx: &mut Context<Showcase>,
+    cx: &mut Context<WorkbenchApp>,
     field_id: &str,
     delta: f64,
     label: &'static str,

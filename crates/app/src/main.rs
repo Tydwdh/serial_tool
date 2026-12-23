@@ -1,130 +1,51 @@
 //! Hardware Workbench · GPUI composition root.
 //!
-//! 双轨迁移的首版真实应用：复用 `tool-application::Workbench` 与 `DataBus`，
-//! 不依赖 egui / eframe / egui_tiles。顶栏、Dock 多窗格、接收/日志/设备/发送器、
-//! 真实串口枚举、连接/断开、DMT/发送与系统日志都走 Workbench 的唯一命令/事件通道。
+//! 组合根：复用 `tool-application::Workbench` 与 `DataBus`，顶栏、Dock 多窗格、
+//! 接收/日志/设备/发送器、串口/网络/SSH 与插件宿主均通过唯一命令/事件通道协作。
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod app_types;
+mod app;
 mod config;
-mod contributions;
-mod device_forms;
 mod devices;
-mod devices_network;
 mod dock;
-mod dock_legacy;
-mod dock_panels;
-mod dock_tabs;
-mod dock_view;
 mod dynamic;
-mod entry;
-mod export;
-mod font_zoom;
-mod fonts;
-mod helpers;
-mod layout;
-mod layout_menu;
-mod logging;
 mod logs;
-mod logs_menu;
-mod logs_text;
-mod marketplace_restore;
-mod notifications;
-mod plugin_dialog;
-mod plugins_overlay;
-mod plugins_settings;
-mod port_menu;
-mod port_meta;
-mod render;
+mod plugins;
 mod runtime;
-mod runtime_inputs;
-mod runtime_serial;
-#[cfg(not(target_os = "linux"))]
-mod runtime_update;
-mod search;
-mod search_history;
-mod search_inputs;
 mod sender;
-mod serial_controls;
-mod serial_ingest;
-mod settings;
-mod ssh_askpass;
-mod ssh_dock;
-mod ssh_terminal;
-mod ssh_window;
+mod serial;
+mod ssh;
 mod terminal;
-mod terminal_keys;
-mod terminal_scrollbar;
-mod terminal_selection;
-mod terminal_state;
-mod terminal_text;
-mod update_ui;
-mod window_chrome;
-
-use app_types::{
-    ClosedEventAction, LogFilter, OverlayPage, SettingsCategory, TermFilter, TerminalMode,
-    classify_closed_event, new_follow_list, record_row_bounds, sync_variable_list,
-};
-use helpers::*;
-use plugin_dialog::{FileDialogResult, FileDialogState};
-use serial_controls::{SerialParam, SerialUi};
-use terminal_selection::{TerminalContextMenu, TerminalSelection};
-use terminal_text::TerminalTextSelection;
+mod update;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
-#[cfg(not(target_os = "linux"))]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
-use config::{AppSettings, ConnectionMode};
-use dock::{DockNode, DockTree, DropZone, PanelKind, TabDrag, TabPane};
-use export::ExportFormat;
-use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable,
-    FollowMode, FontWeight, KeyBinding, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, Role, SharedString,
-    Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, canvas, div,
-    linear_color_stop, linear_gradient, list, prelude::*, px, relative, size,
-};
-use gpui_platform::application;
-use layout::{
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
-    WindowGeometry,
-};
-use logs_menu::LogContextMenu;
-use notifications::NotificationUi;
-use tool_application::marketplace::{MarketplacePluginView, MarketplaceView};
-use tool_application::query::{PluginStateView, PluginSummaryView, PortStatusView};
-use tool_application::{AppCommand, ApplicationConfig, TaskKind, TransportView, Workbench};
-use tool_core::topics;
-use tool_core::{Direction, Event, LineEnding, LogLevel, Payload};
-use tool_databus::{DataBus, Subscription, TopicFilter};
-use tool_platform::storage::FileHandle;
-use tool_platform::{NetworkSerialConfig, PortId, SerialParity, SerialSettings};
+use gpui::{Bounds, Entity, FocusHandle, Pixels, actions};
+use tool_application::{TransportView, Workbench};
+use tool_databus::{DataBus, Subscription};
 use tool_ui::TextInput;
-use tool_ui::components::{
-    badge, badge_sized, card, checkbox, chip, empty_state, ghost_button, icon_button, link_button,
-    mini_button, primary_button, section_title,
-};
-use tool_ui::icons;
-use tool_ui::icons::icon;
-use tool_ui::text_input::{
-    Backspace, Copy, Cut, Delete, Down, End, Enter, Escape, Home, Left, Paste, Redo, Right,
-    SelectAll, SelectLeft, SelectRight, ShowCharacterPalette, Submit, Undo, Up,
-};
-use tool_ui::theme::{
-    ACCENT, ACCENT_SOFT, ACCENT_SOFT_BG, AMBER, BG_APP, BG_ELEVATED, BG_SELECTED, BORDER,
-    BORDER_STRONG, BORDER_SUBTLE, CYAN, CYAN_SOFT_BG, GREEN, RED, TEXT_FAINT, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+
+use app::notifications::NotificationUi;
+use app::types::{OverlayPage, ResizeTarget, SettingsCategory, WindowUiState};
+use config::instances::ConfigSession;
+use config::layout_menu::LayoutMenuState;
+use config::{AppSettings, ConnectionMode};
+use devices::forms::DeviceFormInputs;
+use dock::{DockTree, TabDrag};
+use logs::state::LogState;
+use plugins::dialog::FileDialogState;
+use plugins::state::MarketplaceRuntime;
+use runtime::wake::WakeSignal;
+use sender::state::SenderState;
+use serial::controls::{SerialParam, SerialUi};
+use serial::state::{PendingSerialLine, ReconnectState};
+use ssh::window::SshTerminalPanel;
+use terminal::state::TerminalState;
+use update::state::UpdateRuntime;
 
 actions!(workbench_shortcuts, [FindInPanel, OpenSettings]);
 
@@ -136,564 +57,15 @@ pub(crate) const TITLEBAR_HEIGHT: f32 = if cfg!(target_os = "windows") {
 };
 pub(crate) const TOP_BAR_HEIGHT: f32 = 56.0;
 pub(crate) const TERMINAL_HEX_COLUMN_WIDTH: f32 = 360.0;
-const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
-const POLL_INTERVAL: Duration = Duration::from_millis(16);
+pub(crate) const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
-const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
+pub(crate) const MAX_PERIODIC_INTERVAL_MS: f64 = 86_400_000.0;
 
-struct TermRow {
-    id: u64,
-    timestamp: String,
-    port: String,
-    direction: Direction,
-    text: String,
-    hex: String,
-}
-
-struct LogRow {
-    id: u64,
-    timestamp: String,
-    level: LogLevel,
-    source: String,
-    message: String,
-}
-
-struct TerminalState {
-    rows: VecDeque<TermRow>,
-    visible: Vec<usize>,
-    next_id: u64,
-    filter: TermFilter,
-    view_mode: TerminalMode,
-    auto_follow: bool,
-    follow_paused_by_scroll: bool,
-    scroll: ListState,
-    dirty_visible: bool,
-    max_rows: usize,
-    query: String,
-    case_sensitive: bool,
-    invalid_regex: bool,
-    search_escape_seen: u64,
-    search_up_seen: u64,
-    search_down_seen: u64,
-    search_history: search_history::SearchHistory,
-    center_pending: Option<u64>,
-    list_height: Rc<Cell<f32>>,
-    list_width: Rc<Cell<f32>>,
-    list_left: Rc<Cell<f32>>,
-    list_top: Rc<Cell<f32>>,
-    char_width: Rc<Cell<f32>>,
-    row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
-    selection: TerminalSelection,
-    text_selection: TerminalTextSelection,
-    ctx_menu: Option<TerminalContextMenu>,
-    nav_highlight: Option<(u64, Instant)>,
-    focus: Option<FocusHandle>,
-    clear_armed_at: Option<Instant>,
-    truncated_pending: bool,
-    limit_episode_reported: bool,
-}
-
-impl TerminalState {
-    fn push(&mut self, mut row: TermRow) -> u64 {
-        row.id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        let id = row.id;
-        let mut removed = 0;
-        while self.rows.len() >= self.max_rows.max(1) {
-            self.rows.pop_front();
-            removed += 1;
-        }
-        self.rows.push_back(row);
-        self.note_trimmed(removed);
-        self.dirty_visible = true;
-        id
-    }
-
-    fn append_row(&mut self, id: u64, bytes: &[u8], ending: &str) -> bool {
-        let Some(row) = self.rows.iter_mut().rev().find(|row| row.id == id) else {
-            return false;
-        };
-        row.text.push_str(&String::from_utf8_lossy(bytes));
-        row.text.push_str(ending);
-        let mut combined = Vec::with_capacity(bytes.len() + ending.len());
-        combined.extend_from_slice(bytes);
-        combined.extend_from_slice(ending.as_bytes());
-        let appended = format_hex(&combined);
-        if !row.hex.is_empty() && !appended.is_empty() {
-            row.hex.push(' ');
-        }
-        row.hex.push_str(&appended);
-        self.dirty_visible = true;
-        if let Some(position) = self
-            .visible
-            .iter()
-            .position(|index| self.rows.get(*index).is_some_and(|row| row.id == id))
-        {
-            self.scroll.remeasure_items(position..position + 1);
-        }
-        true
-    }
-
-    fn note_trimmed(&mut self, removed: usize) {
-        if removed > 0 && !self.limit_episode_reported {
-            self.limit_episode_reported = true;
-            self.truncated_pending = true;
-        }
-        if self.rows.len() < self.max_rows {
-            self.limit_episode_reported = false;
-        }
-    }
-
-    fn take_truncated(&mut self) -> bool {
-        std::mem::take(&mut self.truncated_pending)
-    }
-
-    fn set_limits(&mut self, max_rows: usize) {
-        if self.max_rows != max_rows {
-            self.max_rows = max_rows.max(1);
-            let mut removed = 0;
-            while self.rows.len() > self.max_rows {
-                self.rows.pop_front();
-                removed += 1;
-            }
-            self.note_trimmed(removed);
-            self.dirty_visible = true;
-        }
-    }
-
-    fn set_query(&mut self, query: String) {
-        if self.query != query {
-            self.query = query;
-            self.dirty_visible = true;
-            self.center_pending = None;
-            self.nav_highlight = None;
-        }
-    }
-
-    fn rebuild_visible(&mut self) {
-        if !self.dirty_visible {
-            return;
-        }
-        let old_keys = self.selection.row_keys.clone();
-        self.visible.clear();
-        let query = search::SearchQuery::new(&self.query, self.case_sensitive);
-        self.invalid_regex = query.used_invalid_regex_fallback();
-        for (index, row) in self.rows.iter().enumerate() {
-            if !self.filter.accepts(row.direction) {
-                continue;
-            }
-            if !query.is_empty() && !query.matches(&row.text) && !query.matches(&row.hex) {
-                continue;
-            }
-            self.visible.push(index);
-        }
-        let keys: Vec<u64> = self
-            .visible
-            .iter()
-            .filter_map(|index| self.rows.get(*index).map(|row| row.id))
-            .collect();
-        sync_variable_list(&self.scroll, &old_keys, &keys, self.auto_follow);
-        self.selection.sync_rows(keys.clone());
-        self.text_selection.sync_rows(&keys);
-        self.dirty_visible = false;
-    }
-
-    fn clear(&mut self) {
-        self.rows.clear();
-        self.scroll.reset(0);
-        self.scroll.set_follow_mode(FollowMode::Tail);
-        self.follow_paused_by_scroll = false;
-        self.visible.clear();
-        self.selection.clear();
-        self.selection.sync_rows(Vec::new());
-        self.text_selection.clear();
-        self.row_bounds.borrow_mut().clear();
-        self.ctx_menu = None;
-        self.nav_highlight = None;
-        self.truncated_pending = false;
-        self.limit_episode_reported = false;
-        self.auto_follow = true;
-        self.follow_paused_by_scroll = false;
-        self.center_pending = None;
-        self.clear_armed_at = None;
-        self.dirty_visible = false;
-    }
-}
-
-struct LogState {
-    rows: VecDeque<LogRow>,
-    visible: Vec<usize>,
-    next_id: u64,
-    filter: LogFilter,
-    auto_follow: bool,
-    follow_paused_by_scroll: bool,
-    scroll: ListState,
-    dirty_visible: bool,
-    max_rows: usize,
-    query: String,
-    case_sensitive: bool,
-    invalid_regex: bool,
-    search_escape_seen: u64,
-    search_up_seen: u64,
-    search_down_seen: u64,
-    search_history: search_history::SearchHistory,
-    center_pending: Option<u64>,
-    source_filter: Option<String>,
-    source_menu: bool,
-    source_menu_names: Vec<String>,
-    nav_highlight: Option<(u64, Instant)>,
-    list_height: Rc<Cell<f32>>,
-    list_width: Rc<Cell<f32>>,
-    list_top: Rc<Cell<f32>>,
-    clear_armed_at: Option<Instant>,
-    row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
-    selection: TerminalSelection,
-    message_selection: TerminalTextSelection,
-    focus: Option<FocusHandle>,
-    ctx_menu: Option<LogContextMenu>,
-    truncated_pending: bool,
-    limit_episode_reported: bool,
-}
-
-impl Default for LogState {
-    fn default() -> Self {
-        Self {
-            rows: VecDeque::new(),
-            visible: Vec::new(),
-            next_id: 1,
-            filter: LogFilter::Info,
-            auto_follow: true,
-            follow_paused_by_scroll: false,
-            scroll: new_follow_list(),
-            dirty_visible: true,
-            max_rows: config::DEFAULT_MAX_ENTRIES,
-            query: String::new(),
-            case_sensitive: false,
-            invalid_regex: false,
-            search_escape_seen: 0,
-            search_up_seen: 0,
-            search_down_seen: 0,
-            search_history: Default::default(),
-            center_pending: None,
-            source_filter: None,
-            source_menu: false,
-            source_menu_names: Vec::new(),
-            nav_highlight: None,
-            list_height: Rc::new(Cell::new(0.0)),
-            list_width: Rc::new(Cell::new(0.0)),
-            list_top: Rc::new(Cell::new(0.0)),
-            clear_armed_at: None,
-            row_bounds: Rc::new(RefCell::new(HashMap::new())),
-            selection: TerminalSelection::default(),
-            message_selection: TerminalTextSelection::default(),
-            focus: None,
-            ctx_menu: None,
-            truncated_pending: false,
-            limit_episode_reported: false,
-        }
-    }
-}
-
-impl LogState {
-    fn push(&mut self, mut row: LogRow) -> bool {
-        row.id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        let mut removed = 0;
-        while self.rows.len() >= self.max_rows.max(1) {
-            self.rows.pop_front();
-            removed += 1;
-        }
-        self.rows.push_back(row);
-        self.note_trimmed(removed);
-        self.dirty_visible = true;
-        true
-    }
-
-    fn note_trimmed(&mut self, removed: usize) {
-        if removed > 0 && !self.limit_episode_reported {
-            self.limit_episode_reported = true;
-            self.truncated_pending = true;
-        }
-        if self.rows.len() < self.max_rows {
-            self.limit_episode_reported = false;
-        }
-    }
-
-    fn take_truncated(&mut self) -> bool {
-        std::mem::take(&mut self.truncated_pending)
-    }
-
-    fn set_limits(&mut self, max_rows: usize) {
-        if self.max_rows != max_rows {
-            self.max_rows = max_rows.max(1);
-            let mut removed = 0;
-            while self.rows.len() > self.max_rows {
-                self.rows.pop_front();
-                removed += 1;
-            }
-            self.note_trimmed(removed);
-            self.dirty_visible = true;
-        }
-    }
-
-    fn set_query(&mut self, query: String) {
-        if self.query != query {
-            self.query = query;
-            self.dirty_visible = true;
-            self.center_pending = None;
-            self.nav_highlight = None;
-        }
-    }
-
-    fn source_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.rows.iter().map(|row| row.source.clone()).collect();
-        names.sort_unstable();
-        names.dedup();
-        names
-    }
-
-    fn rebuild_visible(&mut self) {
-        if !self.dirty_visible {
-            return;
-        }
-        let old_keys = self.selection.row_keys.clone();
-        self.visible.clear();
-        let query = search::SearchQuery::new(&self.query, self.case_sensitive);
-        self.invalid_regex = query.used_invalid_regex_fallback();
-        for (index, row) in self.rows.iter().enumerate() {
-            if !self.filter.accepts(row.level) {
-                continue;
-            }
-            if self
-                .source_filter
-                .as_deref()
-                .is_some_and(|source| row.source != source)
-            {
-                continue;
-            }
-            if !query.is_empty()
-                && !query.matches(&row.message)
-                && !query.matches(&row.source)
-                && !query.matches(&row.timestamp)
-            {
-                continue;
-            }
-            self.visible.push(index);
-        }
-        let keys: Vec<u64> = self
-            .visible
-            .iter()
-            .filter_map(|index| self.rows.get(*index).map(|row| row.id))
-            .collect();
-        sync_variable_list(&self.scroll, &old_keys, &keys, self.auto_follow);
-        self.message_selection.sync_rows(&keys);
-        self.selection.sync_rows(keys);
-        self.dirty_visible = false;
-    }
-
-    fn clear(&mut self) {
-        self.scroll.reset(0);
-        self.scroll.set_follow_mode(FollowMode::Tail);
-        self.rows.clear();
-        self.visible.clear();
-        self.selection.clear();
-        self.message_selection.clear();
-        self.row_bounds.borrow_mut().clear();
-        self.selection.sync_rows(Vec::new());
-        self.nav_highlight = None;
-        self.ctx_menu = None;
-        self.truncated_pending = false;
-        self.limit_episode_reported = false;
-        self.auto_follow = true;
-        self.follow_paused_by_scroll = false;
-        self.center_pending = None;
-        self.clear_armed_at = None;
-        self.dirty_visible = false;
-    }
-}
-
-struct SenderState {
-    input: Entity<TextInput>,
-    hex_mode: bool,
-    hex_strict: bool,
-    line_ending: LineEnding,
-    periodic_enabled: bool,
-    periodic_count: u64,
-    periodic_next: Option<Instant>,
-    show_history: bool,
-    last_submit_count: u64,
-    last_input: String,
-    history_index: Option<usize>,
-    history_saved_input: String,
-    history_recalled_text: Option<String>,
-    seen_history_up: u64,
-    seen_history_down: u64,
-    search_escape_seen: u64,
-}
-
-struct MarketplaceInstallJob {
-    plugin_id: String,
-    target_version: String,
-    was_active: bool,
-    progress: Arc<AtomicU64>,
-    handle: Option<JoinHandle<Result<(), String>>>,
-}
-
-impl Drop for MarketplaceInstallJob {
-    fn drop(&mut self) {
-        if let Some(handle) = self.handle.take() {
-            std::mem::forget(handle);
-        }
-    }
-}
-
-#[derive(Clone)]
-struct ResolvedContribution {
-    plugin_id: String,
-    plugin_name: String,
-    id: String,
-    slot: String,
-    kind: String,
-    title: String,
-    command: Option<String>,
-    order: i32,
-    enabled: bool,
-    record_send_input: bool,
-    default: serde_json::Value,
-    permissions: Vec<String>,
-    tooltip: Option<String>,
-}
-
-#[derive(Default)]
-struct MarketplaceRuntime {
-    view: Option<MarketplaceView>,
-    registry: Option<tool_marketplace::Registry>,
-    refreshing: bool,
-    error: Option<String>,
-    refresh_handle: Option<JoinHandle<Result<tool_marketplace::RegistryFetch, String>>>,
-    install_job: Option<MarketplaceInstallJob>,
-    installing_ids: HashSet<String>,
-    progress: HashMap<String, f32>,
-    pending_reenable: HashMap<String, String>,
-    url: Option<String>,
-}
-
-#[cfg(not(target_os = "linux"))]
-use runtime_update::UpdatePhase;
-
-#[cfg(not(target_os = "linux"))]
-struct UpdateCheckResult {
-    version: String,
-    download_url: String,
-    sha256: String,
-    changelog: Vec<String>,
-    tag: Option<String>,
-    cached: bool,
-}
-
-#[cfg(not(target_os = "linux"))]
-#[derive(Default)]
-struct UpdateRuntime {
-    latest_version: Option<String>,
-    latest_tag: Option<String>,
-    changelog: Vec<String>,
-    download_progress: f32,
-    download_downloaded: u64,
-    download_total: u64,
-    phase: UpdatePhase,
-    error: Option<String>,
-    check_handle: Option<JoinHandle<Result<UpdateCheckResult, String>>>,
-    download_handle: Option<JoinHandle<Result<String, String>>>,
-    download_url: Option<String>,
-    expected_sha256: Option<String>,
-    want_restart: bool,
-    force_check: bool,
-    download_progress_arc: Option<Arc<AtomicU64>>,
-    download_bytes_arc: Option<Arc<(AtomicU64, AtomicU64)>>,
-    download_cancel: Option<Arc<AtomicBool>>,
-    auto_checked: bool,
-    next_auto_check: Option<Instant>,
-}
-
-#[cfg(not(target_os = "linux"))]
-impl UpdateRuntime {
-    fn initial() -> Self {
-        Self::default()
-    }
-
-    fn pinned_sha256(&self) -> Option<&str> {
-        self.expected_sha256
-            .as_deref()
-            .filter(|pin| tool_updater::update_info::is_pinned_sha256(pin))
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[derive(Default)]
-struct UpdateRuntime;
-
-#[cfg(target_os = "linux")]
-impl UpdateRuntime {
-    fn initial() -> Self {
-        Self
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Showcase {
-    pub(crate) fn tick_update(&mut self, _cx: &mut Context<Self>) -> bool {
-        false
-    }
-}
-
-struct PendingSerialLine {
-    bytes: Vec<u8>,
-    timestamp: String,
-    last_instant: Instant,
-    skip_leading_lf: bool,
-    partial_row_id: Option<u64>,
-}
-
-#[derive(Clone, Copy)]
-enum ResizeTarget {
-    Split { id: u64, axis: dock::Axis },
-}
-
-struct ReconnectState {
-    port: String,
-    next: Instant,
-    attempts: u32,
-    display_tenths: u32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WindowConfirm {
-    ResetLayout,
-    RestoreDefaults,
-}
-
-struct WindowUiState {
-    geometry: Option<WindowGeometry>,
-    dirty: bool,
-    last_persist: Instant,
-    confirm: Option<(WindowConfirm, Instant)>,
-    layout_read_only: bool,
-}
-
-impl WindowUiState {
-    fn new(geometry: Option<WindowGeometry>, layout_read_only: bool) -> Self {
-        Self {
-            geometry,
-            dirty: false,
-            last_persist: Instant::now(),
-            confirm: None,
-            layout_read_only,
-        }
-    }
-}
-
-struct Showcase {
+pub(crate) struct WorkbenchApp {
     workbench: Workbench,
+    wake: WakeSignal,
+    scheduled_wake_deadline: Cell<Option<Instant>>,
     font_zoom_accumulator: f32,
     _bus: DataBus,
     rx: Subscription,
@@ -718,7 +90,7 @@ struct Showcase {
     log_search: Entity<TextInput>,
     proxy_input: Entity<TextInput>,
     periodic_input: Entity<TextInput>,
-    device_forms: device_forms::DeviceFormInputs,
+    device_forms: DeviceFormInputs,
     plugin_setting_inputs: HashMap<String, Entity<TextInput>>,
     plugin_setting_input_cache: HashMap<String, String>,
     plugin_confirm_uninstall: Option<(String, Instant)>,
@@ -729,18 +101,19 @@ struct Showcase {
     status_message: String,
     notification_ui: NotificationUi,
     sender_error: Option<String>,
+    config_session: RefCell<ConfigSession>,
     window_state: WindowUiState,
     resize: Option<ResizeTarget>,
     dock: DockTree,
-    ssh_panel: Entity<ssh_window::SshTerminalPanel>,
-    layout_menu: layout_menu::LayoutMenuState,
+    ssh_panel: Entity<SshTerminalPanel>,
+    layout_menu: LayoutMenuState,
     sender_panel_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
     dragging_tab: Option<TabDrag>,
     split_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
     root_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     focus_before_pointer_down: Option<FocusHandle>,
-    focus_restore: render::FocusRestore,
+    focus_restore: app::render::FocusRestore,
     #[cfg(target_os = "windows")]
     titlebar_close_hovered: bool,
     overlay: Option<OverlayPage>,
@@ -769,14 +142,22 @@ struct Showcase {
 }
 
 fn main() {
-    if !ssh_askpass::maybe_run_askpass() {
-        entry::main();
+    if !ssh::askpass::maybe_run_askpass() {
+        app::entry::main();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(not(target_os = "linux"))]
+    use crate::app::helpers::cached_check_result;
+    use crate::app::helpers::{format_bytes, format_hex, parse_serial_settings};
+    use crate::app::types::{TermFilter, TerminalMode};
+    use crate::config::AppSettings;
+    use crate::logs::state::{LogRow, LogState};
+    use crate::terminal::state::{TermRow, TerminalState};
+    use tool_core::{Direction, LogLevel};
+    use tool_platform::SerialSettings;
 
     #[test]
     fn parse_serial_settings_falls_back_and_parses_parity() {
@@ -784,7 +165,7 @@ mod tests {
         assert_eq!(parsed.baud_rate, 921_600);
         assert_eq!(parsed.data_bits, 7);
         assert_eq!(parsed.stop_bits, 2);
-        assert_eq!(parsed.parity, SerialParity::Even);
+        assert_eq!(parsed.parity, tool_platform::SerialParity::Even);
 
         let fallback = parse_serial_settings("", "9", "0", "weird");
         assert_eq!(fallback, SerialSettings::default());

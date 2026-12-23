@@ -2,10 +2,11 @@
 //!
 //! 使用静态 JSON 文件而非 GitHub Releases API，避免 API 限流问题。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+pub use tool_download::is_pinned_sha256;
 
 /// 远端 update.json 的结构。
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UpdateInfo {
     /// 最新版本号，如 "0.3.0"
     pub version: String,
@@ -22,11 +23,33 @@ pub struct UpdateInfo {
     /// 发布 tag（可选，缺省按 `v{version}` 生成发布页链接）。
     #[serde(default)]
     pub tag: Option<String>,
+    /// 发布私钥对规范载荷的 Ed25519 签名（可选，配置公钥构建时强校验）。
+    #[serde(default)]
+    pub signature: Option<String>,
 }
 
-/// 是否为可信的 SHA256 固定值：恰好 64 个十六进制字符。
-pub fn is_pinned_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+impl UpdateInfo {
+    /// 规范签名载荷：逐行拼接版本、日期、URL、SHA256、tag 与更新日志。
+    pub fn signing_payload(&self) -> Vec<u8> {
+        let mut out = String::from("hardware-workbench-update-v1\n");
+        out.push_str(&self.version);
+        out.push('\n');
+        out.push_str(&self.date);
+        out.push('\n');
+        out.push_str(&self.download_url);
+        out.push('\n');
+        out.push_str(&self.sha256);
+        out.push('\n');
+        if let Some(tag) = &self.tag {
+            out.push_str(tag);
+        }
+        out.push('\n');
+        for item in &self.changelog {
+            out.push_str(item);
+            out.push('\n');
+        }
+        out.into_bytes()
+    }
 }
 
 /// 从远端获取 update.json。
@@ -60,6 +83,13 @@ pub async fn fetch_update_info_with_network_settings(
             info.sha256
         ));
     }
+
+    tool_download::verify_optional_manifest_signature(
+        option_env!("HARDWARE_WORKBENCH_UPDATE_PUBLIC_KEY"),
+        &info.signing_payload(),
+        info.signature.as_deref(),
+        "update.json",
+    )?;
 
     Ok(info)
 }

@@ -16,6 +16,7 @@
 | `tool-extension` | 插件发现/清单校验/权限/生命周期 | `crates/extension/src/manager/` |
 | `tool-lua-host` | native Lua 运行时（mlua）与 `ctx.*` API | `crates/lua_host/src/lib.rs` |
 | `tool-plugin-api` | 插件契约：`PluginValue` / 权限 / `ctx` 规则 | `crates/plugin_api/src/lib.rs` |
+| `tool-download` | 共享下载基础设施：代理/域白名单、流式 SHA256 下载、zip 解压与可选 Ed25519 验签 | `crates/download/src/lib.rs` |
 | `tool-marketplace` | 市场索引、SHA256 校验安装 | `crates/marketplace/src/lib.rs` |
 | `tool-updater` | 自动更新（检查/下载/校验/提权 helper/回滚） | `crates/updater/src/lib.rs` |
 | `tool-testing` | 测试报告模型 + 场景 DSL | `crates/testing/src/lib.rs` |
@@ -30,8 +31,7 @@ crates/app ──────────> crates/ui ─────────
      └──────────────────────────────────────────────┤
                                                     ├─> transport（本地/网络/虚拟串口 + SSH PTY 会话）
                                                     ├─> extension + lua_host（插件）
-                                                    ├─> marketplace（市场安装）
-                                                    └─> updater（自动更新）
+                                                    ├─> marketplace + updater ──> download（网络/下载/签名）
 基础层（被广泛依赖）：core / databus / platform
 ```
 
@@ -73,18 +73,19 @@ crates/app ──────────> crates/ui ─────────
 | ring_bounded（丢旧） | 环形覆盖最旧 | Terminal / Log |
 
 - 高频路径每 tick 有界消费：GPUI 动态面板每类事件每 tick 最多 64/128 条；Terminal/Log 缓冲与显示上限
-  由应用设置控制（`crates/app/src/config.rs`）。
+  由应用设置控制（`crates/app/src/config/mod.rs`）。
 - 全仓只有这一个总线；任务/串口命令的一次性完成通道不算第二总线。
 
 ## 4. 线程与并发模型
 
 - 每个打开的串口 = 一个 worker 线程 + 有界写队列 + `SerialCommand` FIFO（Write/SetDtr/SetRts 同队列，
   完成回执携带 `io::Error` kind）；`AliveGuard` 保证 panic 时清存活标志，`reap_closing` / `reap_dead_ports`
-  回收僵尸。`TransportManager` 刻意无 `Drop`——唯一安全关闭点是 `Showcase::drop → shutdown_serial`。
+  回收僵尸。`TransportManager` 刻意无 `Drop`——唯一安全关闭点是 `WorkbenchApp::drop → shutdown_serial`。
 - 后台任务跑在 `TaskManager` 的 worker 线程；重活按端口键在 `spawn_ordered` 队列里串行。
 - 插件：每个插件一个线程 + mlua（§7）。
-- 主线程是 GPUI：UI 状态只在 `Showcase::render` / `tick` 内按帧读写，后台只能通过总线、任务回执
-  和 GPUI 观察订阅交接；`Showcase::drop` 统一关闭串口 worker。
+- 主线程是 GPUI：UI 状态只在 `WorkbenchApp::render` / `tick` 内按帧读写，后台只通过 `DataBus::set_wake_hook`、
+  `Workbench::set_wake_hook` 与 `SshTerminalSession::spawn_with_wake` 触发 `WakeSignal`（`crates/app/src/runtime/wake.rs`）
+  按需唤醒并交接数据，取代固定 16ms 空转轮询；`WorkbenchApp::drop` 统一关闭串口 worker。
 
 ## 5. 传输层
 
@@ -93,12 +94,12 @@ crates/app ──────────> crates/ui ─────────
   TX = `printer.gcode.script`、RX = `notify_gcode_response`；无 DTR/RTS；端口名 `host:port`）、
   **虚拟串口**（内存实现，供插件场景测试与 CI）。
 - **SSH 终端面板**不属于 `TransportManager` / 串口端口 / 插件 serial API，而是 Dock 的内置一等面板
-  （`PanelKind::Ssh`）：`hardware-workbench-app::ssh_window` 管理连接配置与交互，可与其他面板合并、四向拆分、
+  （`PanelKind::Ssh`）：`crates/app/src/ssh/window/` 管理连接配置与交互，可与其他面板合并、四向拆分、
   拖拽排序、隐藏/显示并随布局持久化。全局顶栏端口菜单统一选择 SSH 配置与串口/网络端口，顶栏连接/断开与底部状态栏
   共用同一状态机与 RX/TX 指标；SSH 面板内部不再维护第二套顶栏/底栏。`tool_transport::SshTerminalSession`
   通过 `portable-pty` 启动系统 OpenSSH（本地 PTY；`-tt -e none`、`StrictHostKeyChecking=accept-new`、
   密钥/Agent 或 `SSH_ASKPASS` 密码），终端网格按面板实际边界测量并调用 `MasterPty::resize` 让 OpenSSH 透传远程
-  `window-change`；输出交给 `crates/app/src/ssh_terminal.rs` 的 `vt100::Parser`（光标寻址、备用屏、ANSI 颜色、
+  `window-change`；输出交给 `crates/app/src/ssh/terminal.rs` 的 `vt100::Parser`（光标寻址、备用屏、ANSI 颜色、
   宽字符、滚动回退），渲染为等宽字符网格；Windows ConPTY 的 `ESC[6n` 光标位置查询由引擎回报；支持拖选、
   复制/粘贴与跟随末尾。关闭或隐藏面板时断开当前会话。
 - 错误翻译：`translate_error` 产出可操作中文（判定读 kind、文案降级为细节）；`Serial` 臂的残留见
@@ -113,19 +114,21 @@ crates/app ──────────> crates/ui ─────────
   设备消失，并把 `reason` 写进 `transport.serial.closed`（`device_lost` / `user_close`）。
   `reap_dead_ports` 是「用户关闭 vs 设备失效」的唯一判据，UI 因此能在拔线后立刻变灰，
   而不是等下一次 I/O 失败。
-- 自动重连是 app 侧状态机 `ReconnectTracker`（`crates/app/src/reconnect.rs`；纯逻辑，`now`
-  由调用方给）：按端口记账、退避 `0.5·2ⁿ` 封顶 8s、最多 10 次；触发点是 `device_lost` 或
-  端口从枚举列表消失，到点派发 `AppCommand::Connect`（仍走端口有序队列），取消统一走
-  `AppCommand::CancelReconnect`。
-  `Workbench::start_reconnect` 只是一次尝试、失败即返回中文原因——原先那个「3 秒预算 +
-  10ms 轮询」的循环判据（`Io(WouldBlock)`）没有生产者，已删除。
+- 自动重连在 app 侧通过 `ReconnectState`（`crates/app/src/serial/state.rs`）、退避曲线
+  `reconnect_delay`（`crates/app/src/serial/controls.rs`，`0.5·2ⁿ` 封顶 8s、最多 10 次）与
+  `crates/app/src/runtime/serial.rs` 中的调度/清理逻辑完成：触发点是 `device_lost` 或端口从
+  枚举列表消失，到点派发 `AppCommand::Connect`（仍走端口有序队列），手动重连或取消连接统一清除
+  待重连状态。
+  `Workbench::start_reconnect` 只是一次尝试、失败即返回中文原因。
 
 ## 6. 单端口与设备模型
 
 - 同一 `Workbench` 同一时刻只允许一个活动连接。`Connect` 一个端口时，`Workbench::connect` 先关闭其它已打开端口，再打开目标端口；UI 不再提供多端口并行连接。
 - 活动端口切换时终端清空接收区，避免把上一个端口的数据误认为当前端口的数据；设备列表同时显示各端口的连接/断开状态。
 - 发送器只有一个目标端口；设备数量 ≤1 时目标静态显示，不渲染端口选择器。
-- 需要同时监控多个端口时启动多个应用实例，每个实例独立维护自己的连接、终端与发送器；配置文件由各实例共享，写入采用原子替换（最后写入者生效）。
+- 需要同时监控多个端口时启动多个应用实例，每个实例通过 `ConfigSession`（`crates/app/src/config/instances.rs`）
+  在 `gpui-workspace.instance.<slot>.lock` 上占槽并独立维护自己的连接、终端、串口参数与布局；写入共享配置
+  `gpui-workspace.json` 时与磁盘最新状态做字段级合并，避免互盖。
 
 ## 7. 插件体系
 
@@ -144,7 +147,9 @@ crates/app ──────────> crates/ui ─────────
 
 ## 8. native 组合根（GPUI）
 
-- 组合根：`crates/application/src/workbench/` + `crates/app`（GPUI 壳，设计系统在 `crates/ui`）。
+- 组合根：`crates/application/src/workbench/` + `crates/app`（按 `app/`、`config/`、`devices/`、`dock/`、
+  `dynamic/`、`logs/`、`plugins/`、`runtime/`、`sender/`、`serial/`、`ssh/`、`terminal/`、`update/`
+  13 个职责子目录组织；设计系统在 `crates/ui`）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
 - 入口：`cargo run` 启动 `hardware-workbench-app`（`crates/app`）；设置与插件管理以模态浮层打开；
@@ -156,13 +161,15 @@ crates/app ──────────> crates/ui ─────────
 
 ## 9. 状态与持久化
 
-- `gpui-workspace.json`：GPUI 配置、主题路径、串口/网络端口、SSH 终端连接配置（含本机保存的掩码显示密码）、发送历史与自研 Dock 布局；
-  原子写；首次启动从旧 `workspace.json` 迁移可识别字段与中心/右侧/底部 Dock 结构
-  （`crates/app/src/layout.rs`、`config.rs`）。
-- 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/logging.rs` 安装
+- `gpui-workspace.json` 与实例状态：共享偏好（主题、代理、插件启用、网络/SSH 端点、自动重连等）保存于
+  `HardwareWorkbench/gpui-workspace.json`；多实例时通过 `gpui-workspace.instance.<slot>.json`（`.lock`）
+  保存独占窗口几何、Dock 布局、选中端口、串口参数与发送历史，写入共享文件时加 `gpui-workspace.shared.lock`
+  做字段级合并（`HARDWARE_WORKBENCH_GPUI_LAYOUT` 覆盖走单文件模式）。首次启动仍从旧 `workspace.json`
+  迁移可识别字段与 Dock 结构（`crates/app/src/config/{mod.rs,layout.rs,instances.rs}`）。
+- 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/app/logging.rs` 安装
   （4 MiB 轮转、保留一份 `.1`；级别由 `HARDWARE_WORKBENCH_LOG` 控制，默认 `info`）。
-- 归属：`Workbench` 拥有 transport/plugins；`Showcase` 持 UI 状态与配置；`DockTree` 持久化
-  多窗格布局（`crates/app/src/dock.rs`）；动态插件面板状态由 `DynamicPanels` 持有。
+- 归属：`Workbench` 拥有 transport/plugins；`WorkbenchApp` 持 UI 状态与配置会话；`DockTree` 持久化
+  多窗格布局（`crates/app/src/dock/mod.rs`）；动态插件面板状态由 `DynamicPanels` 持有。
 - 运行时资源从 exe 旁 `assets/` 读；用户插件在 `<数据目录>/plugins`
   （Linux：`~/.local/share/HardwareWorkbench/`）。
 
@@ -171,8 +178,8 @@ crates/app ──────────> crates/ui ─────────
 - **新增能力（命令）**：`AppCommand` 加变体 → 在 `command::execute` 里写唯一决策 →
   在 `CommandEffects` 的 `Workbench` 实现里落副作用 → 需要异步结果就加 `AppEvent` 分支并在
   `poll_tasks` 落账 → 读侧加 `Workbench::query_*` DTO → app 层 handler（`src/ui` / `src/runtime`）接线。
-- **新增内置面板**：在 `crates/app/src/dock.rs` 给 `PanelKind` 加变体，在对应视图模块实现渲染，
-  在 `Showcase::panel_title` / `render_panel` 接线；布局持久化由 `DockTree` 完成。动态插件面板由
+- **新增内置面板**：在 `crates/app/src/dock/mod.rs` 给 `PanelKind` 加变体，在对应视图模块实现渲染，
+  在 `WorkbenchApp::panel_title` / `render_panel`（`crates/app/src/dock/view.rs`）接线；布局持久化由 `DockTree` 完成。动态插件面板由
   `crates/app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 事件并注册到同一 Dock，不进内置枚举。
 
 ## 11. 测试与验证策略
@@ -197,4 +204,4 @@ crates/app ──────────> crates/ui ─────────
 ## 12. 历史 vendored 依赖（已移除）
 
 - `vendor/egui_tiles`（0.16.0 fork）与 eframe/egui 表现层已随 GPUI 切换删除；Dock 布局由
-  `crates/app/src/dock.rs` 自研实现并保存于 `gpui-workspace.json`。
+  `crates/app/src/dock/mod.rs` 自研实现并保存于 `gpui-workspace.json`。
