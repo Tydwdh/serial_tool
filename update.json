@@ -1,12 +1,10 @@
 {
-  "date": "2026-12-21",
-  "sha256": "5969bba5334bff660881dcbd2cbac04898535099e7c7a45a7435cf65d49cdfba",
-  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.4/hardware-workbench-app.zip",
+  "version": "4.0.5",
+  "tag": "v4.0.5",
   "changelog": [
-    "接收区、系统日志与 SSH 终端的搜索框 `↑`/`↓` 不再逐条跳转匹配行或滚动终端，改为召回/切换历史搜索词；",
-    "历史搜索词在 `Enter` 提交或查询稳定约 650ms 后自动记录，`↑` 取更早搜索词、`↓` 返回较新词及当前草稿；",
-    "`Ctrl+Z` 撤销编辑与双击命中跳转居中行为保持不变。"
+    "接收区新增可交互滚动条：内容超出视口时在右侧显示滑块，支持点击轨道定位和拖动滑块浏览历史数据；拖回底部自动恢复跟随尾部，高吞吐刷新时保持流畅。"
   ],
-  "version": "4.0.4",
-  "tag": "v4.0.4"
+  "date": "2026-12-23",
+  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.5/hardware-workbench-app.zip",
+  "sha256": "5fe41802074fe4f48215f5e609fc07c1a29889003fa8ee54956c8f0c1391a6b6"
 }
