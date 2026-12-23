@@ -55,6 +55,7 @@ mod ssh_terminal;
 mod ssh_window;
 mod terminal;
 mod terminal_keys;
+mod terminal_scrollbar;
 mod terminal_selection;
 mod terminal_state;
 mod terminal_text;

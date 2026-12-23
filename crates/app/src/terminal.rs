@@ -95,8 +95,19 @@ impl Showcase {
             .aria_label("接收区")
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _event: &MouseUpEvent, _, cx| this.terminal_mouse_up(cx)),
+                cx.listener(|this, _event: &MouseUpEvent, _, cx| {
+                    this.terminal_scrollbar_drag_end(cx);
+                    this.terminal_mouse_up(cx);
+                }),
             )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseUpEvent, _, cx| {
+                    this.terminal_scrollbar_drag_end(cx);
+                    this.terminal_mouse_up(cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(Self::terminal_scrollbar_mouse_move))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -138,14 +149,11 @@ impl Showcase {
         } else {
             list_area = list_area.child(self.terminal_empty_state());
         }
+        list_area = list_area.child(self.terminal_scrollbar(cx));
         if let Some(focus) = focus {
             list_area = list_area
                 .track_focus(&focus)
-                .on_key_down(cx.listener(Self::terminal_key_down))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _event: &MouseUpEvent, _, cx| this.terminal_mouse_up(cx)),
-                );
+                .on_key_down(cx.listener(Self::terminal_key_down));
         }
         list_area
     }
@@ -559,6 +567,9 @@ impl Showcase {
                     return;
                 }
                 let _ = weak_move.update(cx, |this, cx| {
+                    if this.terminal.scroll.is_scrollbar_dragging() {
+                        return;
+                    }
                     if this.terminal_row_pointer_move(index, row_id, event.position) {
                         cx.notify();
                     }

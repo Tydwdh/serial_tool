@@ -24,7 +24,7 @@ vt100 = { path = "vendor/vt100" }
 
 [workspace.package]
 edition = "2024"
-version = "4.0.4"
+version = "4.0.5"
 authors = ["Tydwdh"]
 license = "MIT"
 repository = "https://github.com/Tydwdh/serial_tool"
