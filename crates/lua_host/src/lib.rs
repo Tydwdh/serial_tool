@@ -758,4 +758,18 @@ ctx.log.info("waiter-ready")
             "OK\r\n"
         );
     }
+
+    #[test]
+    fn default_lua_permissions_come_from_the_declared_permission_table() {
+        for permission in LUA_DEFAULT_PERMISSIONS {
+            assert!(
+                tool_plugin_api::LIVE_PERMISSIONS.contains(permission),
+                "默认权限 {permission:?} 不在 `LIVE_PERMISSIONS` 中"
+            );
+            assert!(
+                tool_plugin_api::PluginCapability::from_permission(permission).is_some(),
+                "默认权限 {permission:?} 无法映射到能力"
+            );
+        }
+    }
 }

@@ -9,6 +9,6 @@ pub mod ctx;
 mod error;
 mod value;
 
-pub use capability::{PluginCapability, PluginPermissions};
+pub use capability::{LIVE_PERMISSIONS, PluginCapability, PluginPermissions};
 pub use error::{PluginError, PluginResult};
 pub use value::PluginValue;

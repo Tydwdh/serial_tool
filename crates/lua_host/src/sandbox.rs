@@ -16,6 +16,12 @@ use std::time::{Duration, Instant};
 
 use mlua::{Lua, LuaOptions, StdLib, Table, Value, VmState};
 
+/// 单个插件 VM 的堆内存上限（32 MiB）。
+///
+/// 指令超时钩子挡不住「少量指令里分配大块内存」（`string.rep("x", 1e9)` 只需一条指令），
+/// 所以在 VM 构造点同时装上内存上限，超限时分配返回 Lua 内存错误而不是拖垮宿主。
+pub(crate) const LUA_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+
 /// mlua 在建 state 时无条件打开 `base`（`luaL_requiref(state, "_G", luaopen_base, 1)`，
 /// mlua-0.11.6 `src/state/raw.rs:139`），`StdLib` 位掩码只能增删其它标准库、无法移除
 /// base。Lua 5.4 的 `dofile`、`loadfile`、`load` 都在 `base_funcs` 里，因此必须显式
@@ -68,6 +74,7 @@ pub(crate) fn sandbox_lua() -> mlua::Result<Lua> {
             | StdLib::COROUTINE,
         LuaOptions::default(),
     )?;
+    lua.set_memory_limit(LUA_MEMORY_LIMIT_BYTES)?;
     harden_globals(&lua)?;
     Ok(lua)
 }
@@ -187,6 +194,29 @@ assert(pcall(require, "hw.codec") == true,
 "#,
         );
         assert!(result.is_ok(), "require 逃逸用例失败：{result:?}");
+    }
+
+    #[test]
+    fn sandbox_lua_enforces_a_memory_limit() {
+        let lua = crate::sandbox::sandbox_lua().expect("sandbox VM must construct");
+        let result = lua
+            .load(
+                r#"
+local chunks = {}
+local index = 0
+while true do
+    index = index + 1
+    chunks[index] = string.rep("x", 1024 * 1024)
+end
+"#,
+            )
+            .set_name("memory-limit")
+            .exec();
+        let error = result.expect_err("unbounded allocation must hit the VM memory limit");
+        assert!(
+            matches!(error, mlua::Error::MemoryError(_)),
+            "expected a memory allocation error, got: {error:?}"
+        );
     }
 
     #[test]

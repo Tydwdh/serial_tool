@@ -5970,6 +5970,7 @@ dependencies = [
  "tool-core",
  "tool-databus",
  "tool-lua-host",
+ "tool-plugin-api",
  "tool-testing",
  "tool-transport",
 ]

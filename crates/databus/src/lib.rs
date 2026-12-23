@@ -377,13 +377,14 @@ impl DataBus {
         }
     }
 
-    pub fn publish(&self, mut event: Event) -> Event {
+    /// 发布事件并返回共享句柄；全程只分配一次 `Arc`，不再复制 `Event` 负载。
+    pub fn publish(&self, mut event: Event) -> Arc<Event> {
         let started = tool_core::monotonic_now_nanos();
         if event.id == 0 {
             event.id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         }
 
-        let arc = Arc::new(event.clone());
+        let arc = Arc::new(event);
 
         {
             let mut history = self.inner.history.lock();
@@ -447,7 +448,7 @@ impl DataBus {
             Ordering::Relaxed,
         );
 
-        event
+        arc
     }
 
     /// 注册一个 channel 型订阅者：计数器与 `Subscriber` 的入列在持锁期间一次完成。

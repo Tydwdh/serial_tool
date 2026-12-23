@@ -4,19 +4,7 @@
 use std::path::Path;
 
 pub const RUNTIMES: &[&str] = &["lua"];
-pub const LIVE_PERMISSIONS: &[&str] = &[
-    "bus",
-    "log",
-    "serial",
-    "ui",
-    "storage",
-    "timer",
-    "testing",
-    "dialog",
-    "fs.read.user_selected",
-    "task",
-    "config",
-];
+pub const LIVE_PERMISSIONS: &[&str] = &tool_plugin_api::LIVE_PERMISSIONS;
 pub const PANEL_KINDS: &[&str] = &["chart", "form", "attitude", "gauge", "table", "terminal"];
 pub const UI_SLOTS: &[&str] = &[
     "send.toolbar",
