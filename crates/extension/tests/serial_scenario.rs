@@ -1,8 +1,4 @@
-//! 仓库内场景文件的自动回归：`plugins/template.serial-chart/tests/serial.scenario.json`。
-//!
-//! 这条场景此前只能手工跑（`cargo run -p tool-extension --example plugin_scenario`），
-//! 模板插件坏了没人会知道。运行器本身不碰硬件：内存串口 + 真实
-//! PluginManager / Lua 运行时 / DataBus，用法与 `docs/plugins/scenarios.md` 一致。
+//! 仓库内插件场景的自动回归：通过内存虚拟串口 + 真实 Lua 运行时验证 `gcode-sender`。
 
 use std::path::Path;
 
@@ -10,13 +6,25 @@ use tool_extension::SerialPluginScenarioRunner;
 use tool_testing::{SerialPluginScenario, TestStatus};
 
 #[test]
-fn bundled_serial_chart_scenario_passes() {
+fn bundled_gcode_sender_scenario_passes() {
     let plugins_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let scenario_path = plugins_root.join("template.serial-chart/tests/serial.scenario.json");
-    let source = std::fs::read_to_string(&scenario_path)
-        .unwrap_or_else(|error| panic!("读取 {} 失败：{error}", scenario_path.display()));
-    let scenario: SerialPluginScenario =
-        serde_json::from_str(&source).expect("场景文件必须是合法 JSON");
+    let scenario: SerialPluginScenario = serde_json::from_value(serde_json::json!({
+        "name": "G-code 单条发送与校验握手",
+        "plugin_id": "gcode-sender",
+        "port": "TEST",
+        "timeout_ms": 1000,
+        "steps": [
+            { "action": "execute", "command": "gcode-sender.send_single", "input": "G28" },
+            { "action": "expect_tx", "text": "N0 M110 N0*125\n" },
+            { "action": "rx", "text": "ok\n" },
+            { "action": "expect_tx", "text": "N1 G28*18\n" },
+            { "action": "rx", "text": "ok\n" },
+            { "action": "expect_tx", "text": "N2 M2*35\n" },
+            { "action": "rx", "text": "ok\n" },
+            { "action": "expect_no_tx", "timeout_ms": 60 }
+        ]
+    }))
+    .expect("内置场景 JSON 必须合法");
 
     let report = SerialPluginScenarioRunner::new()
         .run(&plugins_root, &scenario)

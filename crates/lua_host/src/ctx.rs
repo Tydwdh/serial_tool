@@ -114,13 +114,7 @@ fn install_core_apis(
     if has_permission(config, "ui") {
         ctx.set(
             "ui",
-            create_ui_api(
-                lua,
-                bus.clone(),
-                config.source.clone(),
-                host_services.plugin_id.clone(),
-                &host_services.declared_panel_ids,
-            )?,
+            create_ui_api(lua, bus.clone(), config.source.clone())?,
         )?;
     }
 

@@ -1,12 +1,14 @@
 //! 设置页数据配额分区与缓冲调整动作。
 
-use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use std::rc::Rc;
+
+use gpui::{Context, IntoElement, ParentElement, Styled, div, px};
 use tool_application::AppCommand;
-use tool_ui::components::{mini_button, section_title};
+use tool_ui::components::section_title;
+use tool_ui::controls::{SliderCallback, slider, stepper};
 use tool_ui::theme::{TEXT_FAINT, TEXT_SECONDARY};
 
 use crate::WorkbenchApp;
-use crate::app::helpers::value_label;
 use crate::config;
 
 impl WorkbenchApp {
@@ -17,7 +19,7 @@ impl WorkbenchApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(12.))
             .child(section_title("终端与日志数据"))
             .child(self.settings_merge_window_row(merge, cx))
             .child(self.settings_terminal_limit_row(terminal_max, cx))
@@ -31,6 +33,13 @@ impl WorkbenchApp {
     }
 
     fn settings_merge_window_row(&self, merge: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.weak_entity();
+        let on_slide: SliderCallback = Rc::new(move |value, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.set_merge_window(value.round() as u64);
+                cx.notify();
+            });
+        });
         div()
             .flex()
             .items_center()
@@ -42,32 +51,34 @@ impl WorkbenchApp {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("终端空闲结束阈值"),
             )
-            .child(
-                mini_button(
-                    "merge-minus",
-                    "-5ms",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
-                        this.set_merge_window(value);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("减少终端空闲结束阈值 5ms"),
-            )
-            .child(value_label(format!("{merge} ms")))
-            .child(
-                mini_button(
-                    "merge-plus",
-                    "+5ms",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("增加终端空闲结束阈值 5ms"),
-            )
+            .child(slider(
+                "merge-window-slider",
+                self.window_state.merge_window_slider.clone(),
+                merge as f32,
+                (
+                    config::MIN_MERGE_WINDOW_MS as f32,
+                    config::MAX_MERGE_WINDOW_MS as f32,
+                    5.0,
+                ),
+                px(150.),
+                on_slide,
+            ))
+            .child(stepper(
+                "merge",
+                "终端空闲结束阈值",
+                format!("{merge} ms"),
+                merge > config::MIN_MERGE_WINDOW_MS,
+                merge < config::MAX_MERGE_WINDOW_MS,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.terminal_merge_window_ms.saturating_sub(5);
+                    this.set_merge_window(value);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_merge_window(this.settings.terminal_merge_window_ms + 5);
+                    cx.notify();
+                }),
+            ))
     }
 
     fn settings_terminal_limit_row(
@@ -86,32 +97,22 @@ impl WorkbenchApp {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("终端保留条数"),
             )
-            .child(
-                mini_button(
-                    "term-limit-minus",
-                    "-500",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        let value = this.settings.terminal_max_entries.saturating_sub(500);
-                        this.set_terminal_limit(value);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("减少终端保留条数 500"),
-            )
-            .child(value_label(format!("{terminal_max}")))
-            .child(
-                mini_button(
-                    "term-limit-plus",
-                    "+500",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_terminal_limit(this.settings.terminal_max_entries + 500);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("增加终端保留条数 500"),
-            )
+            .child(stepper(
+                "term-limit",
+                "终端保留条数",
+                format!("{terminal_max}"),
+                terminal_max > config::MIN_ENTRIES,
+                terminal_max < config::MAX_ENTRIES,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.terminal_max_entries.saturating_sub(500);
+                    this.set_terminal_limit(value);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_terminal_limit(this.settings.terminal_max_entries + 500);
+                    cx.notify();
+                }),
+            ))
     }
 
     fn settings_log_limit_row(&self, log_max: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -126,32 +127,22 @@ impl WorkbenchApp {
                     .text_color(tool_ui::theme::c(TEXT_SECONDARY))
                     .child("日志保留条数"),
             )
-            .child(
-                mini_button(
-                    "log-limit-minus",
-                    "-500",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        let value = this.settings.log_max_entries.saturating_sub(500);
-                        this.set_log_limit(value);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("减少日志保留条数 500"),
-            )
-            .child(value_label(format!("{log_max}")))
-            .child(
-                mini_button(
-                    "log-limit-plus",
-                    "+500",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_log_limit(this.settings.log_max_entries + 500);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("增加日志保留条数 500"),
-            )
+            .child(stepper(
+                "log-limit",
+                "日志保留条数",
+                format!("{log_max}"),
+                log_max > config::MIN_ENTRIES,
+                log_max < config::MAX_ENTRIES,
+                cx.listener(|this, _, _, cx| {
+                    let value = this.settings.log_max_entries.saturating_sub(500);
+                    this.set_log_limit(value);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.set_log_limit(this.settings.log_max_entries + 500);
+                    cx.notify();
+                }),
+            ))
     }
 
     pub(crate) fn set_merge_window(&mut self, value: u64) {

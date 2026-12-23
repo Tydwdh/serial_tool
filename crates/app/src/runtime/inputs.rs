@@ -224,7 +224,7 @@ impl WorkbenchApp {
         changed
     }
 
-    pub(crate) fn cleanup_plugin_runtime(&mut self, plugin_id: &str) -> Vec<u64> {
+    pub(crate) fn cleanup_plugin_runtime(&mut self, plugin_id: &str) {
         self.workbench.clear_plugin_file_authorization(plugin_id);
         let contribution_prefix = format!("{plugin_id}:");
         self.contribution_states
@@ -241,19 +241,6 @@ impl WorkbenchApp {
             .retain(|key, _| !key.starts_with(&setting_prefix));
         self.plugin_setting_input_cache
             .retain(|key, _| !key.starts_with(&setting_prefix));
-        self.dynamic.remove_by_plugin(plugin_id)
-    }
-
-    fn close_plugin_panels(&mut self, closed: &[u64]) -> bool {
-        let mut changed = false;
-        for id in closed {
-            changed |= self.dock.close_plugin_panel(*id);
-        }
-        if changed {
-            self.focus_restore = FocusRestore::Root;
-            self.persist();
-        }
-        changed
     }
 
     pub(crate) fn tick_plugins(&mut self, _cx: &mut Context<Self>) -> bool {
@@ -298,8 +285,7 @@ impl WorkbenchApp {
             }
         }
         for plugin_id in self.workbench.take_plugin_cleanup_requests() {
-            let closed = self.cleanup_plugin_runtime(&plugin_id);
-            let _ = self.close_plugin_panels(&closed);
+            self.cleanup_plugin_runtime(&plugin_id);
             changed = true;
         }
         let pending: Vec<String> = self.pending_plugin_reloads.iter().cloned().collect();
@@ -627,8 +613,7 @@ impl WorkbenchApp {
             let _ = self.workbench.dispatch(AppCommand::DisablePlugin {
                 plugin_id: plugin_id.to_owned(),
             });
-            let closed = self.cleanup_plugin_runtime(plugin_id);
-            self.close_plugin_panels(&closed);
+            self.cleanup_plugin_runtime(plugin_id);
             self.settings.enabled_plugins.retain(|id| id != plugin_id);
             self.persist();
         }
@@ -713,8 +698,7 @@ impl WorkbenchApp {
         let _ = self.workbench.dispatch(AppCommand::DiscoverPlugins {
             roots: vec![plugin_dir],
         });
-        let closed = self.cleanup_plugin_runtime(plugin_id);
-        self.close_plugin_panels(&closed);
+        self.cleanup_plugin_runtime(plugin_id);
         self.pending_plugin_reloads.remove(plugin_id);
         self.plugin_restore_attempted.remove(plugin_id);
         self.settings.enabled_plugins.retain(|id| id != plugin_id);
@@ -747,8 +731,7 @@ impl WorkbenchApp {
                 } else {
                     self.pending_plugin_reloads.remove(plugin_id);
                     self.settings.enabled_plugins.retain(|id| id != plugin_id);
-                    let closed = self.cleanup_plugin_runtime(plugin_id);
-                    self.close_plugin_panels(&closed);
+                    self.cleanup_plugin_runtime(plugin_id);
                     self.status_message = format!("已禁用插件 {plugin_id}");
                 }
                 self.persist();

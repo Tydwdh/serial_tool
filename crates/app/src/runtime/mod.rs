@@ -1,5 +1,6 @@
 pub(crate) mod inputs;
 pub(crate) mod serial;
+pub(crate) mod telemetry;
 pub(crate) mod wake;
 
 use std::cell::{Cell, RefCell};
@@ -26,7 +27,6 @@ use crate::config::layout_menu::LayoutMenuState;
 use crate::config::{self, AppSettings};
 use crate::devices::forms::DeviceFormInputs;
 use crate::dock::PanelKind;
-use crate::dynamic::{self};
 use crate::logs::state::LogState;
 use crate::plugins::dialog::{FileDialogResult, FileDialogState};
 use crate::plugins::state::MarketplaceRuntime;
@@ -104,6 +104,8 @@ impl WorkbenchApp {
         if theme_fallback {
             settings.theme_path = None;
         }
+        tool_ui::theme::set_ui_metrics(settings.ui_font_size, settings.ui_density.is_compact());
+        cx.set_reduce_motion(settings.reduce_motion);
         let custom_baud = cx.new(|cx| {
             TextInput::new("自定义波特率", settings.baud_rate.clone(), cx)
                 .mono()
@@ -132,6 +134,15 @@ impl WorkbenchApp {
         state.terminal.focus = Some(cx.focus_handle());
         state.logs.focus = Some(cx.focus_handle());
         state.register_input_observers(window, cx);
+        state.apply_window_material(window);
+        let window_title = crate::app::titlebar::format_window_title(
+            state
+                .config_session
+                .borrow()
+                .instance_info()
+                .map(|(slot, _)| slot),
+        );
+        window.set_window_title(&window_title);
         if theme_fallback {
             state.persist();
         }
@@ -312,9 +323,10 @@ impl WorkbenchApp {
         if theme_fallback {
             settings.theme_path = None;
         }
+        tool_ui::theme::set_ui_metrics(settings.ui_font_size, settings.ui_density.is_compact());
+        cx.set_reduce_motion(settings.reduce_motion);
         let ((export_tx, export_rx), (file_dialog_tx, file_dialog_rx)) = Self::dialog_channels();
         let (sender, terminal, logs) = Self::initial_panels(&settings, inputs.sender);
-        let dynamic = dynamic::DynamicPanels::new(&handles.bus);
         Self {
             workbench: handles.workbench, wake: handles.wake,
             scheduled_wake_deadline: Cell::new(None), font_zoom_accumulator: 0.0,
@@ -331,6 +343,8 @@ impl WorkbenchApp {
             device_forms: inputs.device_forms, plugin_setting_inputs: HashMap::new(),
             plugin_setting_input_cache: HashMap::new(), plugin_confirm_uninstall: None,
             started: Instant::now(), last_refresh: Instant::now(), rx_bytes: 0, tx_bytes: 0,
+            telemetry: crate::runtime::telemetry::ThroughputTracker::new(),
+            ssh_telemetry_seen: (0, 0),
             notification_ui: NotificationUi::new(&status_message),
             status_message, sender_error: None,
             config_session: RefCell::new(config_session),
@@ -341,7 +355,6 @@ impl WorkbenchApp {
             split_bounds: Rc::new(RefCell::new(HashMap::new())),
             root_focus: cx.focus_handle(), return_focus: None, focus_before_pointer_down: None,
             focus_restore: render::FocusRestore::None,
-            #[cfg(target_os = "windows")]
             titlebar_close_hovered: false,
             overlay: None, settings_category: SettingsCategory::Workspace, plugins_tab: 0,
             market: MarketplaceRuntime::default(), update: UpdateRuntime::initial(),
@@ -353,7 +366,7 @@ impl WorkbenchApp {
             contribution_states: HashMap::new(), reconnect: None,
             pending_connect_port: None, pending_plugin_reloads: HashSet::new(),
             plugin_restore_attempted: HashSet::new(), force_close_confirm: None,
-            export_tx, export_rx, dynamic, _bus: handles.bus,
+            export_tx, export_rx, _bus: handles.bus,
             file_dialog: FileDialogState::new(file_dialog_tx, file_dialog_rx),
         }
     }
@@ -427,7 +440,6 @@ impl WorkbenchApp {
         let mut changed = self.sync_inputs(cx);
         changed |= self.sync_ssh_panel_font(cx);
         changed |= self.tick_plugins(cx);
-        changed |= self.tick_dynamic(cx);
         changed |= self.poll_file_dialogs(cx);
         changed |= self.tick_periodic_send(cx);
         changed |= self.tick_marketplace();
@@ -454,6 +466,8 @@ impl WorkbenchApp {
         terminal_rows |= idle_rows;
         changed |= self.sync_transport_view();
         changed |= self.tick_reconnect(cx);
+        self.sync_ssh_telemetry(cx);
+        changed |= self.telemetry.tick(Instant::now());
         self.push_data_loss_notifications();
         self.sync_status_notification();
         if self.notification_ui.center.tick() {
@@ -665,25 +679,6 @@ impl WorkbenchApp {
         changed
     }
 
-    pub(crate) fn tick_dynamic(&mut self, cx: &mut Context<Self>) -> bool {
-        let result = self.dynamic.tick(cx);
-        let mut changed = result.changed;
-        for id in result.opened {
-            if self.dock.open_plugin_panel(id) {
-                self.persist();
-                changed = true;
-            }
-        }
-        for id in result.closed {
-            if self.dock.close_plugin_panel(id) {
-                self.focus_restore = render::FocusRestore::Root;
-                self.persist();
-                changed = true;
-            }
-        }
-        changed
-    }
-
     pub(crate) fn persist(&self) {
         if self.window_state.layout_read_only {
             return;
@@ -695,7 +690,7 @@ impl WorkbenchApp {
             schema_version: layout::SCHEMA_VERSION,
             main_ratio: layout::DEFAULT_MAIN_RATIO,
             sender_visible: true,
-            dock: self.dock.without_plugin_panels(),
+            dock: self.dock.clone(),
             settings,
             window: self.window_state.geometry.clone(),
             read_only: false,

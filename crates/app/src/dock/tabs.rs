@@ -1,7 +1,7 @@
 //! Dock tab strip, close buttons, drag ghost hooks, and drop-zone rendering.
 
 use gpui::{
-    AnyElement, Context, Div, FollowMode, FontWeight, IntoElement, ParentElement, Role,
+    AnyElement, BoxShadow, Context, Div, FollowMode, FontWeight, IntoElement, ParentElement, Role,
     SharedString, Stateful, Styled, Window, div, prelude::*, px, relative,
 };
 use tool_ui::icons;
@@ -21,8 +21,11 @@ impl WorkbenchApp {
             PanelKind::Devices => "devices".to_owned(),
             PanelKind::Ssh => "ssh".to_owned(),
             PanelKind::Sender => "sender".to_owned(),
-            PanelKind::Plugin(id) => format!("plugin-{id}"),
         }
+    }
+
+    pub(crate) fn drop_zone_group(pane_id: u64, zone: DropZone) -> String {
+        format!("dock-drop-{pane_id}-{}", zone as u64)
     }
 
     fn pane_tab_underline() -> Div {
@@ -31,9 +34,17 @@ impl WorkbenchApp {
             .bottom(px(0.))
             .left(px(6.))
             .right(px(6.))
-            .h(px(2.))
+            .h(px(2.5))
             .rounded_full()
             .bg(tool_ui::theme::c(ACCENT))
+            .shadow(vec![
+                BoxShadow::new(
+                    px(0.),
+                    px(0.),
+                    tool_ui::theme::accent_with_alpha(0.45).into(),
+                )
+                .blur_radius(px(6.)),
+            ])
     }
 
     pub(crate) fn pane_tab(
@@ -47,7 +58,6 @@ impl WorkbenchApp {
         let tab_key = Self::pane_tab_key(panel);
         let group = format!("dock-tab-group-{pane_id}-{tab_key}");
         let title = self.panel_title(panel);
-        let closable = !matches!(panel, PanelKind::Plugin(_));
         div()
             .relative()
             .group(group.clone())
@@ -56,11 +66,9 @@ impl WorkbenchApp {
             .child(Self::pane_tab_inner(
                 pane_id, panel, active, &tab_key, &title, cx,
             ))
-            .when(closable, |el| {
-                el.child(Self::pane_tab_close_button(
-                    pane_id, &tab_key, group, &title, panel, cx,
-                ))
-            })
+            .child(Self::pane_tab_close_button(
+                pane_id, &tab_key, group, &title, panel, cx,
+            ))
             .when(self.dragging_tab.is_some(), |el| {
                 el.child(self.tab_reorder_zone(pane_id, tab_index, false, cx))
                     .child(self.tab_reorder_zone(pane_id, tab_index + 1, true, cx))
@@ -112,7 +120,6 @@ impl WorkbenchApp {
         let drag = TabDrag { pane_id, panel };
         let weak = cx.weak_entity();
         let ghost_title = tab_title.to_owned();
-        let closable = !matches!(panel, PanelKind::Plugin(_));
         let aria_label = if active {
             format!("{tab_title}面板，当前")
         } else {
@@ -127,8 +134,7 @@ impl WorkbenchApp {
             .items_center()
             .gap(px(6.))
             .h(px(30.))
-            .when(closable, |el| el.pr(px(22.)))
-            .when(!closable, |el| el.pr(px(8.)))
+            .pr(px(22.))
             .pl(px(8.))
             .rounded(px(7.))
             .cursor_pointer()
@@ -209,7 +215,7 @@ impl WorkbenchApp {
 
     fn close_dock_panel(&mut self, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_pending_confirmations(cx);
-        if matches!(panel, PanelKind::Plugin(_)) || !self.dock.remove_panel(panel) {
+        if !self.dock.remove_panel(panel) {
             if self.dock.panel_count() <= 1 {
                 self.status_message = "至少保留一个面板".to_owned();
                 cx.notify();
@@ -306,6 +312,7 @@ impl WorkbenchApp {
         let key = pane_id * 10 + zone as u64;
         div()
             .id(("dock-drop-zone", key))
+            .group(Self::drop_zone_group(pane_id, zone))
             .flex()
             .items_center()
             .justify_center()
@@ -314,22 +321,31 @@ impl WorkbenchApp {
             .overflow_hidden()
             .rounded(px(9.))
             .border_1()
-            .border_color(tool_ui::theme::accent_with_alpha(0.24))
-            .bg(tool_ui::theme::accent_with_alpha(0.05))
+            .border_color(tool_ui::theme::accent_with_alpha(0.20))
+            .bg(tool_ui::theme::a(0xFFFFFF04))
             .text_size(px(11.))
             .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-            .text_color(tool_ui::theme::accent_with_alpha(0.85))
+            .text_color(tool_ui::theme::c(TEXT_MUTED))
             .truncate()
             .drag_over::<TabDrag>(|style, _, _, _| {
                 style
-                    .bg(tool_ui::theme::accent_with_alpha(0.32))
-                    .border_color(tool_ui::theme::c(ACCENT))
+                    .bg(tool_ui::theme::accent_with_alpha(0.16))
+                    .border_color(tool_ui::theme::accent_with_alpha(0.85))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             })
             .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                 this.handle_tab_drop(*drag, pane_id, zone, window, cx);
             }))
-            .child(label)
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(99.))
+                    .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
+                    .border_1()
+                    .border_color(tool_ui::theme::accent_with_alpha(0.32))
+                    .child(label),
+            )
     }
 
     pub(crate) fn handle_tab_reorder_drop(
@@ -388,4 +404,102 @@ impl WorkbenchApp {
         self.reconcile_focus_after_layout_change(window, cx);
         cx.notify();
     }
+
+    pub(crate) fn pane_drop_zones(&self, pane_id: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(tool_ui::theme::a(0x0000007A))
+            .child(drop_zone_ghost_layers(pane_id))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_row()
+                    .gap(px(6.))
+                    .p(px(8.))
+                    .child(
+                        self.drop_zone(pane_id, DropZone::Left, "左侧拆分", cx)
+                            .w(relative(0.24))
+                            .h_full(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(6.))
+                            .child(
+                                self.drop_zone(pane_id, DropZone::Top, "上方拆分", cx)
+                                    .flex_1()
+                                    .w_full(),
+                            )
+                            .child(
+                                self.drop_zone(pane_id, DropZone::Center, "合并为标签页", cx)
+                                    .flex_1()
+                                    .w_full(),
+                            )
+                            .child(
+                                self.drop_zone(pane_id, DropZone::Bottom, "下方拆分", cx)
+                                    .flex_1()
+                                    .w_full(),
+                            ),
+                    )
+                    .child(
+                        self.drop_zone(pane_id, DropZone::Right, "右侧拆分", cx)
+                            .w(relative(0.24))
+                            .h_full(),
+                    ),
+            )
+    }
+}
+
+fn drop_zone_ghost_layers(pane_id: u64) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .child(
+            drop_zone_ghost(pane_id, DropZone::Left)
+                .left(px(8.))
+                .top(px(8.))
+                .bottom(px(8.))
+                .w(relative(0.49)),
+        )
+        .child(
+            drop_zone_ghost(pane_id, DropZone::Right)
+                .right(px(8.))
+                .top(px(8.))
+                .bottom(px(8.))
+                .w(relative(0.49)),
+        )
+        .child(
+            drop_zone_ghost(pane_id, DropZone::Top)
+                .left(px(8.))
+                .right(px(8.))
+                .top(px(8.))
+                .h(relative(0.48)),
+        )
+        .child(
+            drop_zone_ghost(pane_id, DropZone::Bottom)
+                .left(px(8.))
+                .right(px(8.))
+                .bottom(px(8.))
+                .h(relative(0.48)),
+        )
+        .child(drop_zone_ghost(pane_id, DropZone::Center).inset(px(8.)))
+}
+
+fn drop_zone_ghost(pane_id: u64, zone: DropZone) -> Div {
+    div()
+        .absolute()
+        .rounded(px(9.))
+        .border_2()
+        .border_color(tool_ui::theme::c(ACCENT))
+        .bg(tool_ui::theme::accent_with_alpha(0.22))
+        .opacity(0.0)
+        .group_drag_over::<TabDrag>(WorkbenchApp::drop_zone_group(pane_id, zone), |style| {
+            style.opacity(1.0)
+        })
 }

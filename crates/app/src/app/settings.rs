@@ -7,29 +7,26 @@ use gpui::{
 };
 use tool_ui::components::{ghost_button, icon_button, mini_button, section_title};
 use tool_ui::icons;
-use tool_ui::theme::{
-    ACCENT, BORDER, BORDER_STRONG, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
+use tool_ui::theme::{BORDER, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY};
 
-use crate::app::helpers::{apply_theme_choice, fade_in_element, rise_in_element, tooltip_view};
+use crate::WorkbenchApp;
+use crate::app::helpers::{fade_in_element, rise_in_element, tooltip_view};
+use crate::app::titlebar::effective_titlebar_height;
 use crate::app::types::{OverlayPage, SettingsCategory, WindowConfirm};
 use crate::config;
-use crate::{TITLEBAR_HEIGHT, WorkbenchApp};
-
-const DEFAULT_THEME_CHOICE_ID: &str = "__nebula_default__";
 
 impl WorkbenchApp {
     pub(crate) fn render_overlay(
         &mut self,
         page: OverlayPage,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (title, body) = match page {
             OverlayPage::Settings => ("设置", self.settings_overlay_body(cx).into_any_element()),
             OverlayPage::Plugins => ("插件", self.plugins_overlay_body(cx).into_any_element()),
         };
-        let top = px(TITLEBAR_HEIGHT);
+        let top = px(effective_titlebar_height(window));
         div()
             .absolute()
             .top(top)
@@ -397,199 +394,6 @@ impl WorkbenchApp {
                             .child("仅重置面板位置，不修改主题、串口和插件状态"),
                     ),
             )
-    }
-
-    pub(crate) fn settings_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_dir = config::user_themes_dir();
-        let _ = std::fs::create_dir_all(&theme_dir);
-        let open_dir = theme_dir.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(section_title("界面主题"))
-            .child(self.settings_theme_choices(&theme_dir, cx))
-            .child(self.settings_theme_buttons(open_dir, cx))
-            .child(section_title("等宽字体大小"))
-            .child(self.settings_font_size_row(cx))
-    }
-
-    fn settings_theme_choices(&self, theme_dir: &Path, cx: &mut Context<Self>) -> impl IntoElement {
-        let choices = std::iter::once(tool_ui::theme::ThemeChoice {
-            id: DEFAULT_THEME_CHOICE_ID.to_owned(),
-            name: "Nebula 默认".to_owned(),
-            path: None,
-            builtin: true,
-        })
-        .chain(tool_ui::theme::discover_themes(theme_dir));
-        let current = self.settings.theme_path.clone();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .children(choices.enumerate().map(|(index, choice)| {
-                let value = choice
-                    .path
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| choice.id.clone());
-                let selected = if current.is_none() {
-                    choice.id == DEFAULT_THEME_CHOICE_ID
-                } else {
-                    current.as_deref() == Some(value.as_str())
-                };
-                div()
-                    .id(("theme-choice", index))
-                    .role(Role::Button)
-                    .aria_label(if selected {
-                        format!("{}，当前主题", choice.name)
-                    } else {
-                        format!("切换到主题 {}", choice.name)
-                    })
-                    .px(px(9.))
-                    .py(px(5.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if selected {
-                        tool_ui::theme::c(ACCENT)
-                    } else {
-                        tool_ui::theme::c(BORDER_SUBTLE)
-                    })
-                    .bg(if selected {
-                        tool_ui::theme::accent_with_alpha(0.12)
-                    } else {
-                        tool_ui::theme::c(tool_ui::theme::BG_INPUT)
-                    })
-                    .text_size(px(11.))
-                    .text_color(if selected {
-                        tool_ui::theme::c(TEXT_PRIMARY)
-                    } else {
-                        tool_ui::theme::c(TEXT_SECONDARY)
-                    })
-                    .hover(|style| style.border_color(tool_ui::theme::c(BORDER_STRONG)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if value == DEFAULT_THEME_CHOICE_ID {
-                            tool_ui::theme::reset_theme();
-                            this.settings.theme_path = None;
-                            this.status_message = "已应用默认主题：Nebula".to_owned();
-                            this.persist();
-                        } else {
-                            this.apply_theme_and_persist(&value);
-                        }
-                        cx.notify();
-                    }))
-                    .child(choice.name)
-            }))
-    }
-
-    fn settings_theme_buttons(
-        &self,
-        open_dir: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(ghost_button(
-                "theme-default",
-                None,
-                "恢复默认主题",
-                cx.listener(|this, _, _, cx| {
-                    tool_ui::theme::reset_theme();
-                    this.settings.theme_path = None;
-                    this.persist();
-                    this.status_message = "已恢复默认主题".to_owned();
-                    cx.notify();
-                }),
-            ))
-            .child(ghost_button(
-                "theme-refresh",
-                None,
-                "刷新列表",
-                cx.listener(|this, _, _, cx| {
-                    let count =
-                        1 + tool_ui::theme::discover_themes(&config::user_themes_dir()).len();
-                    this.status_message = format!("已刷新主题列表，共 {count} 个主题");
-                    cx.notify();
-                }),
-            ))
-            .child(ghost_button(
-                "theme-open-dir",
-                None,
-                "打开主题目录",
-                cx.listener(move |this, _, _, cx| {
-                    let _ = std::fs::create_dir_all(&open_dir);
-                    if let Err(error) = open::that(&open_dir) {
-                        this.status_message = format!("打开主题目录失败：{error}");
-                    }
-                    cx.notify();
-                }),
-            ))
-    }
-
-    fn settings_font_size_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                mini_button(
-                    "font-minus",
-                    "−",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_font_size(this.settings.monospace_font_size - 1.0);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("减小等宽字体"),
-            )
-            .child(
-                div()
-                    .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
-                    .text_size(px(12.))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                    .child(format!("{:.0}px", self.settings.monospace_font_size)),
-            )
-            .child(
-                mini_button(
-                    "font-plus",
-                    "+",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_font_size(this.settings.monospace_font_size + 1.0);
-                        cx.notify();
-                    }),
-                )
-                .aria_label("增大等宽字体"),
-            )
-    }
-
-    pub(crate) fn apply_theme_and_persist(&mut self, choice: &str) {
-        match apply_theme_choice(choice) {
-            Ok(()) => {
-                self.settings.theme_path = Some(choice.to_owned());
-                self.terminal_invalidate_text_metrics();
-                self.status_message = format!("已应用主题：{choice}");
-                self.persist();
-            }
-            Err(error) => {
-                self.status_message = format!("加载主题失败：{error}");
-            }
-        }
-    }
-
-    pub(crate) fn set_font_size(&mut self, size: f32) {
-        self.settings.monospace_font_size =
-            size.clamp(config::MIN_FONT_SIZE, config::MAX_FONT_SIZE);
-        self.terminal_invalidate_text_metrics();
-        self.terminal.scroll.remeasure();
-        self.logs.scroll.remeasure();
-        self.terminal.row_bounds.borrow_mut().clear();
-        self.logs.row_bounds.borrow_mut().clear();
-        self.persist();
     }
 
     pub(crate) fn settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {

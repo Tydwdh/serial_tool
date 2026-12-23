@@ -260,11 +260,7 @@ pub fn load_layout(path: &Path) -> LayoutState {
         };
     }
     match serde_json::from_value::<LayoutState>(value) {
-        Ok(mut state) => {
-            state = state.sanitized();
-            state.dock = state.dock.without_plugin_panels();
-            state
-        }
+        Ok(state) => state.sanitized(),
         Err(error) => {
             quarantine_layout(path, &format!("配置字段无效：{error}"));
             LayoutState::default()

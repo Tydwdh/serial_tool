@@ -24,7 +24,6 @@ pub enum PanelKind {
     Devices,
     Ssh,
     Sender,
-    Plugin(u64),
 }
 
 impl PanelKind {
@@ -35,7 +34,6 @@ impl PanelKind {
             PanelKind::Devices => "设备",
             PanelKind::Ssh => "SSH",
             PanelKind::Sender => "发送",
-            PanelKind::Plugin(_) => "插件",
         }
     }
 
@@ -47,7 +45,6 @@ impl PanelKind {
             PanelKind::Devices => "devices",
             PanelKind::Ssh => "ssh",
             PanelKind::Sender => "sender",
-            PanelKind::Plugin(_) => "plugin",
         }
     }
 
@@ -58,7 +55,6 @@ impl PanelKind {
             PanelKind::Devices => "端口与参数",
             PanelKind::Ssh => "SSH / 串口控制台",
             PanelKind::Sender => "指令与周期发送",
-            PanelKind::Plugin(_) => "插件面板",
         }
     }
 
@@ -426,49 +422,7 @@ impl DockTree {
     }
 
     pub fn reset(&mut self) {
-        let plugin_ids = self.plugin_panel_ids();
-        let mut fresh = DockTree::default();
-        for id in plugin_ids {
-            fresh.open_plugin_panel(id);
-        }
-        *self = fresh;
-    }
-
-    /// 动态插件标签只在运行期存在；持久化/加载时剔除，避免卸载或禁用的插件留下孤儿标签。
-    pub fn without_plugin_panels(&self) -> Self {
-        let mut tree = self.clone();
-        for pane in tree.root.panes_mut() {
-            let active_panel = pane.active_panel();
-            let has_plugin = pane
-                .tabs
-                .iter()
-                .any(|tab| matches!(tab, PanelKind::Plugin(_)));
-            if !has_plugin {
-                continue;
-            }
-            pane.tabs.retain(|tab| !matches!(tab, PanelKind::Plugin(_)));
-            if pane.tabs.is_empty() {
-                pane.active = 0;
-                continue;
-            }
-            pane.active = active_panel
-                .and_then(|panel| pane.tabs.iter().position(|tab| *tab == panel))
-                .unwrap_or_else(|| pane.active.min(pane.tabs.len().saturating_sub(1)));
-        }
-        tree.collapse();
-        tree.sanitized()
-    }
-
-    fn plugin_panel_ids(&self) -> Vec<u64> {
-        let mut ids = Vec::new();
-        for pane in self.root.panes() {
-            for tab in &pane.tabs {
-                if let PanelKind::Plugin(id) = tab {
-                    ids.push(*id);
-                }
-            }
-        }
-        ids
+        *self = DockTree::default();
     }
 
     /// 将已有面板切为当前激活标签；返回是否真的改变了激活标签。
@@ -487,49 +441,6 @@ impl DockTree {
         }
         pane.active = index;
         true
-    }
-
-    pub fn open_plugin_panel(&mut self, id: u64) -> bool {
-        let panel = PanelKind::Plugin(id);
-        if self
-            .root
-            .panes()
-            .iter()
-            .any(|pane| pane.tabs.contains(&panel))
-        {
-            return self.focus_panel_any(panel);
-        }
-        let Some(pane) = self.root.panes_mut().into_iter().next() else {
-            self.reset();
-            return self.open_plugin_panel(id);
-        };
-        pane.tabs.push(panel);
-        pane.active = pane.tabs.len().saturating_sub(1);
-        true
-    }
-
-    pub fn close_plugin_panel(&mut self, id: u64) -> bool {
-        let panel = PanelKind::Plugin(id);
-        for pane in self.root.panes_mut() {
-            if let Some(index) = pane.tabs.iter().position(|tab| *tab == panel) {
-                pane.tabs.remove(index);
-                if index < pane.active {
-                    pane.active = pane.active.saturating_sub(1);
-                }
-                pane.active = pane.active.min(pane.tabs.len().saturating_sub(1));
-                self.collapse();
-                if self
-                    .root
-                    .panes()
-                    .into_iter()
-                    .all(|pane| pane.tabs.is_empty())
-                {
-                    self.reset();
-                }
-                return true;
-            }
-        }
-        false
     }
 }
 
@@ -1072,42 +983,8 @@ mod tests {
     }
 
     #[test]
-    fn open_plugin_panel_reports_activation_change() {
+    fn reset_restores_default_split_layout() {
         let mut tree = DockTree::default();
-        assert!(tree.open_plugin_panel(7));
-        assert!(tree.active_contains(PanelKind::Plugin(7)));
-        assert!(!tree.open_plugin_panel(7));
-        assert!(tree.activate(1, PanelKind::Terminal));
-        assert!(tree.open_plugin_panel(7));
-        assert!(tree.active_contains(PanelKind::Plugin(7)));
-    }
-
-    #[test]
-    fn without_plugin_panels_drops_dynamic_tabs_and_keeps_builtin_selection() {
-        let mut tree = DockTree::default();
-        tree.open_plugin_panel(7);
-        assert!(tree.active_contains(PanelKind::Plugin(7)));
-        let stripped = tree.without_plugin_panels();
-        assert!(!stripped.active_contains(PanelKind::Plugin(7)));
-        assert!(stripped.contains(PanelKind::Terminal));
-        assert!(stripped.contains(PanelKind::Sender));
-        let DockNode::Split(split) = &stripped.root else {
-            panic!("main and sender panes should remain split");
-        };
-        let DockNode::Tabs(pane) = split.first.as_ref() else {
-            panic!("plugin-only pane should collapse into main");
-        };
-        assert_eq!(
-            pane.tabs,
-            vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
-        );
-    }
-
-    #[test]
-    fn reset_reopens_open_plugin_panels_in_default_layout() {
-        let mut tree = DockTree::default();
-        assert!(tree.open_plugin_panel(3));
-        assert!(tree.open_plugin_panel(9));
         assert!(tree.drop_tab(
             TabDrag {
                 pane_id: 1,
@@ -1126,13 +1003,7 @@ mod tests {
         };
         assert_eq!(
             pane.tabs,
-            vec![
-                PanelKind::Terminal,
-                PanelKind::Logs,
-                PanelKind::Devices,
-                PanelKind::Plugin(3),
-                PanelKind::Plugin(9),
-            ]
+            vec![PanelKind::Terminal, PanelKind::Logs, PanelKind::Devices]
         );
         let DockNode::Tabs(sender) = split.second.as_ref() else {
             panic!("sender pane");

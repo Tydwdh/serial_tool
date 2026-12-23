@@ -114,32 +114,13 @@
 ---@field write_line_and_expect fun(port: string, line: string, options?: HwSerialWriteExpectOptions): HwSerialWriteExpectResult
 ---@field flush_rx fun(port: string)
 
----@class HwPanelConfig
----@field id string
----@field title string?
----@field [string] any
-
 ---@class HwLogEntry
 ---@field level HwLogLevel?
 ---@field message string
 
 ---@class HwUiApi
----@field create_chart fun(config: HwPanelConfig)
----@field create_form fun(config: HwPanelConfig)
----@field create_attitude fun(config: HwPanelConfig)
----@field create_gauge fun(config: HwPanelConfig)
----@field create_table fun(config: HwPanelConfig)
----@field remove_panel fun(panel_id: string)
----@field get_panel fun(panel_id: string): table?
----@field set_value fun(panel_id: string, field_id: string, value: any)
----@field set_values fun(panel_id: string, values: table)
----@field table_set_rows fun(panel_id: string, rows: table[])
----@field table_append_rows fun(panel_id: string, rows: table[])
----@field table_remove_rows fun(panel_id: string, row_ids: string[])
----@field table_clear fun(panel_id: string)
 ---@field set_contribution_value fun(contribution_id: string, value: any)
----@field set_enabled fun(panel_id: string, field_id: string, enabled: boolean)
----@field set_visible fun(panel_id: string, field_id: string, visible: boolean)
+---@field set_status fun(message: string)
 
 ---@class HwTimerApi
 ---@field after fun(ms: integer, callback: fun()): string

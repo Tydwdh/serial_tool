@@ -11,8 +11,9 @@ use tool_ui::icons::icon;
 use tool_ui::theme::{AMBER, BG_ELEVATED, BORDER_STRONG, RED, TEXT_PRIMARY, TEXT_SECONDARY};
 
 use crate::app::helpers::{fade_in_element, tooltip_view};
+use crate::app::titlebar::effective_titlebar_height;
 use crate::runtime::wake::min_deadline;
-use crate::{TITLEBAR_HEIGHT, TOP_BAR_HEIGHT, WorkbenchApp};
+use crate::{TOP_BAR_HEIGHT, WorkbenchApp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusLevel {
@@ -428,14 +429,7 @@ impl WorkbenchApp {
                         .border_1()
                         .border_color(tool_ui::theme::c(BORDER_STRONG))
                         .bg(tool_ui::theme::c(BG_ELEVATED))
-                        .shadow(vec![
-                            gpui::BoxShadow::new(
-                                px(0.),
-                                px(10.),
-                                tool_ui::theme::a(0x0000006B).into(),
-                            )
-                            .blur_radius(px(28.)),
-                        ])
+                        .shadow(vec![tool_ui::theme::popover_shadow()])
                         .p(px(10.))
                         .flex()
                         .flex_col()
@@ -485,11 +479,11 @@ impl WorkbenchApp {
         .into_any_element()
     }
 
-    pub(crate) fn toast_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn toast_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let toasts = self.notification_ui.center.toasts();
         div()
             .absolute()
-            .top(px(TITLEBAR_HEIGHT + TOP_BAR_HEIGHT + 8.))
+            .top(px(effective_titlebar_height(window) + TOP_BAR_HEIGHT + 8.))
             .right(px(14.))
             .w(px(320.))
             .flex()
@@ -510,10 +504,7 @@ impl WorkbenchApp {
             .border_1()
             .border_color(tool_ui::theme::c(color))
             .bg(tool_ui::theme::c(BG_ELEVATED))
-            .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(8.), tool_ui::theme::a(0x0000006B).into())
-                    .blur_radius(px(24.)),
-            ])
+            .shadow(vec![tool_ui::theme::popover_shadow()])
             .overflow_hidden()
             .child(
                 div()

@@ -114,7 +114,6 @@ mod tests {
             stop_flag: None,
             line_buffers: None,
             config_store: None,
-            declared_panel_ids: Default::default(),
         }
     }
 
@@ -195,10 +194,10 @@ mod tests {
     fn lua_bus_publish_accepts_tables() {
         let bus = DataBus::new();
         let transport = TransportManager::new(bus.clone());
-        let rx = bus.subscribe(TopicFilter::exact(topics::PROTOCOL_PID_SAMPLE));
+        let rx = bus.subscribe(TopicFilter::exact("protocol.telemetry.sample"));
 
         run_script_for_test(
-            "ctx.bus.publish('protocol.pid.sample', { t = 1, target = 2.5, actual = 2.0 })",
+            "ctx.bus.publish('protocol.telemetry.sample', { t = 1, target = 2.5, actual = 2.0 })",
             bus,
             transport,
         )
@@ -206,7 +205,7 @@ mod tests {
 
         let event = rx.drain().pop().unwrap();
 
-        assert_eq!(event.topic, topics::PROTOCOL_PID_SAMPLE);
+        assert_eq!(event.topic, "protocol.telemetry.sample");
 
         assert_eq!(
             event.payload.text_lossy(),
@@ -634,41 +633,31 @@ ctx.log.info("waiter-ready")
     }
 
     #[test]
-    fn lua_ui_create_chart_publishes_panel_event() {
+    fn lua_ui_contribution_and_status_publish_events() {
         let bus = DataBus::new();
         let transport = TransportManager::new(bus.clone());
-        let rx = bus.subscribe(TopicFilter::exact(topics::UI_PANEL_CREATE));
+        let contributions = bus.subscribe(TopicFilter::exact(topics::UI_CONTRIBUTION_SET_VALUE));
+        let statuses = bus.subscribe(TopicFilter::exact(topics::UI_SET_STATUS));
 
         run_script_for_test(
-            "ctx.ui.create_chart({ id = 'pid-chart', title = 'PID Chart', topic_prefix = 'protocol.pid.' })",
+            "ctx.ui.set_contribution_value('gcode-sender.progress', { value = 0.5, text = '1/2' })\nctx.ui.set_status('ready')",
             bus,
             transport,
         )
         .unwrap();
 
-        let event = rx.drain().pop().unwrap();
+        let contrib = contributions.drain().pop().unwrap();
+        assert_eq!(contrib.topic, topics::UI_CONTRIBUTION_SET_VALUE);
+        assert!(
+            contrib
+                .payload
+                .text_lossy()
+                .contains("gcode-sender.progress")
+        );
 
-        assert_eq!(event.topic, topics::UI_PANEL_CREATE);
-        assert!(event.payload.text_lossy().contains("pid-chart"));
-    }
-
-    #[test]
-    fn lua_ui_create_attitude_publishes_panel_event() {
-        let bus = DataBus::new();
-        let transport = TransportManager::new(bus.clone());
-        let rx = bus.subscribe(TopicFilter::exact(topics::UI_PANEL_CREATE));
-
-        run_script_for_test(
-            "ctx.ui.create_attitude({ id = 'imu-attitude', title = 'IMU Attitude' })",
-            bus,
-            transport,
-        )
-        .unwrap();
-
-        let event = rx.drain().pop().unwrap();
-
-        assert_eq!(event.topic, topics::UI_PANEL_CREATE);
-        assert!(event.payload.text_lossy().contains("imu-attitude"));
+        let status = statuses.drain().pop().unwrap();
+        assert_eq!(status.topic, topics::UI_SET_STATUS);
+        assert!(status.payload.text_lossy().contains("ready"));
     }
 
     #[test]

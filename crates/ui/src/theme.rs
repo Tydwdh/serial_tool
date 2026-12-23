@@ -4,7 +4,7 @@
 //! 低对比灰阶文字与细描边；其余内置主题通过同一套语义令牌覆盖。
 //! 所有界面代码只引用这里的语义令牌，禁止在面板里硬编码色值或字号。
 
-use gpui::{Font, FontFallbacks, FontWeight, Rgba, rgb, rgba};
+use gpui::{BoxShadow, Font, FontFallbacks, FontWeight, Pixels, Rgba, px, rgb, rgba};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -86,13 +86,47 @@ struct ActiveTheme {
 
 static ACTIVE_PALETTE: LazyLock<RwLock<Option<ActiveTheme>>> = LazyLock::new(|| RwLock::new(None));
 
-/// 可选主题条目（用于设置页下拉/列表）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
+struct UiMetrics {
+    font_size: f32,
+    compact: bool,
+}
+
+impl Default for UiMetrics {
+    fn default() -> Self {
+        Self {
+            font_size: 12.0,
+            compact: false,
+        }
+    }
+}
+
+static UI_METRICS: LazyLock<RwLock<UiMetrics>> =
+    LazyLock::new(|| RwLock::new(UiMetrics::default()));
+
+/// 主题视觉缩略预览色板。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThemePreview {
+    pub dark_mode: bool,
+    pub bg_app: Rgba,
+    pub bg_panel: Rgba,
+    pub bg_elevated: Rgba,
+    pub border: Rgba,
+    pub text_primary: Rgba,
+    pub accent: Rgba,
+    pub green: Rgba,
+    pub amber: Rgba,
+    pub red: Rgba,
+}
+
+/// 可选主题条目（用于设置页色卡网格）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct ThemeChoice {
     pub id: String,
     pub name: String,
     pub path: Option<std::path::PathBuf>,
     pub builtin: bool,
+    pub preview: ThemePreview,
 }
 
 /// 解析 `#RRGGBB` / `#RRGGBBAA`。
@@ -311,6 +345,39 @@ fn build_palette(theme: &ThemeFile) -> Result<ActiveTheme, String> {
     })
 }
 
+pub fn default_theme_preview() -> ThemePreview {
+    ThemePreview {
+        dark_mode: true,
+        bg_app: rgb(BG_APP),
+        bg_panel: rgb(BG_PANEL),
+        bg_elevated: rgb(BG_ELEVATED),
+        border: rgb(BORDER),
+        text_primary: rgb(TEXT_PRIMARY),
+        accent: rgb(ACCENT),
+        green: rgb(GREEN),
+        amber: rgb(AMBER),
+        red: rgb(RED),
+    }
+}
+
+fn preview_from_source(source: &str, name: &str) -> Result<ThemePreview, String> {
+    let theme = parse_theme(source, name, 0)?;
+    validate_theme(&theme)?;
+    let raw = extract_colors(&theme);
+    Ok(ThemePreview {
+        dark_mode: theme.dark_mode.unwrap_or(true),
+        bg_app: raw.bg_deep,
+        bg_panel: raw.bg_card,
+        bg_elevated: raw.bg_tertiary,
+        border: raw.border_light,
+        text_primary: raw.text_primary,
+        accent: raw.blue,
+        green: raw.green,
+        amber: raw.yellow,
+        red: raw.red,
+    })
+}
+
 /// 应用一份主题 JSON 文本（支持 `base` 继承内置主题）。
 pub fn apply_theme_text(source: &str, source_name: &str) -> Result<String, String> {
     let theme = parse_theme(source, source_name, 0)?;
@@ -357,15 +424,16 @@ pub fn active_theme_is_dark() -> bool {
         .unwrap_or(true)
 }
 
-/// 枚举可选主题：内置主题 + 用户主题目录中的 JSON 文件。
+/// 枚举可选主题：内置主题 + 用户主题目录中的 JSON 文件，附带缩略色卡元数据。
 pub fn discover_themes(user_dir: &Path) -> Vec<ThemeChoice> {
     let mut choices: Vec<ThemeChoice> = BUNDLED_THEMES
         .iter()
-        .map(|(id, name, _)| ThemeChoice {
+        .map(|(id, name, source)| ThemeChoice {
             id: (*id).to_owned(),
             name: (*name).to_owned(),
             path: None,
             builtin: true,
+            preview: preview_from_source(source, id).unwrap_or_else(|_| default_theme_preview()),
         })
         .collect();
     if let Ok(entries) = std::fs::read_dir(user_dir) {
@@ -380,9 +448,10 @@ pub fn discover_themes(user_dir: &Path) -> Vec<ThemeChoice> {
             .collect();
         files.sort();
         for path in files {
-            let name = std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|source| serde_json::from_str::<ThemeFile>(&source).ok())
+            let source = std::fs::read_to_string(&path).ok();
+            let name = source
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<ThemeFile>(text).ok())
                 .map(|theme| theme.name)
                 .unwrap_or_else(|| {
                     path.file_stem()
@@ -390,11 +459,16 @@ pub fn discover_themes(user_dir: &Path) -> Vec<ThemeChoice> {
                         .unwrap_or("自定义主题")
                         .to_owned()
                 });
+            let preview = source
+                .as_deref()
+                .and_then(|text| preview_from_source(text, &name).ok())
+                .unwrap_or_else(default_theme_preview);
             choices.push(ThemeChoice {
                 id: path.display().to_string(),
                 name,
                 path: Some(path),
                 builtin: false,
+                preview,
             });
         }
     }
@@ -474,10 +548,88 @@ pub fn a(rgba_hex: u32) -> Rgba {
 }
 
 /// 当前强调色的半透明覆盖，供选中、焦点与描边使用。
-pub fn accent_with_alpha(alpha: f32) -> Rgba {
-    let mut color = c(ACCENT);
+pub fn color_with_alpha(hex: u32, alpha: f32) -> Rgba {
+    let mut color = c(hex);
     color.a = alpha.clamp(0.0, 1.0);
     color
+}
+
+pub fn accent_with_alpha(alpha: f32) -> Rgba {
+    color_with_alpha(ACCENT, alpha)
+}
+
+pub fn window_root_bg(translucent: bool) -> Rgba {
+    if translucent && active_theme_is_dark() {
+        color_with_alpha(BG_APP, 0.78)
+    } else {
+        c(BG_APP)
+    }
+}
+
+pub fn titlebar_bg(translucent: bool) -> Rgba {
+    if translucent && active_theme_is_dark() {
+        color_with_alpha(BG_PANEL, 0.86)
+    } else {
+        c(BG_PANEL)
+    }
+}
+
+/// 明暗主题自适应的浮层投影。
+pub fn popover_shadow() -> BoxShadow {
+    let color = if active_theme_is_dark() {
+        rgba(0x0000_00B0)
+    } else {
+        rgba(0x0F17_2A2E)
+    };
+    BoxShadow::new(px(0.), px(10.), color.into()).blur_radius(px(28.))
+}
+
+/// 明暗主题自适应的卡片轻投影。
+pub fn card_shadow() -> BoxShadow {
+    let color = if active_theme_is_dark() {
+        rgba(0x0000_003A)
+    } else {
+        rgba(0x0F17_2A10)
+    };
+    BoxShadow::new(px(0.), px(2.), color.into()).blur_radius(px(10.))
+}
+
+/// 更新界面字号基准与紧凑排版偏好。
+pub fn set_ui_metrics(font_size: f32, compact: bool) {
+    if let Ok(mut metrics) = UI_METRICS.write() {
+        metrics.font_size = font_size.clamp(11.0, 16.0);
+        metrics.compact = compact;
+    }
+}
+
+pub fn scale_ui_size(base: f32, font_size: f32) -> f32 {
+    (base * (font_size.clamp(11.0, 16.0) / 12.0)).clamp(9.0, 32.0)
+}
+
+pub fn scale_density_space(base: f32, compact: bool) -> f32 {
+    if compact {
+        (base * 0.78).max(1.0)
+    } else {
+        base
+    }
+}
+
+/// 按当前 UI 字号缩放字体大小（基准 `12px` = `1.0x`）。
+pub fn ui_text_px(base: f32) -> Pixels {
+    let size = UI_METRICS
+        .read()
+        .map(|metrics| metrics.font_size)
+        .unwrap_or(12.0);
+    px(scale_ui_size(base, size))
+}
+
+/// 按当前排版密度缩放内边距与间距。
+pub fn density_px(base: f32) -> Pixels {
+    let compact = UI_METRICS
+        .read()
+        .map(|metrics| metrics.compact)
+        .unwrap_or(false);
+    px(scale_density_space(base, compact))
 }
 
 /// 界面字体：Windows 使用系统 Segoe UI，其它平台使用随包分发的 Noto Sans SC；
@@ -616,5 +768,30 @@ mod tests {
         assert!(parse_hex_color("#红色ab").is_err());
         assert!(parse_hex_color("红色ab").is_err());
         assert!(parse_hex_color("#1122３3").is_err());
+    }
+
+    #[test]
+    fn theme_discovery_populates_dark_and_light_previews() {
+        let choices = discover_themes(Path::new("."));
+        assert!(choices.len() >= 10);
+        let latte = choices
+            .iter()
+            .find(|choice| choice.id == "catppuccin-latte")
+            .expect("latte bundled");
+        assert!(!latte.preview.dark_mode);
+        let linear = choices
+            .iter()
+            .find(|choice| choice.id == "linear-dark")
+            .expect("linear-dark bundled");
+        assert!(linear.preview.dark_mode);
+        assert_ne!(latte.preview.bg_app, linear.preview.bg_app);
+    }
+
+    #[test]
+    fn ui_size_and_density_helpers_scale_cleanly() {
+        assert_eq!(scale_ui_size(12.0, 12.0), 12.0);
+        assert!((scale_ui_size(12.0, 15.0) - 15.0).abs() < 0.001);
+        assert_eq!(scale_density_space(10.0, false), 10.0);
+        assert!((scale_density_space(10.0, true) - 7.8).abs() < 0.01);
     }
 }

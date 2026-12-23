@@ -1,11 +1,8 @@
-//! 仓库内 `plugins/*/plugin.json` 的发现期校验。
-//!
-//! 应用启动时 `PluginManager::scan_roots` 会把清单错误折成诊断，只有真正打开插件页
-//! 才会看到；CI 里没有这条路径。这个用例把同一份 `PluginManifest::validate()` 搬到
-//! 测试里，保证提交进仓库的示例/内置插件至少能通过解析与白名单校验。
+//! 仓库内 `plugins/*/plugin.json` 的发现期校验与内置插件启用回归。
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use tool_extension::manifest::PluginManifest;
 
@@ -43,14 +40,6 @@ fn bundled_plugin_manifests_parse_and_validate() {
             manifest_path.display(),
             manifest.live_main()
         );
-
-        for panel in &manifest.contributes.panels {
-            assert!(
-                !panel.id.trim().is_empty(),
-                "{} 含空面板 id",
-                manifest_path.display()
-            );
-        }
         checked += 1;
     }
 
@@ -58,69 +47,61 @@ fn bundled_plugin_manifests_parse_and_validate() {
 }
 
 #[test]
-fn serial_shell_plugin_enables_without_lua_errors() {
-    use tool_databus::{DataBus, TopicFilter};
+fn gcode_sender_plugin_enables_and_registers_commands_without_lua_errors() {
+    use tool_databus::DataBus;
     use tool_extension::PluginManager;
     use tool_transport::TransportManager;
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let bus = DataBus::new();
-    let panels = bus.subscribe(TopicFilter::exact(tool_core::topics::UI_PANEL_CREATE));
     let transport = TransportManager::new(bus.clone());
     let mut manager = PluginManager::new(bus, transport);
     manager.discover_roots([root]).expect("扫描 plugins/");
     manager
-        .enable("serial-shell")
-        .expect("启用 serial-shell 插件");
+        .enable("gcode-sender")
+        .expect("启用 gcode-sender 插件");
 
-    let created = panels.drain();
-    assert_eq!(created.len(), 2, "serial-shell 应声明文件 + 控制台两个面板");
-    let forms: Vec<&serde_json::Value> = created
-        .iter()
-        .filter_map(|event| match &event.payload {
-            tool_core::Payload::Json(value)
-                if value.get("kind").and_then(|kind| kind.as_str()) == Some("form") =>
+    let expected = [
+        "gcode-sender.send_file",
+        "gcode-sender.send_single",
+        "gcode-sender.pause",
+        "gcode-sender.cancel",
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut registered = Vec::new();
+    while Instant::now() < deadline {
+        manager.process_pending();
+        if let Some(summary) = manager
+            .summaries()
+            .into_iter()
+            .find(|summary| summary.id == "gcode-sender")
+        {
+            registered = summary.registered_commands;
+            if expected
+                .iter()
+                .all(|command| registered.iter().any(|item| item == command))
             {
-                Some(value)
+                break;
             }
-            _ => None,
-        })
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    for command in expected {
+        assert!(
+            registered.iter().any(|item| item == command),
+            "gcode-sender 应注册命令 {command}，实际已注册：{registered:?}"
+        );
+    }
+
+    let errors: Vec<_> = manager
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.plugin_id.as_deref() == Some("gcode-sender"))
         .collect();
-    let file_form = forms
-        .iter()
-        .find(|value| value.get("id").and_then(|id| id.as_str()) == Some("serial-shell.workspace"))
-        .expect("文件面板");
-    let fields = file_form
-        .get("fields")
-        .and_then(|fields| fields.as_array())
-        .expect("表单字段");
-    assert!(
-        fields.iter().any(|field| {
-            field.get("id").and_then(|id| id.as_str()) == Some("files")
-                && field.get("kind").and_then(|kind| kind.as_str()) == Some("list")
-        }),
-        "文件列表应使用 list 字段"
-    );
-    let console_panel = created
-        .iter()
-        .find_map(|event| match &event.payload {
-            tool_core::Payload::Json(value)
-                if value.get("id").and_then(|id| id.as_str()) == Some("serial-shell.console")
-                    && value.get("kind").and_then(|kind| kind.as_str()) == Some("terminal") =>
-            {
-                Some(value)
-            }
-            _ => None,
-        })
-        .expect("控制台终端面板");
-    assert_eq!(
-        console_panel
-            .get("prompt")
-            .and_then(|prompt| prompt.as_str()),
-        Some("#")
-    );
+    assert!(errors.is_empty(), "gcode-sender 不应产生诊断：{errors:#?}");
 
     manager
-        .disable("serial-shell")
-        .expect("停用 serial-shell 插件");
+        .disable("gcode-sender")
+        .expect("停用 gcode-sender 插件");
 }

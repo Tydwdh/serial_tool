@@ -39,6 +39,10 @@ impl SshTerminalPanel {
         self.search.is_open()
     }
 
+    pub(super) fn search_match_lines(&self) -> Vec<usize> {
+        self.search.matches.iter().map(|hit| hit.line).collect()
+    }
+
     pub(super) fn input_focus(&self, cx: &App) -> FocusHandle {
         self.search.input.focus_handle(cx)
     }

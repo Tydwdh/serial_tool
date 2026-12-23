@@ -17,7 +17,7 @@
 | `runtime` | 保持 | 仅 `lua`；见 `crates/extension/src/spec.rs`。 |
 | 权限名 | 保持 | `bus`、`log`、`serial`、`ui`、`storage`、`timer`、`testing`、`dialog`、`fs.read.user_selected`、`task`、`config`。 |
 | `ctx.*` API | 保持 | `ctx.plugin`、`ctx.now_ms`、`ctx.commands`、`ctx.log`、`ctx.bus`、`ctx.serial`、`ctx.ui`、`ctx.timer`、`ctx.session`、`ctx.dialog`、`ctx.fs`、`ctx.task`、`ctx.config`、`ctx.test`；见 `docs/plugins/lua-api.md`。 |
-| `contributes` 协议 | 保持 | commands/ui/panels/settings 的字段与枚举；`UI_SLOTS`、`UI_KINDS`、`PANEL_KINDS`、`SETTING_KINDS` 不变。 |
+| `contributes` 协议 | 迁移 | commands / ui 插槽 / settings 枚举与校验保持；动态插件面板 `contributes.panels` 与 `create_chart/form/attitude/gauge/table` API 已按 ADR-0006 移除，`UI_SLOTS`、`UI_KINDS`、`SETTING_KINDS` 见 `spec.rs`。 |
 | `live` 回退 | 保持 | 缺少 `live.main`/`live.permissions` 时回退到顶层 `main`/`permissions`。 |
 | 场景 DSL | 保持 | `crates/extension/src/scenario.rs` 与 `docs/plugins/scenarios.md` 的步骤/断言兼容。 |
 | 插件安装目录 | 保持 | `<数据目录>/plugins/<plugin-id>/`；插件 id 仍是安全路径片段。 |

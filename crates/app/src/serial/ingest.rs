@@ -17,8 +17,10 @@ impl WorkbenchApp {
         };
         if direction == Direction::Rx {
             self.rx_bytes += bytes.len() as u64;
+            self.telemetry.record_rx(bytes.len() as u64, Instant::now());
         } else if direction == Direction::Tx {
             self.tx_bytes += bytes.len() as u64;
+            self.telemetry.record_tx(bytes.len() as u64, Instant::now());
         }
         let key = (port.clone(), is_rx);
         let (complete, leftover, leftover_ends_cr, carried_partial) = {

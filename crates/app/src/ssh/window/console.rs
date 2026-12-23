@@ -317,7 +317,13 @@ impl SshTerminalPanel {
                 }
                 let updated = this.update(cx, |this, cx| {
                     if this.tick(cx) {
-                        this.main.update(cx, |_, cx| cx.notify()).ok();
+                        let rx = this.rx_bytes;
+                        let tx = this.tx_bytes;
+                        this.main
+                            .update(cx, |main, cx| {
+                                main.on_ssh_byte_totals(rx, tx, cx);
+                            })
+                            .ok();
                         cx.notify();
                     }
                 });

@@ -1,3 +1,4 @@
+pub(crate) mod hex_view;
 pub(crate) mod keys;
 pub(crate) mod scrollbar;
 pub(crate) mod search;
@@ -10,12 +11,13 @@ pub(crate) mod text;
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, Focusable, FollowMode, FontWeight, HighlightStyle, IntoElement, MouseButton,
-    MouseDownEvent, MouseUpEvent, ParentElement, Role, Stateful, Styled, StyledText, canvas, div,
-    list, prelude::*, px,
+    AnyElement, Context, Div, Focusable, FollowMode, FontWeight, HighlightStyle, IntoElement,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Role, Stateful, Styled, StyledText,
+    canvas, div, list, prelude::*, px,
 };
 use tool_core::Direction;
-use tool_ui::components::{badge_sized, chip, empty_state, link_button};
+use tool_ui::components::{badge_sized, chip, empty_state, ghost_button, link_button};
+use tool_ui::controls::{empty_state_with_action, segmented_group, segmented_option};
 use tool_ui::icons;
 use tool_ui::theme::{
     ACCENT_SOFT, ACCENT_SOFT_BG, AMBER, BORDER_SUBTLE, CYAN, CYAN_SOFT_BG, TEXT_FAINT, TEXT_MUTED,
@@ -177,7 +179,7 @@ impl WorkbenchApp {
                 .w_full(),
             );
         } else {
-            list_area = list_area.child(self.terminal_empty_state());
+            list_area = list_area.child(self.terminal_empty_state(cx));
         }
         list_area = list_area.child(self.terminal_scrollbar(cx));
         if let Some(focus) = focus {
@@ -188,7 +190,7 @@ impl WorkbenchApp {
         list_area
     }
 
-    fn terminal_empty_state(&self) -> Div {
+    fn terminal_empty_state(&self, cx: &mut Context<Self>) -> Div {
         if self.terminal.rows.is_empty() {
             if self.connected_port().is_some() {
                 empty_state(
@@ -204,7 +206,17 @@ impl WorkbenchApp {
                 )
             }
         } else {
-            empty_state(icons::SEARCH, "无匹配数据", "试着清除搜索或方向筛选")
+            empty_state_with_action(
+                icons::SEARCH,
+                "无匹配数据",
+                "试着清除搜索或方向筛选",
+                Some(ghost_button(
+                    "term-empty-clear",
+                    Some(icons::REFRESH),
+                    "清除筛选",
+                    cx.listener(|this, _, _, cx| this.terminal_clear_filters(cx)),
+                )),
+            )
         }
     }
 
@@ -233,9 +245,16 @@ impl WorkbenchApp {
             .items_center()
             .gap(px(6.))
             .child(self.terminal_filter_tabs(filter, cx))
-            .child(self.terminal_mode_chip("term-text", "文本", TerminalMode::Text, cx))
-            .child(self.terminal_mode_chip("term-hex", "HEX", TerminalMode::Hex, cx))
-            .child(self.terminal_mode_chip("term-raw", "原始", TerminalMode::Raw, cx))
+            .child(segmented_group(
+                "term-mode-segments",
+                [
+                    ("term-text", "文本", TerminalMode::Text),
+                    ("term-hex", "HEX", TerminalMode::Hex),
+                    ("term-raw", "原始", TerminalMode::Raw),
+                ]
+                .into_iter()
+                .map(|(id, label, mode)| self.terminal_mode_chip(id, label, mode, cx)),
+            ))
     }
 
     fn terminal_mode_chip(
@@ -244,14 +263,14 @@ impl WorkbenchApp {
         label: &'static str,
         mode: TerminalMode,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let active = self.terminal.view_mode == mode;
         let aria = if active {
             format!("{label}视图，当前")
         } else {
             format!("切换到{label}视图")
         };
-        chip(
+        segmented_option(
             id,
             label,
             active,
@@ -259,6 +278,8 @@ impl WorkbenchApp {
                 if this.terminal.view_mode != mode {
                     this.terminal.view_mode = mode;
                     this.terminal.clear_armed_at = None;
+                    this.terminal.hovered_hex = None;
+                    this.terminal.hex_col_bounds.borrow_mut().clear();
                     this.terminal.text_selection.clear();
                     this.terminal.scroll.remeasure();
                 }
@@ -413,46 +434,38 @@ impl WorkbenchApp {
     }
 
     fn terminal_filter_tabs(&self, filter: TermFilter, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(7.))
-            .bg(tool_ui::theme::a(0xFFFFFF06))
-            .border_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .children(
-                [TermFilter::All, TermFilter::Rx, TermFilter::Tx]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, option)| {
-                        let id = match index {
-                            0 => "term-all",
-                            1 => "term-rx",
-                            _ => "term-tx",
-                        };
-                        chip(
-                            id,
-                            option.label(),
-                            filter == option,
-                            cx.listener(move |this, _, window, cx| {
-                                this.terminal.filter = option;
-                                this.terminal.clear_armed_at = None;
-                                this.terminal.text_selection.clear();
-                                this.terminal.dirty_visible = true;
-                                this.terminal.rebuild_visible();
-                                this.restore_focus_before_pointer_down(window, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .aria_label(if filter == option {
-                            format!("{}，当前方向筛选", option.label())
-                        } else {
-                            format!("切换到方向筛选 {}", option.label())
-                        })
-                    }),
-            )
+        segmented_group(
+            "term-filter-segments",
+            [TermFilter::All, TermFilter::Rx, TermFilter::Tx]
+                .into_iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let id = match index {
+                        0 => "term-all",
+                        1 => "term-rx",
+                        _ => "term-tx",
+                    };
+                    segmented_option(
+                        id,
+                        option.label(),
+                        filter == option,
+                        cx.listener(move |this, _, window, cx| {
+                            this.terminal.filter = option;
+                            this.terminal.clear_armed_at = None;
+                            this.terminal.text_selection.clear();
+                            this.terminal.dirty_visible = true;
+                            this.terminal.rebuild_visible();
+                            this.restore_focus_before_pointer_down(window, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .aria_label(if filter == option {
+                        format!("{}，当前方向筛选", option.label())
+                    } else {
+                        format!("切换到方向筛选 {}", option.label())
+                    })
+                }),
+        )
     }
 
     fn terminal_search_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -548,7 +561,7 @@ impl WorkbenchApp {
         row: &TermRow,
         text_bounds: Option<TerminalTextBounds>,
         weak: gpui::WeakEntity<WorkbenchApp>,
-    ) -> Div {
+    ) -> AnyElement {
         let (fg, bg, body_color) = match row.direction {
             Direction::Tx => (ACCENT_SOFT, ACCENT_SOFT_BG, ACCENT_SOFT),
             Direction::Rx => (CYAN, CYAN_SOFT_BG, TEXT_PRIMARY),
@@ -565,16 +578,33 @@ impl WorkbenchApp {
         let selected = self.terminal.selection.is_selected(row.id);
         let nav_bg = self.terminal_navigation_bg(row.id);
         let text_range = self.terminal_text_range_for_row(text_bounds, index, row.id);
-        let focus = self.terminal.focus.clone();
-        let focus_left = focus.clone();
-        let focus_right = focus.clone();
-        let row_id = row.id;
-        let font_size = self.settings.monospace_font_size;
-        let (time_w, port_w, dir_w) = text::terminal_column_widths(font_size);
+        let (time_w, port_w, dir_w) =
+            text::terminal_column_widths(self.settings.monospace_font_size);
+        let styled = self
+            .terminal_row_events(index, row.id, weak)
+            .child(record_row_bounds(row.id, self.terminal.row_bounds.clone()))
+            .child(self.terminal_time_cell(&row.timestamp, time_w))
+            .child(self.terminal_port_cell(&row.port, row.id, port_w))
+            .child(self.terminal_direction_cell(dir_label, fg, bg, dir_w))
+            .child(self.terminal_body_cell(row.id, body, body_color, text_range, preview));
+        self.terminal_row_surface(styled, selected, nav_bg)
+            .into_any_element()
+    }
+
+    fn terminal_row_events(
+        &self,
+        index: usize,
+        row_id: u64,
+        weak: gpui::WeakEntity<WorkbenchApp>,
+    ) -> Stateful<Div> {
+        let focus_left = self.terminal.focus.clone();
+        let focus_right = self.terminal.focus.clone();
         let weak_left = weak.clone();
         let weak_move = weak.clone();
+        let weak_hover = weak.clone();
         let weak_right = weak;
-        let row = div()
+        div()
+            .id(("term-row", row_id))
             .relative()
             .flex()
             .w_full()
@@ -593,17 +623,30 @@ impl WorkbenchApp {
                 });
             })
             .on_mouse_move(move |event, _, cx| {
-                if event.pressed_button != Some(MouseButton::Left) {
-                    return;
-                }
                 let _ = weak_move.update(cx, |this, cx| {
-                    if this.terminal.scroll.is_scrollbar_dragging() {
-                        return;
-                    }
-                    if this.terminal_row_pointer_move(index, row_id, event.position) {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        if this.terminal.scroll.is_scrollbar_dragging() {
+                            return;
+                        }
+                        if this.terminal_row_pointer_move(index, row_id, event.position) {
+                            cx.notify();
+                        }
+                    } else if this.terminal.view_mode == TerminalMode::Hex
+                        && event.pressed_button.is_none()
+                        && this.terminal_update_hex_hover(row_id, event.position)
+                    {
                         cx.notify();
                     }
                 });
+            })
+            .on_hover(move |hovered, _, cx| {
+                if !hovered {
+                    let _ = weak_hover.update(cx, |this, cx| {
+                        if this.terminal_clear_hex_hover(row_id) {
+                            cx.notify();
+                        }
+                    });
+                }
             })
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 let _ = weak_right.update(cx, |this, cx| {
@@ -614,15 +657,14 @@ impl WorkbenchApp {
                     this.terminal_right_click(row_id, event.position, cx);
                 });
             })
-            .child(record_row_bounds(row_id, self.terminal.row_bounds.clone()))
-            .child(self.terminal_time_cell(&row.timestamp, time_w))
-            .child(self.terminal_port_cell(&row.port, row.id, port_w))
-            .child(self.terminal_direction_cell(dir_label, fg, bg, dir_w))
-            .child(self.terminal_body_cell(body, body_color, text_range, preview));
-        self.terminal_row_surface(row, selected, nav_bg)
     }
 
-    fn terminal_row_surface(&self, row: Div, selected: bool, nav_bg: Option<gpui::Rgba>) -> Div {
+    fn terminal_row_surface(
+        &self,
+        row: Stateful<Div>,
+        selected: bool,
+        nav_bg: Option<gpui::Rgba>,
+    ) -> Stateful<Div> {
         let hover = terminal_row_hover_enabled(
             selected,
             nav_bg.is_some(),
@@ -684,49 +726,34 @@ impl WorkbenchApp {
 
     fn terminal_body_cell(
         &self,
+        row_id: u64,
         body: String,
         body_color: u32,
         text_range: Option<std::ops::Range<usize>>,
         preview: Option<String>,
     ) -> Div {
-        let text = if let Some(range) = text_range {
-            StyledText::new(body)
-                .with_highlights([(
-                    range,
-                    HighlightStyle {
-                        background_color: Some(tool_ui::theme::accent_with_alpha(0.30).into()),
-                        ..Default::default()
-                    },
-                )])
-                .into_any_element()
-        } else {
-            body.into_any_element()
+        let Some(fallback_preview) = preview else {
+            let text = if let Some(range) = text_range {
+                StyledText::new(body)
+                    .with_highlights([(
+                        range,
+                        HighlightStyle {
+                            background_color: Some(tool_ui::theme::accent_with_alpha(0.30).into()),
+                            ..Default::default()
+                        },
+                    )])
+                    .into_any_element()
+            } else {
+                body.into_any_element()
+            };
+            return div()
+                .flex_1()
+                .min_w(px(0.))
+                .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
+                .text_size(px(self.settings.monospace_font_size))
+                .text_color(tool_ui::theme::c(body_color))
+                .child(text);
         };
-        let body_cell = div()
-            .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-            .text_size(px(self.settings.monospace_font_size))
-            .text_color(tool_ui::theme::c(body_color))
-            .child(text);
-        let Some(preview) = preview else {
-            return body_cell.flex_1().min_w(px(0.));
-        };
-        div()
-            .flex()
-            .flex_1()
-            .min_w(px(0.))
-            .items_start()
-            .gap(px(9.))
-            .child(body_cell.w(px(TERMINAL_HEX_COLUMN_WIDTH)).min_w(px(0.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .truncate()
-                    .pt(px(0.))
-                    .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
-                    .text_size(px(self.settings.monospace_font_size))
-                    .text_color(tool_ui::theme::c(TEXT_FAINT))
-                    .child(preview),
-            )
+        self.terminal_hex_body_cells(row_id, &body, &fallback_preview, text_range, body_color)
     }
 }

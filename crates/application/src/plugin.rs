@@ -52,14 +52,6 @@ pub struct PluginUiContributionView {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PluginPanelContributionView {
-    pub id: String,
-    pub title: String,
-    pub kind: String,
-    pub config: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct PluginSettingView {
     pub id: String,
     pub title: String,
@@ -135,7 +127,6 @@ impl From<tool_lua_host::DialogRequest> for PluginDialogRequest {
 pub struct PluginContributesView {
     pub commands: Vec<PluginCommandView>,
     pub ui: Vec<PluginUiContributionView>,
-    pub panels: Vec<PluginPanelContributionView>,
     pub settings: Vec<PluginSettingView>,
 }
 

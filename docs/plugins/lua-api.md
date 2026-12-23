@@ -83,7 +83,7 @@ ctx.log.error(message)
 ```lua
 on_disable(function()
   ctx.timer.cancel(timer_id)
-  ctx.ui.remove_panel("my-plugin.chart")
+  ctx.log.info("plugin disabled")
 end)
 ```
 
@@ -317,98 +317,21 @@ end
 
 ## ctx.ui —— 权限 `ui`
 
-`crates/lua_host/src/api/ui.rs:9`。清单 `contributes.panels` 声明的静态面板由宿主自动创建/销毁；运行时 `create_*` 用于数量或结构不固定的动态面板。
+`crates/lua_host/src/api/ui.rs`。通过清单 `contributes.ui` 声明控件后，插件可在运行时更新控件状态与推送状态栏提示（动态自定义面板已按 ADR-0006 移除）。
 
 | 函数 | 返回 | 说明 |
 |---|---|---|
-| `create_chart(config)` | — | 图表面板 |
-| `create_form(config)` | — | 表单面板 |
-| `create_attitude(config)` | — | 3D 姿态面板 |
-| `create_gauge(config)` | — | 仪表盘面板 |
-| `create_table(config)` | — | 数据表面板 |
-| `remove_panel(panel_id)` | — | 移除动态面板 |
-| `get_panel(panel_id)` | table? | 返回该面板最近一次创建事件的配置，无则 nil |
-| `set_value(panel_id, field_id, value)` | — | 更新字段/面板状态 |
-| `set_values(panel_id, values)` | — | 单事件批量更新多个字段 |
-| `set_enabled(panel_id, field_id, enabled)` | — | 启用/禁用字段 |
-| `set_visible(panel_id, field_id, visible)` | — | 显示/隐藏字段 |
-| `set_contribution_value(contribution_id, value)` | — | 更新 `contributes.ui` 控件运行时状态 |
+| `set_contribution_value(contribution_id, value)` | — | 更新 `contributes.ui` 控件运行时状态（label / progress / toggle / status） |
 | `set_status(text)` | — | 向状态栏推送一条通知（Info） |
-| `table_set_rows(panel_id, rows)` | — | 替换表格全部行 |
-| `table_append_rows(panel_id, rows)` | — | 追加行 |
-| `table_remove_rows(panel_id, row_ids)` | — | 按行 id 删除 |
-| `table_clear(panel_id)` | — | 清空行 |
-
-创建配置必须是表且含 `id`（`ensure_panel_defaults`，`ui.rs`）；`title` 缺省为 `id`。若 `id` 已在 `contributes.panels` 声明，`create_*` / `remove_panel` 会报错（宿主托管）。
-
-各类面板的缺省（`ui.rs` `ensure_panel_defaults`）：
-
-| kind | 缺省 |
-|---|---|
-| `chart` | 未给 `topic`/`topic_prefix` 时 `topic_prefix = "protocol."` |
-| `form` | 未给 `fields` 时为空数组 |
-| `attitude` | 未给 `topic` 时 `protocol.imu.attitude` |
-| `gauge` | 未给 `topic` 时 `protocol.gauge` |
 
 ```lua
-ctx.ui.create_chart({
-  id = "my-plugin.chart",
-  title = "我的图表",
-  topic = "protocol.my-plugin.sample"   -- 或 topic_prefix = "protocol.my-plugin."
+ctx.ui.set_contribution_value("gcode-sender.progress", {
+  value = 0.5,
+  text = "50% (10/20)",
+  visible = true
 })
-
-ctx.ui.create_gauge({
-  id = "my-plugin.gauge-temp",
-  title = "温度",
-  topic = "my-plugin.temperature",
-  min = 0, max = 100, unit = "°C", label = "传感器温度",
-  zones = {
-    { from = 0,  to = 60,  color = "green" },
-    { from = 60, to = 80,  color = "yellow" },
-    { from = 80, to = 100, color = "red" }
-  }
-})
-
-ctx.ui.create_table({
-  id = "my-plugin.samples",
-  title = "采样记录",
-  columns = { { id = "time", title = "时间", width = 120 }, { id = "value", title = "数值" } },
-  sortable = true,
-  selectable = true,
-  max_rows = 1000
-})
-ctx.ui.table_append_rows("my-plugin.samples", { { id = "42", time = "12:00", value = 3.14 } })
-ctx.ui.table_remove_rows("my-plugin.samples", { "42" })
+ctx.ui.set_status("G-code 发送中…")
 ```
-
-`create_form` 的字段由面板侧 `parse_fields` 解析（`crates/app/src/dynamic/schema.rs`，kind 大小写不敏感）：
-
-| kind | 说明 |
-|---|---|
-| `text`（缺省） | 单行文本 |
-| `number` | 数值 |
-| `boolean` / `bool` / `checkbox` | 复选框 |
-| `select` / `choice` / `enum` / `dropdown` | 下拉（需 `options`，项形如 `{label, value}`） |
-| `slider` / `range` | 滑块（需 `min`/`max`/`step`） |
-| `button` | 按钮（点击发布 `ui.form.action`，`field_id` 为按钮 id） |
-| `textarea` | 多行文本 |
-| `file` | 文件选择（触发宿主对话框，结果写入字段值） |
-| `progress` | 进度条（0..1 或 0..100，由 `set_value` 更新） |
-| `status` | 状态指示（`{ text, level }`，level：running/idle/warn/error/success） |
-| `label` | 只读文本（可由 `set_value` 更新） |
-| `serial` / `serial_port` / `comport` | 串口选择下拉（选项由宿主填充） |
-| `separator` | 分隔线（无 id，自动生成内部 id） |
-
-表单应用/自动应用后发布 `ui.form.changed`（`crates/app/src/dynamic/mod.rs` 的 `publish_form_changed`），payload 为 `{panel_id, values}`。按钮点击发布 `ui.form.action`，payload 含 `{panel_id, field_id, kind="button_clicked", action, values}`（`dynamic/mod.rs` 的 `press_button`）。
-
-```lua
-ctx.bus.on("ui.form.changed", function(event)
-  if event.payload.panel_id ~= "my-plugin.form" then return end
-  ctx.session.set("port", tostring(event.payload.values.port))
-end)
-```
-
-仪表盘可由 `set_value` 覆盖：`set_value(panel, "value", 75.0)` 设数值，`set_value(panel, "status", "预热中")` 设状态文本（`crates/app/src/dynamic/ingest.rs`）。`zones` 的 `color` 支持 `green/yellow/red/blue/cyan/purple|magenta/orange`（解析见 `dynamic/mod.rs::parse_zones`，状态映射见 `dynamic/render_widgets.rs::gauge_zone_status`）。
 
 ## ctx.timer —— 权限 `timer`
 

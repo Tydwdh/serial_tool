@@ -19,6 +19,7 @@ pub fn card() -> Div {
         .border_1()
         .border_color(theme::c(theme::BORDER_SUBTLE))
         .rounded(px(theme::RADIUS_MD))
+        .shadow(vec![theme::card_shadow()])
         .overflow_hidden()
 }
 
@@ -52,13 +53,13 @@ pub fn empty_state(
         .child(
             div()
                 .font(theme::ui_font(FontWeight::SEMIBOLD))
-                .text_size(px(12.5))
+                .text_size(theme::ui_text_px(12.5))
                 .text_color(theme::c(theme::TEXT_SECONDARY))
                 .child(title.into()),
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(theme::ui_text_px(11.5))
                 .text_color(theme::c(theme::TEXT_FAINT))
                 .child(hint.into()),
         )
@@ -107,14 +108,14 @@ pub fn primary_button(
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(13.))
-        .py(px(7.))
+        .px(theme::density_px(13.))
+        .py(theme::density_px(7.))
         .rounded(px(8.))
         .cursor_pointer()
         .bg(theme::c(theme::ACCENT))
         .text_color(theme::c(0xFFFFFF))
         .font(theme::ui_font(FontWeight::SEMIBOLD))
-        .text_size(px(12.5))
+        .text_size(theme::ui_text_px(12.5))
         .hover(|style| style.bg(theme::c(theme::ACCENT_SOFT)))
         .active(|style| style.bg(theme::c(theme::ACCENT_DEEP)))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -138,14 +139,14 @@ pub fn ghost_button(
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(12.))
-        .py(px(7.))
+        .px(theme::density_px(12.))
+        .py(theme::density_px(7.))
         .rounded(px(8.))
         .cursor_pointer()
         .bg(theme::c(theme::BG_ELEVATED))
         .text_color(theme::c(theme::TEXT_PRIMARY))
         .font(theme::ui_font(FontWeight::MEDIUM))
-        .text_size(px(12.))
+        .text_size(theme::ui_text_px(12.))
         .hover(|style| {
             style
                 .bg(theme::c(theme::BG_HOVER))
@@ -205,8 +206,8 @@ pub fn chip(
         .flex()
         .items_center()
         .justify_center()
-        .px(px(9.))
-        .py(px(4.))
+        .px(theme::density_px(9.))
+        .py(theme::density_px(4.))
         .rounded(px(7.))
         .cursor_pointer()
         .bg(if active {
@@ -224,7 +225,7 @@ pub fn chip(
         } else {
             FontWeight::MEDIUM
         }))
-        .text_size(px(11.5))
+        .text_size(theme::ui_text_px(11.5))
         .hover(move |style| {
             style
                 .bg(theme::c(if active {

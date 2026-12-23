@@ -11,10 +11,13 @@ use tool_core::Direction;
 use crate::app::helpers::format_hex;
 use crate::app::types::{TermFilter, TerminalMode, new_follow_list, sync_variable_list};
 use crate::config;
+use crate::terminal::hex_view::HexHoverTarget;
 use crate::terminal::search::SearchQuery;
 use crate::terminal::search_history::SearchHistory;
 use crate::terminal::selection::{TerminalContextMenu, TerminalSelection};
 use crate::terminal::text::TerminalTextSelection;
+
+pub(crate) type HexColumnBoundsMap = Rc<RefCell<HashMap<u64, (Bounds<Pixels>, Bounds<Pixels>)>>>;
 
 pub(crate) struct TermRow {
     pub(crate) id: u64,
@@ -50,6 +53,8 @@ pub(crate) struct TerminalState {
     pub(crate) list_top: Rc<Cell<f32>>,
     pub(crate) char_width: Rc<Cell<f32>>,
     pub(crate) row_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+    pub(crate) hex_col_bounds: HexColumnBoundsMap,
+    pub(crate) hovered_hex: Option<HexHoverTarget>,
     pub(crate) selection: TerminalSelection,
     pub(crate) text_selection: TerminalTextSelection,
     pub(crate) ctx_menu: Option<TerminalContextMenu>,
@@ -87,6 +92,8 @@ impl Default for TerminalState {
             list_top: Rc::new(Cell::new(0.0)),
             char_width: Rc::new(Cell::new(0.0)),
             row_bounds: Rc::new(RefCell::new(HashMap::new())),
+            hex_col_bounds: Rc::new(RefCell::new(HashMap::new())),
+            hovered_hex: None,
             selection: TerminalSelection::default(),
             text_selection: TerminalTextSelection::default(),
             ctx_menu: None,
@@ -214,6 +221,8 @@ impl TerminalState {
         self.selection.sync_rows(Vec::new());
         self.text_selection.clear();
         self.row_bounds.borrow_mut().clear();
+        self.hex_col_bounds.borrow_mut().clear();
+        self.hovered_hex = None;
         self.ctx_menu = None;
         self.nav_highlight = None;
         self.truncated_pending = false;

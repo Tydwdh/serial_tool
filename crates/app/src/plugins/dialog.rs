@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use gpui::Context;
 use tool_application::PluginDialogRequest;
-use tool_core::{Direction, Event, Payload, topics};
 use tool_platform::storage::FileHandle;
 
 use crate::WorkbenchApp;
@@ -35,11 +34,6 @@ pub(crate) struct FileDialogResult {
 }
 
 enum PendingFileDialog {
-    Form {
-        owner: Option<String>,
-        panel_id: String,
-        field_id: String,
-    },
     SshKey,
     Plugin(PluginDialogRequest),
 }
@@ -51,31 +45,6 @@ impl WorkbenchApp {
             && let Some(pending) = self.file_dialog.pending.take()
         {
             match pending {
-                PendingFileDialog::Form {
-                    owner,
-                    panel_id,
-                    field_id,
-                } => {
-                    if let Some(path) = result.path {
-                        if let Some(owner) = owner.as_deref() {
-                            self.workbench.authorize_plugin_file(
-                                owner,
-                                FileHandle::from_native_path(path.clone()),
-                            );
-                        }
-                        self.workbench.publish_event(Event::new(
-                            topics::UI_FORM_FILE_SELECTED,
-                            "ui",
-                            Direction::Internal,
-                            Payload::Json(serde_json::json!({
-                                "panel_id": panel_id,
-                                "field_id": field_id,
-                                "path": path.display().to_string(),
-                            })),
-                        ));
-                        changed = true;
-                    }
-                }
                 PendingFileDialog::SshKey => {
                     if let Some(path) = result.path {
                         let path = path.display().to_string();
@@ -87,7 +56,6 @@ impl WorkbenchApp {
                     }
                     changed = true;
                 }
-
                 PendingFileDialog::Plugin(request) => {
                     let plugin_id = request.plugin_id.clone();
                     if let Some(path) = result.path.as_ref() {
@@ -103,65 +71,12 @@ impl WorkbenchApp {
                 }
             }
         }
-        if self.file_dialog.pending.is_none() {
-            if let Some(event) = self.ui_events.try_file_browse()
-                && let Payload::Json(value) = event.payload
-            {
-                self.spawn_form_file_dialog(&value);
-            } else if let Some(request) = self.workbench.try_dialog_request() {
-                self.spawn_plugin_file_dialog(request);
-            }
+        if self.file_dialog.pending.is_none()
+            && let Some(request) = self.workbench.try_dialog_request()
+        {
+            self.spawn_plugin_file_dialog(request);
         }
         changed
-    }
-
-    fn spawn_form_file_dialog(&mut self, value: &serde_json::Value) {
-        let panel_id = value
-            .get("panel_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let field_id = value
-            .get("field_id")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let owner = self.dynamic.owner_of(&panel_id).map(str::to_owned);
-        let filters = value
-            .get("filters")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|filter| {
-                        let name = filter
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        let extensions = filter
-                            .get("extensions")
-                            .and_then(serde_json::Value::as_array)
-                            .map(|exts| {
-                                exts.iter()
-                                    .filter_map(|v| v.as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        (name, extensions)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.spawn_file_picker(
-            "选择文件".to_owned(),
-            filters,
-            PendingFileDialog::Form {
-                owner,
-                panel_id,
-                field_id,
-            },
-        );
     }
 
     pub(crate) fn browse_ssh_private_key(&mut self, cx: &mut Context<Self>) {

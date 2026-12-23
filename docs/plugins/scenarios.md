@@ -4,32 +4,34 @@
 
 ## 如何运行
 
-手动运行内置示例：
+手动运行自定义场景：
 
 ```powershell
 cargo run -p tool-extension --example plugin_scenario -- `
-  plugins plugins/template.serial-chart/tests/serial.scenario.json
+  plugins path/to/serial.scenario.json
 ```
 
 示例接受两个位置参数：`plugins` 根目录和场景 JSON 路径，输出 `TestRunReport` 的 JSON；只要有任一用例不是 `Passed` 就以非零码退出，适合直接用于 CI（`crates/extension/examples/plugin_scenario.rs`）。
 
-同一份场景也已接入 `cargo test`：`crates/extension/tests/serial_scenario.rs` 中的 `bundled_serial_chart_scenario_passes` 会自动执行 `plugins/template.serial-chart/tests/serial.scenario.json`，改动该模板或运行器时无需手工运行示例。
+仓库内也已接入 `cargo test`：`crates/extension/tests/serial_scenario.rs` 中的 `bundled_gcode_sender_scenario_passes` 会以内存虚拟串口与真实 Lua 运行时验证 `plugins/gcode-sender` 的握手与单条发送流程。
 
 ## 场景文件结构
 
 ```json
 {
-  "name": "协议解析",
-  "plugin_id": "template.serial-chart",
+  "name": "G-code 单条发送与校验握手",
+  "plugin_id": "gcode-sender",
   "port": "TEST",
-  "timeout_ms": 500,
+  "timeout_ms": 1000,
   "steps": [
-    { "action": "rx", "text": "{\"seq\":1,\"value\":12.3,\"target\":50.0}\n" },
-    { "action": "expect_event", "topic": "protocol.template.sample", "payload": { "value": 12.3 } },
-    { "action": "execute", "command": "my-plugin.send", "input": "M105" },
-    { "action": "expect_tx", "text": "M105\n" },
-    { "action": "cancel", "command": "my-plugin.cancel" },
-    { "action": "expect_no_tx", "timeout_ms": 100 }
+    { "action": "execute", "command": "gcode-sender.send_single", "input": "G28" },
+    { "action": "expect_tx", "text": "N0 M110 N0*125\n" },
+    { "action": "rx", "text": "ok\n" },
+    { "action": "expect_tx", "text": "N1 G28*18\n" },
+    { "action": "rx", "text": "ok\n" },
+    { "action": "expect_tx", "text": "N2 M2*35\n" },
+    { "action": "rx", "text": "ok\n" },
+    { "action": "expect_no_tx", "timeout_ms": 60 }
   ]
 }
 ```

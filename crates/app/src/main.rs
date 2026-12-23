@@ -9,7 +9,6 @@ mod app;
 mod config;
 mod devices;
 mod dock;
-mod dynamic;
 mod logs;
 mod plugins;
 mod runtime;
@@ -39,6 +38,7 @@ use dock::{DockTree, TabDrag};
 use logs::state::LogState;
 use plugins::dialog::FileDialogState;
 use plugins::state::MarketplaceRuntime;
+use runtime::telemetry::ThroughputTracker;
 use runtime::wake::WakeSignal;
 use sender::state::SenderState;
 use serial::controls::{SerialParam, SerialUi};
@@ -50,13 +50,8 @@ use update::state::UpdateRuntime;
 actions!(workbench_shortcuts, [FindInPanel, OpenSettings]);
 
 pub(crate) const CUSTOM_TITLEBAR_HEIGHT: f32 = 34.0;
-pub(crate) const TITLEBAR_HEIGHT: f32 = if cfg!(target_os = "windows") {
-    CUSTOM_TITLEBAR_HEIGHT
-} else {
-    0.0
-};
 pub(crate) const TOP_BAR_HEIGHT: f32 = 56.0;
-pub(crate) const TERMINAL_HEX_COLUMN_WIDTH: f32 = 360.0;
+pub(crate) const TERMINAL_HEX_COLUMN_WIDTH: f32 = 392.0;
 pub(crate) const REFRESH_PORTS_INTERVAL: Duration = Duration::from_secs(2);
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) const RECONNECT_MAX_ATTEMPTS: u32 = 10;
@@ -98,6 +93,8 @@ pub(crate) struct WorkbenchApp {
     last_refresh: Instant,
     rx_bytes: u64,
     tx_bytes: u64,
+    telemetry: ThroughputTracker,
+    ssh_telemetry_seen: (u64, u64),
     status_message: String,
     notification_ui: NotificationUi,
     sender_error: Option<String>,
@@ -114,7 +111,6 @@ pub(crate) struct WorkbenchApp {
     return_focus: Option<FocusHandle>,
     focus_before_pointer_down: Option<FocusHandle>,
     focus_restore: app::render::FocusRestore,
-    #[cfg(target_os = "windows")]
     titlebar_close_hovered: bool,
     overlay: Option<OverlayPage>,
     settings_category: SettingsCategory,
@@ -137,7 +133,6 @@ pub(crate) struct WorkbenchApp {
     force_close_confirm: Option<(String, Instant)>,
     export_tx: std::sync::mpsc::Sender<Result<String, String>>,
     export_rx: std::sync::mpsc::Receiver<Result<String, String>>,
-    dynamic: dynamic::DynamicPanels,
     file_dialog: FileDialogState,
 }
 

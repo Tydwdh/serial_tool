@@ -13,11 +13,12 @@ use tool_ui::theme::{
     TEXT_MUTED, TEXT_PRIMARY,
 };
 
-use crate::app::helpers::{parity_label, tooltip_view};
+use crate::app::helpers::{parity_label, pulse_dot, tooltip_view};
+use crate::app::titlebar::effective_titlebar_height;
 use crate::app::types::{OverlayPage, ResizeTarget};
 use crate::config::ConnectionMode;
-use crate::dock::{self, DockNode, DropZone, PanelKind, TabDrag, TabPane};
-use crate::{RECONNECT_MAX_ATTEMPTS, TITLEBAR_HEIGHT, TOP_BAR_HEIGHT, WorkbenchApp};
+use crate::dock::{self, DockNode, PanelKind, TabDrag, TabPane};
+use crate::{RECONNECT_MAX_ATTEMPTS, TOP_BAR_HEIGHT, WorkbenchApp};
 
 pub(crate) const SENDER_MIN_PANE_HEIGHT: f32 = 190.0;
 
@@ -47,19 +48,17 @@ pub(crate) fn effective_split_ratio(
     ratio.clamp(dock::MIN_SPLIT_RATIO, dock::MAX_SPLIT_RATIO)
 }
 
-fn connection_dot(connected: bool, connecting: bool, failed: bool) -> Div {
-    div()
-        .size(px(7.))
-        .rounded_full()
-        .bg(tool_ui::theme::c(if connected {
-            GREEN
-        } else if connecting {
-            AMBER
-        } else if failed {
-            RED
-        } else {
-            TEXT_FAINT
-        }))
+fn connection_dot(id: &'static str, connected: bool, connecting: bool, failed: bool) -> AnyElement {
+    let color = if connected {
+        GREEN
+    } else if connecting {
+        AMBER
+    } else if failed {
+        RED
+    } else {
+        TEXT_FAINT
+    };
+    pulse_dot(id, connecting, color, 7.0)
 }
 
 impl WorkbenchApp {
@@ -112,7 +111,7 @@ impl WorkbenchApp {
             })
     }
 
-    fn top_connection_pill_state(&self, cx: &App) -> (bool, bool, bool, String, String) {
+    pub(crate) fn top_connection_pill_state(&self, cx: &App) -> (bool, bool, bool, String, String) {
         if self.connection_mode == ConnectionMode::Ssh {
             let ssh = self.ssh_panel.read(cx).connection_summary();
             let failed = ssh.error.is_some() && !ssh.connected && !ssh.connecting;
@@ -157,15 +156,7 @@ impl WorkbenchApp {
     fn top_connection_pill(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (connected, connecting, failed, port_label, detail) =
             self.top_connection_pill_state(cx);
-        let state = if failed {
-            "连接失败"
-        } else if connecting {
-            "正在连接"
-        } else if connected {
-            "已连接"
-        } else {
-            "未连接"
-        };
+        let state = connection_state_text(connected, connecting, failed);
         let aria_label = format!("端口选择菜单，当前 {port_label}，{detail}，{state}");
         div()
             .id("top-connection")
@@ -204,7 +195,12 @@ impl WorkbenchApp {
                 }
                 cx.notify();
             }))
-            .child(connection_dot(connected, connecting, failed))
+            .child(connection_dot(
+                "top-connection-dot",
+                connected,
+                connecting,
+                failed,
+            ))
             .child(
                 div()
                     .max_w(px(220.))
@@ -468,7 +464,10 @@ impl WorkbenchApp {
             .map(|bounds| bounds.size.height.as_f32())
             .filter(|height| *height > 1.0)
             .unwrap_or_else(|| {
-                (window.viewport_size().height.as_f32() - TITLEBAR_HEIGHT - TOP_BAR_HEIGHT - 46.0)
+                (window.viewport_size().height.as_f32()
+                    - effective_titlebar_height(window)
+                    - TOP_BAR_HEIGHT
+                    - 46.0)
                     .max(1.0)
             });
         effective_split_ratio(
@@ -612,50 +611,6 @@ impl WorkbenchApp {
             )
     }
 
-    fn pane_drop_zones(&self, pane_id: u64, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_row()
-            .gap(px(6.))
-            .p(px(8.))
-            .bg(tool_ui::theme::a(0x000000B3))
-            .child(
-                self.drop_zone(pane_id, DropZone::Left, "左侧拆分", cx)
-                    .w(relative(0.24))
-                    .h_full(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .gap(px(6.))
-                    .child(
-                        self.drop_zone(pane_id, DropZone::Top, "上方拆分", cx)
-                            .flex_1()
-                            .w_full(),
-                    )
-                    .child(
-                        self.drop_zone(pane_id, DropZone::Center, "合并为标签页", cx)
-                            .flex_1()
-                            .w_full(),
-                    )
-                    .child(
-                        self.drop_zone(pane_id, DropZone::Bottom, "下方拆分", cx)
-                            .flex_1()
-                            .w_full(),
-                    ),
-            )
-            .child(
-                self.drop_zone(pane_id, DropZone::Right, "右侧拆分", cx)
-                    .w(relative(0.24))
-                    .h_full(),
-            )
-    }
-
     pub(crate) fn render_panel(
         &self,
         panel: PanelKind,
@@ -668,35 +623,15 @@ impl WorkbenchApp {
             PanelKind::Devices => self.devices_view(cx).into_any_element(),
             PanelKind::Ssh => self.ssh_panel.clone().into_any_element(),
             PanelKind::Sender => self.sender_panel(window, cx).into_any_element(),
-            PanelKind::Plugin(id) => {
-                let ports: Vec<String> = self
-                    .view
-                    .ports
-                    .iter()
-                    .map(|port| port.label.clone())
-                    .collect();
-                self.dynamic.render_panel(id, &ports, cx)
-            }
         }
     }
 
     pub(crate) fn panel_title(&self, panel: PanelKind) -> String {
-        match panel {
-            PanelKind::Plugin(id) => self.dynamic.title(id).unwrap_or("插件面板").to_owned(),
-            other => other.title().to_owned(),
-        }
+        panel.title().to_owned()
     }
 
     pub(crate) fn panel_meta(&self, panel: PanelKind) -> String {
-        match panel {
-            PanelKind::Plugin(id) => self
-                .dynamic
-                .panel(id)
-                .and_then(|entry| entry.owner.as_deref())
-                .map(|owner| format!("插件 {owner}"))
-                .unwrap_or_else(|| "插件面板".to_owned()),
-            other => other.meta().to_owned(),
-        }
+        panel.meta().to_owned()
     }
 
     pub(crate) fn split_divider(
@@ -738,6 +673,9 @@ impl WorkbenchApp {
                 tool_ui::theme::accent_with_alpha(0.55)
             } else {
                 tool_ui::theme::c(BORDER_SUBTLE)
+            })
+            .group_hover(group.clone(), |style| {
+                style.bg(tool_ui::theme::accent_with_alpha(0.45))
             })
             .when(axis == dock::Axis::Horizontal, |el| el.w(px(1.)).h_full())
             .when(axis == dock::Axis::Vertical, |el| el.h(px(1.)).w_full());
@@ -787,5 +725,17 @@ impl WorkbenchApp {
                             .bg(tool_ui::theme::c(BG_APP)),
                     ),
             )
+    }
+}
+
+fn connection_state_text(connected: bool, connecting: bool, failed: bool) -> &'static str {
+    if failed {
+        "连接失败"
+    } else if connecting {
+        "正在连接"
+    } else if connected {
+        "已连接"
+    } else {
+        "未连接"
     }
 }

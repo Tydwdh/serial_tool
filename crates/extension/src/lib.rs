@@ -270,7 +270,7 @@ mod tests {
         }
 
         assert!(
-            checked >= 3,
+            checked >= 1,
             "expected bundled plugin manifests under {}",
             plugins_root.display()
         );

@@ -7,8 +7,9 @@
 - 主循环采用事件驱动唤醒（`crates/app/src/runtime/wake.rs` 的 `WakeSignal`）：`DataBus::set_wake_hook`、`Workbench::set_wake_hook` 与 `SshTerminalSession::spawn_with_wake` 注入唤醒回调，无到期任务时阻塞等待唤醒而非固定 16ms 忙轮询；当存在防抖确认、重连退避、周期发送、串口拆行窗口或后台下载/刷新轮询时，按最早截止时间自适应缩短等待；
 - UI 仅在状态变化并触发 `cx.notify()` 时重绘，空闲时不连续渲染；
 - 接收区、日志区使用虚拟列表，只渲染可见行；
+- 状态栏实时 RX/TX 吞吐统计（`ThroughputTracker`）与连接中状态脉冲仅在活跃或传输窗（≤2s）内按截止时间重绘，空闲或 `reduce_motion` 启用时完全休眠；
 - 面板切换、浮层/菜单/Toast/Tooltip 使用 90–190ms 的 GPUI 入场动画，结束后停止渲染；
-- 动画遵循 GPUI `reduce_motion` 设置。
+- 动画遵循应用 `reduce_motion` 设置（开启后跳过连接脉冲、入场动画，并将跳转高亮从 16ms 渐隐降为单次到期清除）。
 
 ## 固定压力用例
 

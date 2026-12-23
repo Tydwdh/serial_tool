@@ -14,12 +14,12 @@ use tool_ui::theme::{
 
 use crate::WorkbenchApp;
 use crate::app::helpers::{fade_in_element, tooltip_view};
+use crate::app::scrollbar::{compute_scrollbar_geometry, fine_scrollbar_shell};
 use crate::terminal::search::SearchQuery;
 
 const HISTORY_POPUP_WIDTH: f32 = 384.0;
 const HISTORY_ROW_HEIGHT: f32 = 34.0;
 const HISTORY_LIST_PADDING: f32 = 4.0;
-const HISTORY_SCROLLBAR_WIDTH: f32 = 3.0;
 const HISTORY_POPUP_CHROME: f32 = 144.0;
 const HISTORY_POPUP_GAP: f32 = 6.0;
 const HISTORY_POPUP_EDGE: f32 = 8.0;
@@ -86,10 +86,7 @@ impl WorkbenchApp {
             .border_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
             .bg(tool_ui::theme::c(tool_ui::theme::BG_ELEVATED))
-            .shadow(vec![
-                gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x00000099).into())
-                    .blur_radius(px(36.)),
-            ])
+            .shadow(vec![tool_ui::theme::popover_shadow()])
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.dismiss_sender_history(cx);
@@ -293,7 +290,6 @@ impl WorkbenchApp {
                 total,
                 visible_rows,
                 content_height,
-                max_scroll,
             ));
         }
         list.into_any_element()
@@ -514,49 +510,27 @@ fn history_scrollbar(
     total: usize,
     visible_rows: usize,
     content_height: f32,
-    max_scroll: usize,
 ) -> AnyElement {
-    let track_height = (content_height - HISTORY_LIST_PADDING * 2.0).max(1.0);
-    let thumb_height =
-        (track_height * visible_rows as f32 / total as f32).clamp(24.0, track_height);
-    let thumb_top =
-        HISTORY_LIST_PADDING + (track_height - thumb_height) * (scroll as f32 / max_scroll as f32);
-    let mut thumb_color = tool_ui::theme::c(TEXT_MUTED);
-    thumb_color.a = 0.50;
-    div()
-        .absolute()
-        .inset_0()
-        .child(history_scroll_track(
-            track_height,
-            thumb_top,
-            thumb_height,
-            thumb_color,
-        ))
-        .into_any_element()
-}
-
-fn history_scroll_track(
-    track_height: f32,
-    thumb_top: f32,
-    thumb_height: f32,
-    thumb_color: gpui::Rgba,
-) -> AnyElement {
-    div()
-        .absolute()
-        .right(px(3.))
-        .top(px(HISTORY_LIST_PADDING))
-        .w(px(HISTORY_SCROLLBAR_WIDTH))
-        .h(px(track_height))
-        .child(
-            div()
-                .absolute()
-                .top(px(thumb_top - HISTORY_LIST_PADDING))
-                .w(px(HISTORY_SCROLLBAR_WIDTH))
-                .h(px(thumb_height))
-                .rounded_full()
-                .bg(thumb_color),
-        )
-        .into_any_element()
+    let row_px = content_height / visible_rows.max(1) as f32;
+    let Some(geometry) = compute_scrollbar_geometry(
+        content_height,
+        total as f32 * row_px,
+        scroll as f32 * row_px,
+        24.0,
+        HISTORY_LIST_PADDING,
+    ) else {
+        return div().into_any_element();
+    };
+    fine_scrollbar_shell(
+        "sender-history-scrollbar",
+        "sender-history-scrollbar-group",
+        HISTORY_LIST_PADDING,
+        geometry,
+        false,
+        false,
+        &[],
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]

@@ -66,7 +66,7 @@
 | `log` | `ctx.log.*` | 输出日志。 |
 | `bus` | `ctx.bus.*` | 发布、查询、等待、监听事件。 |
 | `serial` | `ctx.serial.*` | 打开/关闭串口、发送数据。 |
-| `ui` | `ctx.ui.*` | 创建或移除动态面板、更新面板值。 |
+| `ui` | `ctx.ui.*` | 更新扩展槽位控件值、推送状态栏通知。 |
 | `timer` | `ctx.timer.*` | 定时任务。 |
 | `storage` | `ctx.session.*` | 运行期键值存储。 |
 | `dialog` | `ctx.dialog.open_file` | 请求宿主文件选择对话框。 |
@@ -79,7 +79,7 @@
 
 ## contributes
 
-`contributes` 下的 `commands`、`ui`、`panels`、`settings` 均为数组，默认空（`manifest.rs:296-308`）。
+`contributes` 下的 `commands`、`ui`、`settings` 均为数组，默认空（历史 `panels` 字段已按 ADR-0006 移除）。
 
 ### contributes.commands
 
@@ -92,25 +92,9 @@
 | `id` | string | 是 | 命令 ID，非空且唯一。 |
 | `title` | string | 是 | 命令显示名。 |
 
-### contributes.panels
-
-```json
-{ "id": "my-plugin.chart", "title": "图表", "kind": "chart", "topic_prefix": "protocol.my-plugin." }
-```
-
-| 字段 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---:|---|---|
-| `id` | string | 是 | — | 面板 ID，非空且唯一。 |
-| `title` | string | 是 | — | 面板标题。 |
-| `kind` | string | 否 | `"chart"` | 面板类型（`manifest.rs:372-374`）。 |
-
-`kind` 合法值（`spec.rs:21`）：`chart`、`form`、`attitude`、`gauge`、`table`。
-
-除 `id` / `title` / `kind` 外的字段会被原样合并进 `ui.panel.create`，因此声明式面板与动态面板共用同一协议（`manifest.rs:359-369`），例如 `topic`、`topic_prefix`、`auto_apply`、`fields`、`min` / `max` / `unit`、`zones`、`columns` 等。这些面板专属字段由 `plugins/plugin.schema.json` 补充描述。
-
 ### contributes.ui
 
-插件只声明控件与命令，不直接绘制界面；GPUI 端由 `crates/app/src/dynamic` 消费声明并渲染。
+插件只声明控件与命令，不直接绘制界面；GPUI 端由 `crates/app/src/plugins/contributions.rs` 消费声明并在发送栏、顶栏、底栏渲染。
 
 ```json
 {
@@ -169,10 +153,9 @@
 - `id` / `name` / `version` / `runtime` 非空，`runtime` 必须受支持；`id` 必须是安全路径片段，实时入口必须是非空相对路径。
 - `commands[].id` 非空且在 `commands` 内唯一。
 - `ui[].id` 非空且在 `ui` 内唯一；`slot` 属于 `UI_SLOTS`；`kind` 属于 `UI_KINDS`；填写了 `command` 时必须指向已声明的命令。
-- `panels[].id` 非空且在 `panels` 内唯一；`kind` 属于 `PANEL_KINDS`。
 - `settings[].kind` 属于 `SETTING_KINDS`。
 
-`commands[].id`、`ui[].id`、`panels[].id` 的 `id` 由 Schema 要求非空，`settings[].id` / `title` 同样为必填字段。
+`commands[].id`、`ui[].id` 的 `id` 由 Schema 要求非空，`settings[].id` / `title` 同样为必填字段。
 
 ## 旧格式兼容
 

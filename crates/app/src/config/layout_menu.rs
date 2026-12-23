@@ -34,7 +34,6 @@ pub(crate) fn panel_icon(panel: PanelKind) -> &'static str {
         PanelKind::Devices => icons::SLIDERS,
         PanelKind::Ssh => icons::TERMINAL,
         PanelKind::Sender => icons::SEND,
-        PanelKind::Plugin(_) => icons::PLUG,
     }
 }
 
@@ -146,10 +145,7 @@ impl WorkbenchApp {
                 .bg(tool_ui::theme::c(BG_ELEVATED))
                 .border_1()
                 .border_color(tool_ui::theme::c(BORDER))
-                .shadow(vec![
-                    gpui::BoxShadow::new(px(0.), px(12.), tool_ui::theme::a(0x000000AA).into())
-                        .blur_radius(px(32.)),
-                ])
+                .shadow(vec![tool_ui::theme::popover_shadow()])
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.dismiss_layout_menu(cx);
                 }))

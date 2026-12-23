@@ -33,7 +33,7 @@ Set-Location <仓库目录>
 | `README.md`、`CHANGELOG.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md` | 仓库根文件 | `package.bat:52` |
 | `licenses\` | `ChineseSimplified-Translation-LICENSE-MIT`（egui_tiles 已移除） | `package.bat:55` |
 | `plugins\plugin.schema.json`、`plugins\.lua\`、`.luarc.json` | 插件清单 schema 与 Lua 定义 | `package.bat:60` |
-| `examples\plugins\` | `plugin.schema.json`、`.lua\` 与模板插件 `template.hello`、`template.serial-chart`、`template.file-tool` | `package.bat:64` |
+| `examples\plugins\` | `plugin.schema.json`、`.lua\` 与随仓示例插件 `gcode-sender` | `package.bat:64` |
 | `logs\` | 空目录 | `package.bat:73` |
 
 便携版没有安装步骤，解压即可运行；程序与数据目录都在解压目录内（见文末位置表）。

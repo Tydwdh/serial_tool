@@ -7,10 +7,11 @@ use gpui::{
 };
 use tool_application::AppCommand;
 use tool_application::query::{PluginStateView, PluginSummaryView};
-use tool_ui::components::{badge, chip, ghost_button, mini_button};
+use tool_ui::components::{badge, ghost_button, mini_button};
+use tool_ui::controls::{empty_state_with_action, segmented_group, segmented_option};
+use tool_ui::icons;
 use tool_ui::theme::{
-    AMBER, BORDER_STRONG, BORDER_SUBTLE, GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    AMBER, BORDER_SUBTLE, GREEN, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 use crate::WorkbenchApp;
@@ -85,43 +86,44 @@ impl WorkbenchApp {
             .px(px(16.))
             .border_b_1()
             .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(
-                chip(
-                    "plugins-tab-installed",
-                    "已安装",
-                    installed_tab,
-                    cx.listener(|this, _, _, cx| {
-                        this.plugins_tab = 0;
-                        this.plugin_confirm_uninstall = None;
-                        cx.notify();
+            .child(segmented_group(
+                "plugins-tab-segments",
+                [
+                    segmented_option(
+                        "plugins-tab-installed",
+                        "已安装",
+                        installed_tab,
+                        cx.listener(|this, _, _, cx| {
+                            this.plugins_tab = 0;
+                            this.plugin_confirm_uninstall = None;
+                            cx.notify();
+                        }),
+                    )
+                    .aria_label(if installed_tab {
+                        "已安装插件，当前"
+                    } else {
+                        "切换到已安装插件"
                     }),
-                )
-                .aria_label(if installed_tab {
-                    "已安装插件，当前"
-                } else {
-                    "切换到已安装插件"
-                }),
-            )
-            .child(
-                chip(
-                    "plugins-tab-market",
-                    "插件市场",
-                    !installed_tab,
-                    cx.listener(|this, _, _, cx| {
-                        this.plugins_tab = 1;
-                        this.plugin_confirm_uninstall = None;
-                        if this.market.view.is_none() && !this.market.refreshing {
-                            this.start_marketplace_refresh();
-                        }
-                        cx.notify();
+                    segmented_option(
+                        "plugins-tab-market",
+                        "插件市场",
+                        !installed_tab,
+                        cx.listener(|this, _, _, cx| {
+                            this.plugins_tab = 1;
+                            this.plugin_confirm_uninstall = None;
+                            if this.market.view.is_none() && !this.market.refreshing {
+                                this.start_marketplace_refresh();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .aria_label(if installed_tab {
+                        "切换到插件市场"
+                    } else {
+                        "插件市场，当前"
                     }),
-                )
-                .aria_label(if installed_tab {
-                    "切换到插件市场"
-                } else {
-                    "插件市场，当前"
-                }),
-            )
+                ],
+            ))
             .child(div().flex_1())
             .when(installed_tab, |el| el.child(self.plugins_reload_button(cx)))
             .when(!installed_tab, |el| {
@@ -182,6 +184,24 @@ impl WorkbenchApp {
         )
     }
 
+    fn plugin_diagnostic_card(
+        diagnostic: &tool_application::query::PluginDiagnosticView,
+    ) -> AnyElement {
+        div()
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(tool_ui::theme::a(0xF6C45314))
+            .border_1()
+            .border_color(tool_ui::theme::c(AMBER))
+            .text_size(px(11.))
+            .text_color(tool_ui::theme::c(AMBER))
+            .child(format!(
+                "{} [{}] {}",
+                diagnostic.code, diagnostic.path, diagnostic.message
+            ))
+            .into_any_element()
+    }
+
     fn plugins_installed_cards(
         &self,
         plugins: &tool_application::query::PluginView,
@@ -204,8 +224,7 @@ impl WorkbenchApp {
                 )
             })
             .count();
-        let mut cards: Vec<AnyElement> = Vec::new();
-        cards.push(
+        let mut cards = vec![
             div()
                 .flex()
                 .items_center()
@@ -220,42 +239,38 @@ impl WorkbenchApp {
                     ))
                 })
                 .into_any_element(),
-        );
-        for diagnostic in &plugins.diagnostics {
-            cards.push(
-                div()
-                    .p(px(10.))
-                    .rounded(px(8.))
-                    .bg(tool_ui::theme::a(0xF6C45314))
-                    .border_1()
-                    .border_color(tool_ui::theme::c(AMBER))
-                    .text_size(px(11.))
-                    .text_color(tool_ui::theme::c(AMBER))
-                    .child(format!(
-                        "{} [{}] {}",
-                        diagnostic.code, diagnostic.path, diagnostic.message
-                    ))
-                    .into_any_element(),
-            );
-        }
+        ];
+        cards.extend(plugins.diagnostics.iter().map(Self::plugin_diagnostic_card));
         if plugins.summaries.is_empty() {
-            cards.push(
-                div()
-                    .p(px(14.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(tool_ui::theme::c(BORDER_STRONG))
-                    .text_size(px(11.5))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child("未发现插件。点击「打开目录」放入插件后重新扫描。")
-                    .into_any_element(),
-            );
+            cards.push(self.plugins_empty_card(cx));
         }
-        for summary in summaries {
-            cards.push(self.plugin_card(summary, cx));
-        }
+        cards.extend(
+            summaries
+                .into_iter()
+                .map(|summary| self.plugin_card(summary, cx)),
+        );
         cards
+    }
+
+    fn plugins_empty_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        empty_state_with_action(
+            icons::PLUG,
+            "暂无已安装插件",
+            "放入插件到插件目录，或前往插件市场一键安装",
+            Some(ghost_button(
+                "plugins-empty-to-market",
+                Some(icons::PLUG),
+                "打开插件市场",
+                cx.listener(|this, _, _, cx| {
+                    this.plugins_tab = 1;
+                    if this.market.view.is_none() && !this.market.refreshing {
+                        this.start_marketplace_refresh();
+                    }
+                    cx.notify();
+                }),
+            )),
+        )
+        .into_any_element()
     }
 
     fn plugins_market_cards(
@@ -310,16 +325,21 @@ impl WorkbenchApp {
             }
         } else if !self.market.refreshing && self.market.error.is_none() {
             cards.push(
-                div()
-                    .p(px(14.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(tool_ui::theme::c(BORDER_STRONG))
-                    .text_size(px(11.5))
-                    .text_color(tool_ui::theme::c(TEXT_MUTED))
-                    .child("尚未加载市场索引，点击右上角「刷新市场」。")
-                    .into_any_element(),
+                empty_state_with_action(
+                    icons::REFRESH,
+                    "尚未加载市场索引",
+                    "从官方仓库拉取最新可用插件与校验摘要",
+                    Some(ghost_button(
+                        "market-empty-refresh",
+                        Some(icons::REFRESH),
+                        "刷新市场",
+                        cx.listener(|this, _, _, cx| {
+                            this.start_marketplace_refresh();
+                            cx.notify();
+                        }),
+                    )),
+                )
+                .into_any_element(),
             );
         }
         cards

@@ -16,7 +16,7 @@ use tool_ui::components::{checkbox, mini_button, primary_button, section_title};
 use tool_ui::icons;
 use tool_ui::theme::{AMBER, BORDER_STRONG, GREEN, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY};
 
-use crate::app::helpers::{format_bytes, parity_label, port_row};
+use crate::app::helpers::{format_bytes, parity_label, port_row, pulse_dot};
 use crate::config::ConnectionMode;
 use crate::ssh::window::SshConnectionSummary;
 use crate::{RECONNECT_MAX_ATTEMPTS, WorkbenchApp};
@@ -99,12 +99,12 @@ impl WorkbenchApp {
                     } else {
                         0.0
                     }))
-                    .child(
-                        div()
-                            .size(px(8.))
-                            .rounded_full()
-                            .bg(tool_ui::theme::c(if ssh.connected { GREEN } else { AMBER })),
-                    )
+                    .child(pulse_dot(
+                        "devices-ssh-dot",
+                        ssh.connecting && !ssh.connected,
+                        if ssh.connected { GREEN } else { AMBER },
+                        8.0,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -161,7 +161,9 @@ impl WorkbenchApp {
                     } else {
                         tool_ui::theme::c(tool_ui::theme::BORDER_SUBTLE)
                     })
-                    .child(div().size(px(8.)).rounded_full().bg(tool_ui::theme::c(
+                    .child(pulse_dot(
+                        "devices-serial-dot",
+                        connecting && connected.is_none(),
                         if connected.is_some() {
                             GREEN
                         } else if connecting {
@@ -169,7 +171,8 @@ impl WorkbenchApp {
                         } else {
                             TEXT_FAINT
                         },
-                    )))
+                        8.0,
+                    ))
                     .child(self.devices_connection_summary(&connected, connecting)),
             )
     }

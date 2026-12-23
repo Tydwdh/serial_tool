@@ -15,9 +15,10 @@ use tool_ui::icons::icon;
 use tool_ui::theme::{AMBER, BORDER_SUBTLE, GREEN, RED, TEXT_FAINT, TEXT_MUTED};
 
 use crate::WorkbenchApp;
-use crate::app::helpers::{format_bytes, format_hex, parity_label, tooltip_view};
+use crate::app::helpers::{format_hex, parity_label, pulse_dot, tooltip_view};
 use crate::app::notifications;
 use crate::config::ConnectionMode;
+use crate::runtime::telemetry::telemetry_status_row;
 
 pub(crate) const SENDER_TEXT_PLACEHOLDER: &str = "输入指令（Enter 换行，Ctrl+Enter 发送）";
 pub(crate) const SENDER_HEX_PLACEHOLDER: &str =
@@ -624,6 +625,7 @@ impl WorkbenchApp {
 
     pub(crate) fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.status_bar_view(cx);
+        let telemetry = self.telemetry.snapshot(Instant::now());
         let dot = if view.connected {
             GREEN
         } else if view.connecting {
@@ -655,7 +657,12 @@ impl WorkbenchApp {
             .font(tool_ui::theme::mono_font(FontWeight::NORMAL))
             .text_size(px(10.5))
             .text_color(tool_ui::theme::c(TEXT_MUTED))
-            .child(div().size(px(6.)).rounded_full().bg(tool_ui::theme::c(dot)))
+            .child(pulse_dot(
+                "status-connection-dot",
+                view.connecting,
+                dot,
+                6.0,
+            ))
             .child(
                 div()
                     .max_w(px(220.))
@@ -673,8 +680,11 @@ impl WorkbenchApp {
                         .child(self.status_signal_button(false, cx))
                 },
             )
-            .child(format!("RX {}", format_bytes(view.rx_bytes)))
-            .child(format!("TX {}", format_bytes(view.tx_bytes)))
+            .child(telemetry_status_row(
+                view.rx_bytes,
+                view.tx_bytes,
+                telemetry,
+            ))
             .child(view.extra)
             .child(self.contributions_row("status_bar.left", cx))
             .child(div().flex_1())

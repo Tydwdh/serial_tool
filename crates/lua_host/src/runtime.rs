@@ -177,7 +177,6 @@ fn run_script_blocking(
         stop_flag: None,
         line_buffers: None,
         config_store: None,
-        declared_panel_ids: Default::default(),
     };
     install_ctx(&lua, bus, transport, &config, &test_services)?;
     install_budget_hook(&lua, config.timeout_ms, stop)?;

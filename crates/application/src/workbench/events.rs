@@ -45,17 +45,12 @@ pub struct TransportEndpoint {
 /// UI 需要的应用事件订阅集合。订阅由 Application 创建，UI 只能消费已经
 /// 定义好的事件流，不能自行访问 Application 的内部总线。
 pub struct UiEventSubscriptions {
-    file_browse: tool_databus::Subscription,
     contribution_set_value: tool_databus::Subscription,
     set_status: tool_databus::Subscription,
     serial_closed: tool_databus::Subscription,
 }
 
 impl UiEventSubscriptions {
-    pub fn try_file_browse(&self) -> Option<tool_core::Event> {
-        self.file_browse.try_recv()
-    }
-
     pub fn drain_contribution_set_value(&self, limit: usize) -> Vec<tool_core::Event> {
         self.contribution_set_value.drain_limited(limit)
     }
@@ -115,10 +110,6 @@ impl Workbench {
 
     pub fn subscribe_ui_events(&self) -> UiEventSubscriptions {
         UiEventSubscriptions {
-            file_browse: self.bus.subscribe_lossy_bounded(
-                TopicFilter::exact(tool_core::topics::UI_FORM_FILE_BROWSE),
-                1024,
-            ),
             contribution_set_value: self.bus.subscribe_lossy_bounded(
                 TopicFilter::exact(tool_core::topics::UI_CONTRIBUTION_SET_VALUE),
                 1024,

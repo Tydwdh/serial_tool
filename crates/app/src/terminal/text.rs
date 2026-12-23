@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, FollowMode, MouseDownEvent, Pixels, Point};
 
+use crate::app::helpers::{NAV_HIGHLIGHT_DURATION, NAV_HIGHLIGHT_FADE, nav_highlight_alpha};
 use crate::app::types::{TermFilter, TerminalMode, center_pending_row};
+use crate::terminal::hex_view::{build_hex_layout, raw_hex_offset_at_cell};
 use crate::terminal::selection::{terminal_content, terminal_full_text};
 use crate::terminal::state::TermRow;
 use crate::{TERMINAL_HEX_COLUMN_WIDTH, WorkbenchApp};
@@ -16,9 +18,6 @@ pub(crate) fn terminal_column_widths(font_size: f32) -> (f32, f32, f32) {
     let dir = (font_size * 1.9 + 16.0).max(38.0);
     (time, port, dir)
 }
-const NAV_HIGHLIGHT_DURATION: f32 = 1.5;
-const NAV_HIGHLIGHT_FADE: f32 = 0.3;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextPoint {
     pub(crate) row_id: u64,
@@ -280,7 +279,12 @@ impl WorkbenchApp {
             return None;
         }
         let column = ((position.x.as_f32() - body_left) / char_width).max(0.0);
-        let offset = offset_for_cells(&text, line * columns + column, clamp)?;
+        let offset = if self.terminal.view_mode == TerminalMode::Hex {
+            let layout = build_hex_layout(&row.hex);
+            raw_hex_offset_at_cell(&layout, &row.hex, line * columns + column, clamp)?
+        } else {
+            offset_for_cells(&text, line * columns + column, clamp)?
+        };
         Some(TextPoint { row_id, offset })
     }
 
@@ -444,17 +448,13 @@ impl WorkbenchApp {
         if target != row_id {
             return None;
         }
-        let elapsed = start.elapsed().as_secs_f32();
-        if elapsed >= NAV_HIGHLIGHT_DURATION {
-            return None;
-        }
-        let alpha = if elapsed > NAV_HIGHLIGHT_DURATION - NAV_HIGHLIGHT_FADE {
-            ((NAV_HIGHLIGHT_DURATION - elapsed) / NAV_HIGHLIGHT_FADE).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let alpha = (70.0 * alpha).round() as u32;
-        Some(tool_ui::theme::accent_with_alpha(alpha as f32 / 255.0))
+        let alpha = nav_highlight_alpha(
+            start.elapsed().as_secs_f32(),
+            NAV_HIGHLIGHT_DURATION,
+            NAV_HIGHLIGHT_FADE,
+            self.settings.reduce_motion,
+        )?;
+        Some(tool_ui::theme::accent_with_alpha(alpha))
     }
 
     pub(crate) fn tick_terminal_nav_highlight(&mut self) -> bool {

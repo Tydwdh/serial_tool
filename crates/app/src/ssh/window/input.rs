@@ -12,6 +12,10 @@ use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::theme::TEXT_PRIMARY;
 
+use crate::app::scrollbar::{
+    bucket_marker_fractions, compute_scrollbar_geometry, fine_scrollbar_shell,
+    scrollable_offset_from_y,
+};
 use crate::config;
 use crate::terminal::keys::terminal_key_bytes;
 
@@ -260,6 +264,11 @@ impl SshTerminalPanel {
             self.append_terminal_line(&format!("[SSH] {error}"));
         }
         self.tx_bytes = self.tx_bytes.saturating_add(bytes.len() as u64);
+        let rx = self.rx_bytes;
+        let tx = self.tx_bytes;
+        self.main
+            .update(cx, |main, cx| main.on_ssh_byte_totals(rx, tx, cx))
+            .ok();
         cx.notify();
     }
 
@@ -467,11 +476,18 @@ impl SshTerminalPanel {
 
     fn scrollbar_offset_at(&mut self, y: Pixels) -> usize {
         let bounds = self.grid_bounds.get();
-        let top = bounds.origin.y.as_f32() + 4.0;
-        let height = (bounds.size.height.as_f32() - 8.0).max(1.0);
-        let ratio = ((y.as_f32() - top) / height).clamp(0.0, 1.0);
         let max = self.terminal.max_scrollback();
-        ((1.0 - ratio) * max as f32).round() as usize
+        if max == 0 {
+            return 0;
+        }
+        let top_offset = scrollable_offset_from_y(
+            y,
+            bounds.origin.y.as_f32(),
+            bounds.size.height.as_f32(),
+            max as f32,
+            4.0,
+        );
+        ((max as f32 - top_offset).round() as usize).min(max)
     }
 
     fn drag_scrollbar_to(&mut self, y: Pixels, cx: &mut Context<Self>) {
@@ -529,64 +545,68 @@ impl SshTerminalPanel {
         if max == 0 {
             return div().into_any_element();
         }
-        let height = (self.grid_bounds.get().size.height.as_f32() - 8.0).max(1.0);
-        let thumb = (height * self.terminal.rows() as f32
-            / (self.terminal.rows() as f32 + max as f32))
-            .clamp(18.0, height);
-        let offset_ratio = self.terminal.scrollback() as f32 / max as f32;
-        let top = ((height - thumb) * (1.0 - offset_ratio)).clamp(0.0, (height - thumb).max(0.0));
-        let thumb_color =
-            tool_ui::theme::accent_with_alpha(if self.follow_tail { 0.16 } else { 0.5 });
-        div()
-            .id("ssh-terminal-scrollbar")
-            .absolute()
-            .top(px(4.))
-            .bottom(px(4.))
-            .right(px(0.))
-            .w(px(10.))
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.terminal_focus, cx);
-                    this.scrollbar_dragging = true;
-                    let offset = this.scrollbar_offset_at(event.position.y);
-                    this.set_scroll_offset_direct(offset, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
-                if event.pressed_button != Some(MouseButton::Left) {
-                    this.finish_scrollbar_drag(cx);
-                    return;
-                }
+        let viewport = self.grid_bounds.get().size.height.as_f32();
+        let visible_rows = self.terminal.rows().max(1) as f32;
+        let total_rows = visible_rows + max as f32;
+        let row_px = viewport / visible_rows;
+        let offset_rows = (max.saturating_sub(self.terminal.scrollback())) as f32;
+        let Some(geometry) = compute_scrollbar_geometry(
+            viewport,
+            total_rows * row_px,
+            offset_rows * row_px,
+            18.0,
+            4.0,
+        ) else {
+            return div().into_any_element();
+        };
+        let total_lines = max + self.terminal.rows() as usize;
+        let markers = if self.search_visible() {
+            let lines = self.search_match_lines();
+            bucket_marker_fractions(total_lines, lines.into_iter(), 36)
+        } else {
+            Vec::new()
+        };
+        fine_scrollbar_shell(
+            "ssh-terminal-scrollbar",
+            "ssh-scrollbar-group",
+            4.0,
+            geometry,
+            self.follow_tail,
+            self.scrollbar_dragging,
+            &markers,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                window.focus(&this.terminal_focus, cx);
+                this.scrollbar_dragging = true;
+                let offset = this.scrollbar_offset_at(event.position.y);
+                this.set_scroll_offset_direct(offset, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+            if event.pressed_button != Some(MouseButton::Left) {
+                this.finish_scrollbar_drag(cx);
+                return;
+            }
+            this.drag_scrollbar_to(event.position.y, cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, _window, cx| {
                 this.drag_scrollbar_to(event.position.y, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.drag_scrollbar_to(event.position.y, cx);
-                    this.finish_scrollbar_drag(cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, _window, cx| {
-                    this.drag_scrollbar_to(event.position.y, cx);
-                    this.finish_scrollbar_drag(cx);
-                }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(top))
-                    .right(px(3.))
-                    .w(px(4.))
-                    .h(px(thumb))
-                    .rounded(px(2.))
-                    .bg(thumb_color),
-            )
-            .into_any_element()
+                this.finish_scrollbar_drag(cx);
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, _window, cx| {
+                this.drag_scrollbar_to(event.position.y, cx);
+                this.finish_scrollbar_drag(cx);
+            }),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_connecting_overlay(&self, cx: &mut Context<Self>) -> Div {

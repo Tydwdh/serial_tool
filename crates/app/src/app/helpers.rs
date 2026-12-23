@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
 use gpui::{
-    Animation, AnimationExt as _, App, Context, Div, ElementId, FontWeight, IntoElement,
-    ParentElement, Pixels, Point, Render, Stateful, Styled, Window, div, ease_out_quint,
-    prelude::*, px,
+    Animation, AnimationExt as _, AnyElement, App, Context, Div, ElementId, FontWeight,
+    IntoElement, ParentElement, Pixels, Point, Render, Stateful, Styled, Window, div,
+    ease_out_quint, prelude::*, px,
 };
 use tool_core::LogLevel;
 use tool_platform::{SerialParity, SerialSettings};
@@ -19,6 +19,9 @@ use crate::WorkbenchApp;
 #[cfg(not(target_os = "linux"))]
 use crate::update::state::UpdateCheckResult;
 
+pub(crate) const NAV_HIGHLIGHT_DURATION: f32 = 1.5;
+pub(crate) const NAV_HIGHLIGHT_FADE: f32 = 0.35;
+
 pub(crate) fn fade_in_element(
     id: impl Into<ElementId>,
     element: impl Styled + IntoElement + 'static,
@@ -29,6 +32,54 @@ pub(crate) fn fade_in_element(
         Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
         |element, delta| element.opacity(delta.clamp(0.0, 1.0)),
     )
+}
+
+pub(crate) fn pulse_dot_opacity(delta: f32) -> f32 {
+    let phase = 0.5 + 0.5 * (delta.clamp(0.0, 1.0) * std::f32::consts::TAU).cos();
+    0.38 + 0.62 * phase
+}
+
+pub(crate) fn pulse_dot(
+    id: impl Into<ElementId>,
+    pulsing: bool,
+    color: u32,
+    size: f32,
+) -> AnyElement {
+    let dot = div()
+        .size(px(size))
+        .rounded_full()
+        .bg(tool_ui::theme::c(color));
+    if pulsing {
+        dot.with_animation(
+            id,
+            Animation::new(Duration::from_millis(1200)).repeat(),
+            |element, delta| element.opacity(pulse_dot_opacity(delta)),
+        )
+        .into_any_element()
+    } else {
+        dot.into_any_element()
+    }
+}
+
+pub(crate) fn nav_highlight_alpha(
+    elapsed: f32,
+    duration: f32,
+    fade: f32,
+    reduce_motion: bool,
+) -> Option<f32> {
+    if elapsed < 0.0 || elapsed >= duration {
+        return None;
+    }
+    if reduce_motion || fade <= 0.0 {
+        return Some(70.0 / 255.0);
+    }
+    let alpha = if elapsed > duration - fade {
+        let t = ((duration - elapsed) / fade).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        1.0
+    };
+    Some((70.0 * alpha) / 255.0)
 }
 
 pub(crate) fn rise_in_element(
@@ -74,14 +125,6 @@ pub(crate) fn tooltip_view(
     text: String,
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     move |_, cx| cx.new(|_| TextTooltip { text: text.clone() }).into()
-}
-
-pub(crate) fn value_label(text: String) -> Div {
-    div()
-        .font(tool_ui::theme::mono_font(FontWeight::SEMIBOLD))
-        .text_size(px(11.5))
-        .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-        .child(text)
 }
 
 pub(crate) fn port_row(
@@ -212,10 +255,7 @@ impl Render for TabDragGhost {
                     .bg(tool_ui::theme::c(BG_ELEVATED))
                     .border_1()
                     .border_color(tool_ui::theme::accent_with_alpha(0.55))
-                    .shadow(vec![
-                        gpui::BoxShadow::new(px(0.), px(10.), tool_ui::theme::a(0x00000080).into())
-                            .blur_radius(px(24.)),
-                    ])
+                    .shadow(vec![tool_ui::theme::popover_shadow()])
                     .text_size(px(12.))
                     .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
                     .text_color(tool_ui::theme::c(TEXT_PRIMARY))
@@ -598,5 +638,22 @@ mod line_tests {
                 (b"c".to_vec(), "\n")
             ]
         );
+    }
+
+    #[test]
+    fn pulse_dot_opacity_starts_full_and_stays_visible() {
+        assert!((pulse_dot_opacity(0.0) - 1.0).abs() < 1e-4);
+        assert!((pulse_dot_opacity(0.5) - 0.38).abs() < 1e-4);
+        assert!((pulse_dot_opacity(1.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn nav_highlight_alpha_fades_smoothly_and_honors_reduce_motion() {
+        let base = 70.0 / 255.0;
+        assert_eq!(nav_highlight_alpha(1.6, 1.5, 0.35, false), None);
+        assert_eq!(nav_highlight_alpha(0.4, 1.5, 0.35, false), Some(base));
+        let fading = nav_highlight_alpha(1.325, 1.5, 0.35, false).expect("fading alpha");
+        assert!(fading > 0.0 && fading < base);
+        assert_eq!(nav_highlight_alpha(1.4, 1.5, 0.35, true), Some(base));
     }
 }

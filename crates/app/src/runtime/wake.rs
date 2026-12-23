@@ -142,8 +142,9 @@ impl crate::WorkbenchApp {
         if self.focus_restore != crate::app::render::FocusRestore::None {
             return now;
         }
-        if self.terminal.nav_highlight.is_some()
-            || self.logs.nav_highlight.is_some()
+        let nav_animating = !self.settings.reduce_motion
+            && (self.terminal.nav_highlight.is_some() || self.logs.nav_highlight.is_some());
+        if nav_animating
             || self.terminal.center_pending.is_some()
             || self.logs.center_pending.is_some()
             || self.notification_ui.center.has_active_toasts()
@@ -153,7 +154,10 @@ impl crate::WorkbenchApp {
         if self.window_state.dirty {
             deadline = deadline.min(self.window_state.last_persist + Duration::from_millis(500));
         }
+        let nav_duration = Duration::from_secs_f32(crate::app::helpers::NAV_HIGHLIGHT_DURATION);
         let expiries = [
+            self.terminal.nav_highlight.map(|(_, at)| at + nav_duration),
+            self.logs.nav_highlight.map(|(_, at)| at + nav_duration),
             self.window_state
                 .confirm
                 .map(|(_, at)| at + Duration::from_secs(3)),
@@ -176,6 +180,7 @@ impl crate::WorkbenchApp {
             self.sender_history_clear_armed
                 .map(|at| at + Duration::from_secs(3)),
             self.notification_ui.center.next_expiry(),
+            self.telemetry.next_expiry(now),
         ];
         for expiry in expiries.into_iter().flatten() {
             deadline = deadline.min(expiry);

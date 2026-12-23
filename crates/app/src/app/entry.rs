@@ -1,6 +1,6 @@
 use gpui::{
-    App, Bounds, KeyBinding, Pixels, SharedString, TitlebarOptions, WindowBounds, WindowOptions,
-    prelude::*, px, size,
+    App, Bounds, KeyBinding, Pixels, SharedString, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
 use tool_ui::text_input::{
@@ -97,6 +97,11 @@ fn run_gpui() {
         let mut config_session = ConfigSession::acquire();
         let saved = config_session.load();
         let window_bounds = restore_window_bounds(saved.window.as_ref(), cx);
+        let (window_background, _) = crate::app::titlebar::resolve_window_appearance(
+            saved.settings.window_material,
+            true,
+            cfg!(target_os = "windows"),
+        );
         cx.bind_keys([
             KeyBinding::new("backspace", Backspace, Some("TextInput")),
             KeyBinding::new("delete", Delete, Some("TextInput")),
@@ -128,9 +133,12 @@ fn run_gpui() {
                 window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("硬件调试工作台")),
-                    appears_transparent: cfg!(target_os = "windows"),
+                    appears_transparent: cfg!(any(target_os = "windows", target_os = "linux")),
                     traffic_light_position: None,
                 }),
+                window_background,
+                window_decorations: cfg!(any(target_os = "windows", target_os = "linux"))
+                    .then_some(WindowDecorations::Client),
                 app_id: Some("hardware-workbench".to_owned()),
                 ..Default::default()
             },

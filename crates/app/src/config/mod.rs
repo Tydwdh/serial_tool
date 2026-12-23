@@ -14,10 +14,13 @@ use tool_platform::NetworkSerialConfig;
 
 pub const DEFAULT_BAUD: &str = "115200";
 pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+pub const DEFAULT_UI_FONT_SIZE: f32 = 12.0;
 pub const DEFAULT_MERGE_WINDOW_MS: u64 = 5;
 pub const DEFAULT_MAX_ENTRIES: usize = 50_000;
 pub const MIN_FONT_SIZE: f32 = 10.0;
 pub const MAX_FONT_SIZE: f32 = 24.0;
+pub const MIN_UI_FONT_SIZE: f32 = 11.0;
+pub const MAX_UI_FONT_SIZE: f32 = 16.0;
 pub const MIN_ENTRIES: usize = 500;
 pub const MAX_ENTRIES: usize = 200_000;
 pub const MAX_SEND_HISTORY: usize = 200;
@@ -51,6 +54,16 @@ fn default_true() -> bool {
 }
 fn default_font_size() -> f32 {
     DEFAULT_FONT_SIZE
+}
+fn default_ui_font_size() -> f32 {
+    DEFAULT_UI_FONT_SIZE
+}
+fn sanitize_font_size(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
 }
 fn default_merge_window_ms() -> u64 {
     DEFAULT_MERGE_WINDOW_MS
@@ -113,6 +126,44 @@ impl SerialProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl UiDensity {
+    pub const fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Comfortable => "宽松",
+            Self::Compact => "紧凑",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMaterial {
+    #[default]
+    Solid,
+    Mica,
+}
+
+impl WindowMaterial {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "实体表面",
+            Self::Mica => "云母透光",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum ConnectionMode {
     #[default]
     Serial,
@@ -140,6 +191,14 @@ pub struct AppSettings {
     pub auto_reconnect: bool,
     #[serde(default = "default_font_size")]
     pub monospace_font_size: f32,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: f32,
+    #[serde(default)]
+    pub ui_density: UiDensity,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub window_material: WindowMaterial,
     pub theme_path: Option<String>,
     pub network_proxy_url: String,
     #[serde(default = "default_true")]
@@ -174,6 +233,10 @@ impl Default for AppSettings {
             periodic_interval_ms: default_periodic_interval(),
             auto_reconnect: true,
             monospace_font_size: DEFAULT_FONT_SIZE,
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
+            ui_density: UiDensity::Comfortable,
+            reduce_motion: false,
+            window_material: WindowMaterial::Solid,
             theme_path: None,
             network_proxy_url: String::new(),
             auto_check_updates: true,
@@ -189,43 +252,19 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn sanitized(mut self) -> Self {
-        if self
-            .baud_rate
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|baud| *baud > 0)
-            .is_none()
-        {
-            self.baud_rate = default_baud();
-        }
-        if self
-            .data_bits
-            .parse::<u8>()
-            .ok()
-            .filter(|bits| (5..=8).contains(bits))
-            .is_none()
-        {
-            self.data_bits = default_data_bits();
-        }
-        if self
-            .stop_bits
-            .parse::<u8>()
-            .ok()
-            .filter(|bits| matches!(bits, 1 | 2))
-            .is_none()
-        {
-            self.stop_bits = default_stop_bits();
-        }
-        if !matches!(
-            self.parity.to_ascii_lowercase().as_str(),
-            "none" | "odd" | "even"
-        ) {
-            self.parity = default_parity();
-        } else {
-            self.parity = self.parity.to_ascii_lowercase();
-        }
-        self.monospace_font_size = self.monospace_font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.sanitize_serial_fields();
+        self.monospace_font_size = sanitize_font_size(
+            self.monospace_font_size,
+            DEFAULT_FONT_SIZE,
+            MIN_FONT_SIZE,
+            MAX_FONT_SIZE,
+        );
+        self.ui_font_size = sanitize_font_size(
+            self.ui_font_size,
+            DEFAULT_UI_FONT_SIZE,
+            MIN_UI_FONT_SIZE,
+            MAX_UI_FONT_SIZE,
+        );
         self.terminal_max_entries = self.terminal_max_entries.clamp(MIN_ENTRIES, MAX_ENTRIES);
         self.log_max_entries = self.log_max_entries.clamp(MIN_ENTRIES, MAX_ENTRIES);
         self.terminal_merge_window_ms = self
@@ -262,6 +301,45 @@ impl AppSettings {
             })
             .collect();
         self
+    }
+
+    fn sanitize_serial_fields(&mut self) {
+        if self
+            .baud_rate
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|baud| *baud > 0)
+            .is_none()
+        {
+            self.baud_rate = default_baud();
+        }
+        if self
+            .data_bits
+            .parse::<u8>()
+            .ok()
+            .filter(|bits| (5..=8).contains(bits))
+            .is_none()
+        {
+            self.data_bits = default_data_bits();
+        }
+        if self
+            .stop_bits
+            .parse::<u8>()
+            .ok()
+            .filter(|bits| matches!(bits, 1 | 2))
+            .is_none()
+        {
+            self.stop_bits = default_stop_bits();
+        }
+        if !matches!(
+            self.parity.to_ascii_lowercase().as_str(),
+            "none" | "odd" | "even"
+        ) {
+            self.parity = default_parity();
+        } else {
+            self.parity = self.parity.to_ascii_lowercase();
+        }
     }
 
     /// 切换端口时保存旧端口的线路参数，并恢复新端口的档案（存在时）。
@@ -339,40 +417,60 @@ impl AppSettings {
         if let Some(v) = value.get("auto_reconnect").and_then(|v| v.as_bool()) {
             settings.auto_reconnect = v;
         }
+        settings.apply_legacy_preferences(value);
+        settings.port_aliases = legacy_field(value, "port_aliases");
+        settings.port_groups = legacy_field(value, "port_groups");
+        settings.port_profiles = legacy_field(value, "port_profiles");
+        settings.sanitized()
+    }
+
+    fn apply_legacy_preferences(&mut self, value: &serde_json::Value) {
         if let Some(v) = value.get("monospace_font_size").and_then(|v| v.as_f64()) {
-            settings.monospace_font_size = v as f32;
+            self.monospace_font_size = v as f32;
+        }
+        if let Some(v) = value.get("ui_font_size").and_then(|v| v.as_f64()) {
+            self.ui_font_size = v as f32;
+        }
+        if let Ok(density) = serde_json::from_value::<UiDensity>(
+            value.get("ui_density").cloned().unwrap_or_default(),
+        ) {
+            self.ui_density = density;
+        }
+        if let Some(v) = value.get("reduce_motion").and_then(|v| v.as_bool()) {
+            self.reduce_motion = v;
+        }
+        if let Ok(material) = serde_json::from_value::<WindowMaterial>(
+            value.get("window_material").cloned().unwrap_or_default(),
+        ) {
+            self.window_material = material;
         }
         if let Some(v) = value
             .get("theme_path")
             .or_else(|| value.get("custom_theme_path"))
             .and_then(|v| v.as_str())
         {
-            settings.theme_path = Some(v.to_owned());
+            self.theme_path = Some(v.to_owned());
         } else if let Some(theme) = value.get("ui_theme").and_then(|v| v.as_str()) {
-            settings.theme_path = legacy_theme_id(theme).map(str::to_owned);
+            self.theme_path = legacy_theme_id(theme).map(str::to_owned);
         }
         if let Some(v) = value.get("network_proxy_url").and_then(|v| v.as_str()) {
-            settings.network_proxy_url = v.to_owned();
+            self.network_proxy_url = v.to_owned();
         }
         if let Some(v) = value.get("auto_check_updates").and_then(|v| v.as_bool()) {
-            settings.auto_check_updates = v;
+            self.auto_check_updates = v;
         }
         if let Some(v) = value
             .get("terminal_merge_window_ms")
             .and_then(|v| v.as_u64())
         {
-            settings.terminal_merge_window_ms = v;
+            self.terminal_merge_window_ms = v;
         }
         if let Some(v) = value.get("terminal_max_entries").and_then(|v| v.as_u64()) {
-            settings.terminal_max_entries = v as usize;
+            self.terminal_max_entries = v as usize;
         }
         if let Some(v) = value.get("log_max_entries").and_then(|v| v.as_u64()) {
-            settings.log_max_entries = v as usize;
+            self.log_max_entries = v as usize;
         }
-        settings.port_aliases = legacy_field(value, "port_aliases");
-        settings.port_groups = legacy_field(value, "port_groups");
-        settings.port_profiles = legacy_field(value, "port_profiles");
-        settings.sanitized()
     }
 }
 
@@ -728,5 +826,37 @@ mod tests {
         let value = serde_json::json!({ "ui_theme": "latte" });
         let settings = AppSettings::from_legacy_workspace(&value);
         assert_eq!(settings.theme_path.as_deref(), Some("catppuccin-latte"));
+    }
+
+    #[test]
+    fn ui_font_size_and_density_round_trip_and_sanitize() {
+        let missing: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.ui_font_size, DEFAULT_UI_FONT_SIZE);
+        assert_eq!(missing.ui_density, UiDensity::Comfortable);
+        assert!(!missing.reduce_motion);
+        assert_eq!(missing.window_material, WindowMaterial::Solid);
+
+        let custom = AppSettings {
+            ui_font_size: 14.5,
+            ui_density: UiDensity::Compact,
+            reduce_motion: true,
+            window_material: WindowMaterial::Mica,
+            ..Default::default()
+        };
+        let restored: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(restored.ui_font_size, 14.5);
+        assert_eq!(restored.ui_density, UiDensity::Compact);
+        assert!(restored.reduce_motion);
+        assert_eq!(restored.window_material, WindowMaterial::Mica);
+
+        let clamped = AppSettings {
+            ui_font_size: f32::NAN,
+            monospace_font_size: 99.0,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(clamped.ui_font_size, DEFAULT_UI_FONT_SIZE);
+        assert_eq!(clamped.monospace_font_size, MAX_FONT_SIZE);
     }
 }

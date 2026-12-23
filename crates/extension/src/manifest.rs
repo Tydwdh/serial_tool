@@ -3,7 +3,7 @@
 //! 从 `lib.rs` 抽出的纯数据结构，供 `PluginManager` 与外部消费。
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 pub const CURRENT_PLUGIN_API_VERSION: &str = "0.1";
@@ -48,7 +48,7 @@ pub struct PluginManifest {
     #[serde(default)]
     pub license: Option<String>,
 
-    /// 分类标签，用于市场筛选。如 "gcode"、"chart"、"template"
+    /// 分类标签，用于市场筛选。如 "gcode"
     #[serde(default)]
     pub category: Option<String>,
 
@@ -70,7 +70,6 @@ impl PluginManifest {
         self.validate_identity(&mut errors);
         let command_ids = self.validate_commands(&mut errors);
         self.validate_ui(&mut errors, &command_ids);
-        self.validate_panels(&mut errors);
         self.validate_settings(&mut errors);
 
         if errors.is_empty() {
@@ -157,25 +156,6 @@ impl PluginManifest {
                 errors.push(format!(
                     "ui '{}' 引用了未声明 command '{}'",
                     item.id, command
-                ));
-            }
-        }
-    }
-
-    fn validate_panels(&self, errors: &mut Vec<String>) {
-        let mut panel_ids = BTreeSet::new();
-        for panel in &self.contributes.panels {
-            if panel.id.trim().is_empty() {
-                errors.push("contributes.panels 包含空 id".to_owned());
-                continue;
-            }
-            if !panel_ids.insert(panel.id.as_str()) {
-                errors.push(format!("重复 panel id '{}'", panel.id));
-            }
-            if !crate::spec::PANEL_KINDS.contains(&panel.kind.as_str()) {
-                errors.push(format!(
-                    "panel '{}' 使用了不支持的 kind '{}'",
-                    panel.id, panel.kind
                 ));
             }
         }
@@ -293,9 +273,6 @@ pub struct PluginContributes {
     pub ui: Vec<PluginUiContribution>,
 
     #[serde(default)]
-    pub panels: Vec<PluginPanelContribution>,
-
-    #[serde(default)]
     pub settings: Vec<PluginSetting>,
 }
 
@@ -345,24 +322,6 @@ pub struct PluginUiContribution {
 
 fn default_ui_contribution_kind() -> String {
     "button".to_owned()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PluginPanelContribution {
-    pub id: String,
-    pub title: String,
-
-    #[serde(default = "default_panel_kind")]
-    pub kind: String,
-
-    /// 面板类型专属配置。宿主会把这些字段原样合并进
-    /// `ui.panel.create`，因此声明式面板与动态面板使用同一协议。
-    #[serde(flatten)]
-    pub config: BTreeMap<String, serde_json::Value>,
-}
-
-fn default_panel_kind() -> String {
-    "chart".to_owned()
 }
 
 fn default_setting_kind() -> String {

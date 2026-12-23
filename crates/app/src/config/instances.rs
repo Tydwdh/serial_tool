@@ -18,7 +18,7 @@ use crate::config::layout::{
     DEFAULT_MAIN_RATIO, LayoutState, SCHEMA_VERSION, WindowGeometry, default_layout_path,
     layout_override_path, load_layout_with_legacy_at, save_layout,
 };
-use crate::config::{AppSettings, ConnectionMode, SerialProfile};
+use crate::config::{AppSettings, ConnectionMode, SerialProfile, UiDensity, WindowMaterial};
 use crate::dock::DockTree;
 
 const INSTANCE_SCHEMA_VERSION: u32 = 1;
@@ -31,6 +31,10 @@ struct SharedPreferences {
     ssh_ports: Vec<tool_core::SshSerialConfig>,
     auto_reconnect: bool,
     monospace_font_size: f32,
+    ui_font_size: f32,
+    ui_density: UiDensity,
+    reduce_motion: bool,
+    window_material: WindowMaterial,
     theme_path: Option<String>,
     network_proxy_url: String,
     auto_check_updates: bool,
@@ -52,6 +56,10 @@ impl SharedPreferences {
             ssh_ports: settings.ssh_ports.clone(),
             auto_reconnect: settings.auto_reconnect,
             monospace_font_size: settings.monospace_font_size,
+            ui_font_size: settings.ui_font_size,
+            ui_density: settings.ui_density,
+            reduce_motion: settings.reduce_motion,
+            window_material: settings.window_material,
             theme_path: settings.theme_path.clone(),
             network_proxy_url: settings.network_proxy_url.clone(),
             auto_check_updates: settings.auto_check_updates,
@@ -75,6 +83,18 @@ impl SharedPreferences {
         }
         if self.monospace_font_size.to_bits() != baseline.monospace_font_size.to_bits() {
             target.monospace_font_size = self.monospace_font_size;
+        }
+        if self.ui_font_size.to_bits() != baseline.ui_font_size.to_bits() {
+            target.ui_font_size = self.ui_font_size;
+        }
+        if self.ui_density != baseline.ui_density {
+            target.ui_density = self.ui_density;
+        }
+        if self.reduce_motion != baseline.reduce_motion {
+            target.reduce_motion = self.reduce_motion;
+        }
+        if self.window_material != baseline.window_material {
+            target.window_material = self.window_material;
         }
         if self.theme_path != baseline.theme_path {
             target.theme_path = self.theme_path.clone();
@@ -272,11 +292,7 @@ impl ConfigSession {
             return shared;
         }
         match load_instance_config(instance_path) {
-            InstanceLoad::Ok(instance) => {
-                let mut state = instance.apply_to(shared).sanitized();
-                state.dock = state.dock.without_plugin_panels();
-                state
-            }
+            InstanceLoad::Ok(instance) => instance.apply_to(shared).sanitized(),
             InstanceLoad::FutureVersion => {
                 self.read_only = true;
                 LayoutState {
@@ -295,8 +311,7 @@ impl ConfigSession {
                 "更高版本的配置文件为只读，拒绝覆盖",
             ));
         }
-        let mut clean = state.clone().sanitized();
-        clean.dock = clean.dock.without_plugin_panels();
+        let clean = state.clone().sanitized();
         match &self.mode {
             SessionMode::SingleFile(path) => save_layout(path, &clean),
             SessionMode::MultiInstance(slot) => {

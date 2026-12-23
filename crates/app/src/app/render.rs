@@ -5,32 +5,14 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, Role, Styled,
     Window, div, prelude::*, px,
 };
-#[cfg(target_os = "windows")]
-use gpui::{Div, Stateful};
-#[cfg(target_os = "windows")]
-use tool_ui::icons::{self, icon};
 use tool_ui::text_input::{Enter, Escape};
-#[cfg(target_os = "windows")]
-use tool_ui::theme::TEXT_SECONDARY;
-use tool_ui::theme::{BG_APP, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY};
+use tool_ui::theme::{BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY};
 
-#[cfg(target_os = "windows")]
-use crate::CUSTOM_TITLEBAR_HEIGHT;
 use crate::app::types::{OverlayPage, ResizeTarget};
-#[cfg(target_os = "windows")]
-use crate::app::window_chrome;
 use crate::config::layout::DOCK_V_PADDING;
 use crate::dock::{Axis, PanelKind};
 use crate::serial::controls::SerialParam;
 use crate::{FindInPanel, OpenSettings, WorkbenchApp};
-
-#[cfg(target_os = "windows")]
-#[derive(Clone, Copy)]
-enum WindowButtonAction {
-    Minimize,
-    Maximize { restore: bool },
-    Close,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusRestore {
@@ -52,7 +34,9 @@ impl Drop for WorkbenchApp {
 impl Render for WorkbenchApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reschedule_wake_if_needed();
-        let overlay = self.overlay.map(|page| self.render_overlay(page, cx));
+        let overlay = self
+            .overlay
+            .map(|page| self.render_overlay(page, window, cx));
         let root_focus = self.root_focus.clone();
         div()
             .id("workbench-root")
@@ -68,7 +52,7 @@ impl Render for WorkbenchApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(tool_ui::theme::c(BG_APP))
+            .bg(tool_ui::theme::window_root_bg(self.window_translucent()))
             .text_color(tool_ui::theme::c(TEXT_PRIMARY))
             .font(tool_ui::theme::ui_font(FontWeight::NORMAL))
             .child(self.window_titlebar(window, cx))
@@ -96,20 +80,7 @@ impl Render for WorkbenchApp {
                 cx.listener(|this, _, _, cx| this.pointer_release_out(cx)),
             )
             .child(self.top_bar(cx))
-            .child(
-                div().flex().flex_1().min_h(px(0.)).overflow_hidden().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .min_h(px(0.))
-                        .px(px(14.))
-                        .py(px(DOCK_V_PADDING))
-                        .overflow_hidden()
-                        .child(self.dock_panel(window, cx)),
-                ),
-            )
+            .child(self.workspace_dock_body(window, cx))
             .child(self.status_bar(cx))
             .child(self.font_zoom_capture(cx))
             .when(
@@ -125,13 +96,28 @@ impl Render for WorkbenchApp {
                 el.child(self.notification_list_panel(cx))
             })
             .when(!self.notification_ui.center.toasts().is_empty(), |el| {
-                el.child(self.toast_overlay(cx))
+                el.child(self.toast_overlay(window, cx))
             })
             .when_some(overlay, |el, overlay| el.child(overlay))
     }
 }
 
 impl WorkbenchApp {
+    fn workspace_dock_body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_1().min_h(px(0.)).overflow_hidden().child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .px(px(14.))
+                .py(px(DOCK_V_PADDING))
+                .overflow_hidden()
+                .child(self.dock_panel(window, cx)),
+        )
+    }
+
     pub(crate) fn clear_pending_confirmations(&mut self, cx: &mut Context<Self>) {
         self.window_state.confirm = None;
         self.plugin_confirm_uninstall = None;
@@ -302,16 +288,13 @@ impl WorkbenchApp {
         {
             return Some(PanelKind::Devices);
         }
-        if let Some(id) = self.dynamic.input_focus_panel(focus, cx) {
-            return Some(PanelKind::Plugin(id));
-        }
         None
     }
 
     pub(crate) fn clear_hidden_panel_focus_returns(&mut self, panel: PanelKind, cx: &App) {
         let owner_hidden = |focus: &FocusHandle| match self.focus_owner_panel(focus, cx) {
             Some(owner) => owner == panel,
-            None => matches!(panel, PanelKind::Devices | PanelKind::Plugin(_)),
+            None => panel == PanelKind::Devices,
         };
         let return_hidden = self.return_focus.as_ref().is_some_and(owner_hidden);
         let pointer_hidden = self
@@ -342,144 +325,6 @@ impl WorkbenchApp {
         }
         self.clear_hidden_panel_focus_returns(owner, cx);
         self.focus_root(window, cx);
-    }
-
-    pub(crate) fn window_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        #[cfg(target_os = "windows")]
-        {
-            self.windows_titlebar(window, cx)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (window, cx);
-            div().into_any_element()
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn windows_titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let maximized = window.is_maximized();
-        let active = window.is_window_active();
-        div()
-            .flex()
-            .items_center()
-            .h(px(CUSTOM_TITLEBAR_HEIGHT))
-            .flex_shrink_0()
-            .bg(tool_ui::theme::c(tool_ui::theme::BG_PANEL))
-            .border_b_1()
-            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .h_full()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .pl(px(12.))
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .child(icon(
-                        icons::LOGO,
-                        14.0,
-                        tool_ui::theme::accent_with_alpha(if active { 1.0 } else { 0.55 }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font(tool_ui::theme::ui_font(FontWeight::MEDIUM))
-                            .text_color(tool_ui::theme::c(if active {
-                                TEXT_SECONDARY
-                            } else {
-                                TEXT_FAINT
-                            }))
-                            .child("硬件调试工作台"),
-                    ),
-            )
-            .child(self.window_control_button(WindowButtonAction::Minimize, active, cx))
-            .child(self.window_control_button(
-                WindowButtonAction::Maximize { restore: maximized },
-                active,
-                cx,
-            ))
-            .child(self.window_control_button(WindowButtonAction::Close, active, cx))
-            .into_any_element()
-    }
-
-    #[cfg(target_os = "windows")]
-    fn window_control_button(
-        &self,
-        action: WindowButtonAction,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (id, icon_src, label, close) = match action {
-            WindowButtonAction::Minimize => ("window-minimize", icons::MINUS, "最小化窗口", false),
-            WindowButtonAction::Maximize { restore } => (
-                "window-maximize",
-                if restore { icons::COPY } else { icons::SQUARE },
-                if restore {
-                    "还原窗口"
-                } else {
-                    "最大化窗口"
-                },
-                false,
-            ),
-            WindowButtonAction::Close => ("window-close", icons::CLOSE, "关闭窗口", true),
-        };
-        let close_hovered = close && active && self.titlebar_close_hovered;
-        let icon_color = if close_hovered {
-            tool_ui::theme::c(0xFFFFFF)
-        } else if active {
-            tool_ui::theme::c(TEXT_SECONDARY)
-        } else {
-            tool_ui::theme::c(TEXT_FAINT)
-        };
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label)
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(46.))
-            .h_full()
-            .cursor_pointer()
-            .text_color(tool_ui::theme::c(if active {
-                TEXT_SECONDARY
-            } else {
-                TEXT_FAINT
-            }))
-            .hover(move |style| {
-                if close {
-                    style
-                        .bg(tool_ui::theme::c(0xE81123))
-                        .text_color(tool_ui::theme::c(0xFFFFFF))
-                } else {
-                    style
-                        .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
-                        .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                }
-            })
-            .when(close, |el| {
-                el.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if this.titlebar_close_hovered != *hovered {
-                        this.titlebar_close_hovered = *hovered;
-                        cx.notify();
-                    }
-                }))
-            })
-            .on_click(cx.listener(move |_, _, window, _| match action {
-                WindowButtonAction::Minimize => window.minimize_window(),
-                WindowButtonAction::Maximize { restore } => {
-                    if restore {
-                        window_chrome::restore_maximized_window();
-                    } else {
-                        window.zoom_window();
-                    }
-                }
-                WindowButtonAction::Close => window.remove_window(),
-            }))
-            .child(icon(icon_src, 12.5, icon_color))
     }
 
     pub(crate) fn show_overlay(

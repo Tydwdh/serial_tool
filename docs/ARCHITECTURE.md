@@ -20,7 +20,7 @@
 | `tool-marketplace` | 市场索引、SHA256 校验安装 | `crates/marketplace/src/lib.rs` |
 | `tool-updater` | 自动更新（检查/下载/校验/提权 helper/回滚） | `crates/updater/src/lib.rs` |
 | `tool-testing` | 测试报告模型 + 场景 DSL | `crates/testing/src/lib.rs` |
-| `hardware-workbench-app` | GPUI 组合根：工作台 UI、动态插件面板、多窗格 Dock、主题/配置/日志与更新 helper | `crates/app/src/main.rs` |
+| `hardware-workbench-app` | GPUI 组合根：工作台 UI、多窗格 Dock、双向 HEX/Telemetry 视图、自绘 CSD 标题栏与主题/配置/更新 helper | `crates/app/src/main.rs` |
 | `tool-ui` | GPUI 设计系统：语义令牌、内联 SVG 图标、无状态组件、IME 文本输入 | `crates/ui/src/lib.rs` |
 
 依赖方向（粗）：
@@ -69,11 +69,11 @@ crates/app ──────────> crates/ui ─────────
 
 | 模式 | 语义 | 使用方 |
 | --- | --- | --- |
-| lossy_bounded（丢新） | 满则丢新并计数 | UI 面板（chart/gauge/attitude 等）、插件、`UiEventSubscriptions` |
+| lossy_bounded（丢新） | 满则丢新并计数 | 插件事件订阅、`UiEventSubscriptions` |
 | ring_bounded（丢旧） | 环形覆盖最旧 | Terminal / Log |
 
-- 高频路径每 tick 有界消费：GPUI 动态面板每类事件每 tick 最多 64/128 条；Terminal/Log 缓冲与显示上限
-  由应用设置控制（`crates/app/src/config/mod.rs`）。
+- 高频路径每 tick 有界消费：Terminal/Log 缓冲与显示上限由应用设置控制（`crates/app/src/config/mod.rs`）；
+  实时收发速率由滑动窗口 `ThroughputTracker`（`crates/app/src/runtime/telemetry.rs`）统计并在空闲后休眠。
 - 全仓只有这一个总线；任务/串口命令的一次性完成通道不算第二总线。
 
 ## 4. 线程与并发模型
@@ -141,23 +141,22 @@ crates/app ──────────> crates/ui ─────────
 - 管理：`crates/extension`——扫描 `<dir>/<plugin>/plugin.json`、校验 api_version（当前 `"0.1"`）/
   runtime（`lua`）/权限/contributions、enable/disable 生命周期、事件泵
   （`ui.*`/`log.*`/`plugin.command.*` 恒转发）、诊断中文化。
-- UI 集成：`contributes`（commands / ui slots / panels / settings）声明式 + `ui.*` 总线事件
-  （动态面板由 `crates/app/src/dynamic` 消费）；市场安装见 `crates/marketplace`。
+- UI 集成：`contributes`（`commands` / `ui` 插槽控件 / `settings`）声明式贡献与状态更新
+  （`ui.contribution.set_value` / `ui.set_status`）；动态面板扩展已按 ADR-0006 移除，市场安装见 `crates/marketplace`。
 - 清单与 API 参考见 [plugins/](plugins/README.md)。
 
 ## 8. native 组合根（GPUI）
 
 - 组合根：`crates/application/src/workbench/` + `crates/app`（按 `app/`、`config/`、`devices/`、`dock/`、
-  `dynamic/`、`logs/`、`plugins/`、`runtime/`、`sender/`、`serial/`、`ssh/`、`terminal/`、`update/`
-  13 个职责子目录组织；设计系统在 `crates/ui`）。
+  `logs/`、`plugins/`、`runtime/`、`sender/`、`serial/`、`ssh/`、`terminal/`、`update/`
+  12 个职责子目录组织；设计系统与控件原语在 `crates/ui`）。
 - `send_plan`（`crates/application/src/send_plan.rs`）是发送路由与编码的唯一决策点。
 - 平台抽象：`crates/platform`（native 端点包 `TransportManager`；存储走 `storage::native`）。
-- 入口：`cargo run` 启动 `hardware-workbench-app`（`crates/app`）；设置与插件管理以模态浮层打开；
+- 入口：`cargo run` 启动 `hardware-workbench-app`（`crates/app`）；Windows 与 Linux 统一使用自绘 CSD 标题栏
+  （`crates/app/src/app/titlebar.rs`，含 `#slot` 实例色标、活动连接芯片、双击最大化与材质适配）；设置与插件管理以模态浮层打开；
   布局/设置写入 `HardwareWorkbench/gpui-workspace.json`，首次启动迁移旧 `workspace.json` 的可识别
   字段与 Dock 布局。
-- 动态插件面板由 `crates/app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 与 `ui.table.*` 事件，
-  提供表单、图表、仪表盘、姿态、表格与文件选择桥；历史 eframe / egui / egui_tiles 实现及
-  `vendor/egui_tiles` 已移除。
+- 历史动态插件面板（`dynamic/`）与历史 eframe / egui / `vendor/egui_tiles` 实现均已移除（见 ADR-0001、ADR-0006）。
 
 ## 9. 状态与持久化
 
@@ -169,7 +168,7 @@ crates/app ──────────> crates/ui ─────────
 - 运行日志：`<数据目录>/logs/workbench.log`，启动时由 `crates/app/src/app/logging.rs` 安装
   （4 MiB 轮转、保留一份 `.1`；级别由 `HARDWARE_WORKBENCH_LOG` 控制，默认 `info`）。
 - 归属：`Workbench` 拥有 transport/plugins；`WorkbenchApp` 持 UI 状态与配置会话；`DockTree` 持久化
-  多窗格布局（`crates/app/src/dock/mod.rs`）；动态插件面板状态由 `DynamicPanels` 持有。
+  多窗格布局（`crates/app/src/dock/mod.rs`）。
 - 运行时资源从 exe 旁 `assets/` 读；用户插件在 `<数据目录>/plugins`
   （Linux：`~/.local/share/HardwareWorkbench/`）。
 
@@ -179,8 +178,7 @@ crates/app ──────────> crates/ui ─────────
   在 `CommandEffects` 的 `Workbench` 实现里落副作用 → 需要异步结果就加 `AppEvent` 分支并在
   `poll_tasks` 落账 → 读侧加 `Workbench::query_*` DTO → app 层 handler（`src/ui` / `src/runtime`）接线。
 - **新增内置面板**：在 `crates/app/src/dock/mod.rs` 给 `PanelKind` 加变体，在对应视图模块实现渲染，
-  在 `WorkbenchApp::panel_title` / `render_panel`（`crates/app/src/dock/view.rs`）接线；布局持久化由 `DockTree` 完成。动态插件面板由
-  `crates/app/src/dynamic` 消费 `ui.panel.create` / `ui.*` 事件并注册到同一 Dock，不进内置枚举。
+  在 `WorkbenchApp::panel_title` / `render_panel`（`crates/app/src/dock/view.rs`）接线；布局持久化由 `DockTree` 完成。
 
 ## 11. 测试与验证策略
 
@@ -191,8 +189,7 @@ crates/app ──────────> crates/ui ─────────
   - **架构**：依赖边界 + 源码形状（§1）。
   - **契约**：`crates/application/tests/headless.rs`（send routing / 插件启停 / 事件发布）、
     安装器卸载范围等。
-  - **场景**：虚拟串口 + 真实插件运行时（`crates/extension` 的 scenario runner；模板
-    `plugins/template.serial-chart`）。
+  - **场景**：虚拟串口 + 真实插件运行时（`crates/extension` 的 scenario runner 与内置 `plugins/gcode-sender` 场景）。
   - **质量守卫**：`scripts/quality_metrics.rs` 强制生产文件/函数行数预算并禁止 `unwrap`/`expect`/
     `panic!`/`TODO`/`#[allow]`；`crates/app/tests/release_assets.rs` 守护字体、许可证、安装器清理
     与 Debian 运行库清单。

@@ -14,10 +14,9 @@ plugins/
     hw/
       codec.lua
       utils.lua
-  template.hello/               # 最小插件模板
+  gcode-sender/                 # 官方内置参考插件（Marlin G-code 发送与进度联动）
     plugin.json
     main.lua
-    README.md
   <plugin-id>/                  # 你自己的插件
     plugin.json                 # 必需：插件声明
     main.lua                    # 插件入口
@@ -30,17 +29,17 @@ plugins/
 
 ### 实时插件：main.lua
 
-在正常运行时激活，可以打开/关闭串口、发送数据、监听事件、创建动态面板、运行定时器，把串口 RX 解析成 `protocol.*` 事件：
+在正常运行时激活，可以打开/关闭串口、发送数据、监听总线事件、注册命令与工具栏控件、运行定时器/长任务，并更新宿主状态栏或控件进度：
 
 ```text
-串口 RX -> main.lua 解析 -> ctx.bus.publish("protocol.xxx", {...}) -> 图表
+串口 RX / 用户按钮 -> main.lua 处理 -> ctx.serial.send / ctx.ui.set_contribution_value / ctx.ui.set_status
 ```
 
-可用能力由清单声明的权限决定：只有声明了对应权限，宿主才会挂载 `ctx.serial`、`ctx.ui`、`ctx.timer` 等 API（`crates/lua_host/src/lib.rs:848-945`）。
+可用能力由清单声明的权限决定：只有声明了对应权限，宿主才会挂载 `ctx.serial`、`ctx.ui`、`ctx.timer` 等 API（`crates/lua_host/src/lib.rs`）。
 
 ## 最小实时插件
 
-以 `template.hello` 为准，面板通过 `contributes.panels` 声明，宿主负责创建与销毁，Lua 侧只监听变化、清理自己的状态。
+插件通过 `contributes.commands`、`contributes.ui` 和 `contributes.settings` 声明工具栏按钮、进度显示与配置项，宿主负责渲染并管理生命周期。
 
 `plugin.json`：
 
@@ -55,15 +54,16 @@ plugins/
   "main": "main.lua",
   "permissions": ["bus", "log", "ui"],
   "contributes": {
-    "panels": [
+    "commands": [
+      { "id": "yourname.hello.ping", "title": "打招呼" }
+    ],
+    "ui": [
       {
-        "id": "yourname.hello.form",
-        "title": "Hello 参数",
-        "kind": "form",
-        "auto_apply": true,
-        "fields": [
-          { "id": "message", "label": "消息", "kind": "text", "default": "hello" }
-        ]
+        "id": "yourname.hello.btn",
+        "slot": "send.toolbar",
+        "kind": "button",
+        "title": "打招呼",
+        "command": "yourname.hello.ping"
       }
     ]
   }
@@ -75,11 +75,8 @@ plugins/
 ```lua
 ctx.log.info("hello plugin started: " .. ctx.plugin.id)
 
-ctx.bus.on("ui.form.changed", function(event)
-  if event.payload.panel_id ~= "yourname.hello.form" then
-    return
-  end
-  ctx.log.info("message changed: " .. tostring(event.payload.values.message))
+ctx.commands.register("yourname.hello.ping", function()
+  ctx.ui.set_status("Hello from " .. ctx.plugin.id)
 end)
 
 on_disable(function()
@@ -87,23 +84,23 @@ on_disable(function()
 end)
 ```
 
-完整示例见 `plugins/template.hello/main.lua`（日志分级、`ctx.session` 持久化、`hw.utils` / `hw.codec`）。各 `contributes` 枚举与校验见 [manifest.md](manifest.md)，`ctx.*` API 见 [lua-api.md](lua-api.md)。
+完整示例见 `plugins/gcode-sender/main.lua`（命令注册、文件选择、串口读写、`ctx.task` 长任务、`ctx.ui.set_contribution_value` 进度更新）。各 `contributes` 枚举与校验见 [manifest.md](manifest.md)，`ctx.*` API 见 [lua-api.md](lua-api.md)。
 
 ## 开发流程
 
-1. 复制模板目录，例如 `plugins/template.hello` -> `plugins/yourname.hello`。
-2. 修改 `plugin.json` 的 `id` / `name` / `version`。
-3. 修改 `main.lua`，必要时修改面板 ID。
+1. 参考 `plugins/gcode-sender/` 创建 `plugins/<plugin-id>/` 目录。
+2. 修改 `plugin.json` 的 `id` / `name` / `version` 与 `contributes` 声明。
+3. 修改 `main.lua`，注册命令与事件监听。
 4. 在应用的插件页**刷新**（`crates/extension/src/manager/mod.rs`）或重启应用。
 5. 启用插件（`crates/extension/src/manager/mod.rs`）。
-6. 查看日志与动态面板是否正常。
+6. 查看发送区/顶栏/状态栏控件与系统日志是否正常。
 
 ## 设计建议
 
-- **插件 ID 稳定**：`id` 发布后尽量不要改，建议用命名空间风格，如 `yourname.pid-tuner`、`vendor.imu-viewer`。
-- **面板 ID 稳定**：面板 ID 带上插件 ID 前缀，避免跨插件冲突，如 `yourname.my-analyzer.chart`。
-- **UI 入口优先用命令**：`contributes.ui[].command` 触发 `ctx.commands.register` 注册的 handler，插件只声明控件与命令，不直接绘制宿主 UI（`crates/extension/src/manifest.rs:321-352`）。
-- **退出时清理**：在 `on_disable` 中取消定时器、移除运行时创建的动态面板。
+- **插件 ID 稳定**：`id` 发布后尽量不要改，建议用命名空间风格，如 `yourname.gcode-sender`、`vendor.device-helper`。
+- **控件与命令 ID 带前缀**：建议以 `<plugin-id>.` 为前缀，避免跨插件冲突，如 `yourname.hello.ping`。
+- **UI 入口优先用命令**：`contributes.ui[].command` 触发 `ctx.commands.register` 注册的 handler，插件只声明控件与命令，不直接绘制宿主 UI（`crates/extension/src/manifest.rs`）。
+- **退出时清理**：在 `on_disable` 中取消定时器或清理会话状态。
 
 ## 编辑器支持（LuaLS stub）
 

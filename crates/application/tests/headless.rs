@@ -965,14 +965,8 @@ fn event_emission_reaches_bus_subscribers_from_all_publishers() {
     assert_eq!(log_events[0].meta_str("level"), Some("warn"));
     assert_eq!(log_events[0].payload.text_lossy(), "headless log line");
 
-    // 3) UI 订阅集合必须只暴露约定的三条事件流。
+    // 3) UI 订阅集合必须只暴露约定的事件流。
     let ui = wb.subscribe_ui_events();
-    wb.publish_event(Event::new(
-        topics::UI_FORM_FILE_BROWSE,
-        "panel",
-        Direction::Internal,
-        Payload::Text("pick".to_owned()),
-    ));
     for index in 0..2 {
         wb.publish_event(Event::new(
             topics::UI_CONTRIBUTION_SET_VALUE,
@@ -987,7 +981,6 @@ fn event_emission_reaches_bus_subscribers_from_all_publishers() {
         Direction::Internal,
         Payload::Text("ready".to_owned()),
     ));
-    assert!(ui.try_file_browse().is_some(), "file_browse 必须可读");
     assert_eq!(ui.drain_contribution_set_value(10).len(), 2);
     assert_eq!(ui.drain_status(10).len(), 1);
     assert!(

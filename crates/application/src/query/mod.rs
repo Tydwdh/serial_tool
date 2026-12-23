@@ -2,8 +2,7 @@
 
 pub use crate::plugin::{
     PluginCommandView, PluginContributesView, PluginDiagnosticSeverityView, PluginDiagnosticView,
-    PluginPanelContributionView, PluginSettingView, PluginStateView, PluginSummaryView,
-    PluginUiContributionView, PluginView,
+    PluginSettingView, PluginStateView, PluginSummaryView, PluginUiContributionView, PluginView,
 };
 pub use crate::transport::{
     PortStatusView, PortTypeView, PortView, SerialConfigView, TransportView,
@@ -77,17 +76,6 @@ impl From<tool_extension::manifest::PluginUiContribution> for PluginUiContributi
     }
 }
 
-impl From<tool_extension::manifest::PluginPanelContribution> for PluginPanelContributionView {
-    fn from(panel: tool_extension::manifest::PluginPanelContribution) -> Self {
-        Self {
-            id: panel.id,
-            title: panel.title,
-            kind: panel.kind,
-            config: panel.config,
-        }
-    }
-}
-
 impl From<tool_extension::manifest::PluginSetting> for PluginSettingView {
     fn from(setting: tool_extension::manifest::PluginSetting) -> Self {
         Self {
@@ -110,7 +98,6 @@ impl From<tool_extension::manifest::PluginContributes> for PluginContributesView
         Self {
             commands: contributes.commands.into_iter().map(Into::into).collect(),
             ui: contributes.ui.into_iter().map(Into::into).collect(),
-            panels: contributes.panels.into_iter().map(Into::into).collect(),
             settings: contributes.settings.into_iter().map(Into::into).collect(),
         }
     }

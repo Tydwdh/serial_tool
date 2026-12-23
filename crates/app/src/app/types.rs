@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, FollowMode, IntoElement, ListAlignment, ListState, Pixels, Styled, canvas, px};
 use tool_core::{Direction, LogLevel};
+use tool_ui::controls::SliderHandle;
 
 use crate::app::helpers::{format_raw_visible, format_terminal_text, strip_terminal_line_ending};
 use crate::config::layout::WindowGeometry;
@@ -246,6 +247,9 @@ pub(crate) struct WindowUiState {
     pub(crate) last_persist: Instant,
     pub(crate) confirm: Option<(WindowConfirm, Instant)>,
     pub(crate) layout_read_only: bool,
+    pub(crate) merge_window_slider: SliderHandle,
+    pub(crate) mono_font_slider: SliderHandle,
+    pub(crate) ui_font_slider: SliderHandle,
 }
 
 impl WindowUiState {
@@ -256,6 +260,9 @@ impl WindowUiState {
             last_persist: Instant::now(),
             confirm: None,
             layout_read_only,
+            merge_window_slider: SliderHandle::new(),
+            mono_font_slider: SliderHandle::new(),
+            ui_font_slider: SliderHandle::new(),
         }
     }
 }

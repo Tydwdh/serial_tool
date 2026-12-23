@@ -8,13 +8,13 @@ use tool_application::AppCommand;
 use tool_application::query::PluginSummaryView;
 use tool_platform::PortId;
 use tool_ui::TextInput;
-use tool_ui::components::{checkbox, chip, ghost_button, mini_button, section_title};
+use tool_ui::components::{chip, ghost_button, mini_button, section_title};
+use tool_ui::controls::{stepper, toggle_switch};
 use tool_ui::theme::{
     BORDER, BORDER_SUBTLE, RED, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 use crate::WorkbenchApp;
-use crate::app::helpers::value_label;
 use crate::app::types::WindowConfirm;
 use crate::config::AppSettings;
 
@@ -167,7 +167,7 @@ impl WorkbenchApp {
         let checked = current.as_bool().unwrap_or(false);
         let pid = plugin_id.to_owned();
         let sid = setting.id.clone();
-        checkbox(
+        toggle_switch(
             format!("plugin-setting-bool:{plugin_id}:{}", setting.id),
             if checked { "已启用" } else { "未启用" },
             checked,
@@ -270,44 +270,30 @@ impl WorkbenchApp {
         let sid_dec = setting.id.clone();
         let pid_inc = plugin_id.to_owned();
         let sid_inc = setting.id.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(
-                mini_button(
-                    format!("plugin-num-dec:{plugin_id}:{}", setting.id),
-                    "−",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_plugin_setting_value(
-                            &pid_dec,
-                            &sid_dec,
-                            serde_json::json!((number - step).clamp(min, max)),
-                        );
-                        cx.notify();
-                    }),
-                )
-                .aria_label(format!("减小 {}", setting.title)),
-            )
-            .child(value_label(format!("{number}")))
-            .child(
-                mini_button(
-                    format!("plugin-num-inc:{plugin_id}:{}", setting.id),
-                    "+",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.set_plugin_setting_value(
-                            &pid_inc,
-                            &sid_inc,
-                            serde_json::json!((number + step).clamp(min, max)),
-                        );
-                        cx.notify();
-                    }),
-                )
-                .aria_label(format!("增大 {}", setting.title)),
-            )
-            .into_any_element()
+        stepper(
+            &format!("plugin-num:{plugin_id}:{}", setting.id),
+            &setting.title,
+            format!("{number}"),
+            number > min,
+            number < max,
+            cx.listener(move |this, _, _, cx| {
+                this.set_plugin_setting_value(
+                    &pid_dec,
+                    &sid_dec,
+                    serde_json::json!((number - step).clamp(min, max)),
+                );
+                cx.notify();
+            }),
+            cx.listener(move |this, _, _, cx| {
+                this.set_plugin_setting_value(
+                    &pid_inc,
+                    &sid_inc,
+                    serde_json::json!((number + step).clamp(min, max)),
+                );
+                cx.notify();
+            }),
+        )
+        .into_any_element()
     }
 
     fn plugin_setting_text(
@@ -517,6 +503,14 @@ impl WorkbenchApp {
             input.set_value(defaults.periodic_interval_ms.clone(), window, cx);
         });
         tool_ui::theme::reset_theme();
+        tool_ui::theme::set_ui_metrics(defaults.ui_font_size, defaults.ui_density.is_compact());
+        cx.set_reduce_motion(defaults.reduce_motion);
+        self.apply_window_material(window);
+        self.terminal_invalidate_text_metrics();
+        self.terminal.scroll.remeasure();
+        self.logs.scroll.remeasure();
+        self.terminal.row_bounds.borrow_mut().clear();
+        self.logs.row_bounds.borrow_mut().clear();
         self.apply_serial_settings();
         if let Some(port) = self.connected_port() {
             let port = PortId::new(port);

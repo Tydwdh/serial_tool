@@ -380,7 +380,6 @@ mod tests {
             stop_flag: None,
             line_buffers: None,
             config_store: None,
-            declared_panel_ids: Default::default(),
         }
     }
 

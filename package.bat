@@ -65,7 +65,7 @@ if exist "plugins\plugin.schema.json" (
     copy "plugins\plugin.schema.json" "%EXAMPLES%\plugin.schema.json" >nul
 )
 if exist "plugins\.lua" xcopy "plugins\.lua" "%EXAMPLES%\.lua\" /E /I /Q /Y >nul
-for %%P in (template.hello template.serial-chart template.file-tool) do (
+for %%P in (gcode-sender) do (
     if exist "plugins\%%P" xcopy "plugins\%%P" "%EXAMPLES%\%%P\" /E /I /Q /Y >nul
 )
 mkdir "%OUT_DIR%\logs" >nul 2>nul

@@ -23,7 +23,7 @@ native 的应用核心与组合根，拥有 transport/plugins，并实现命令�
 _Avoid_: 应用、后端
 
 **面板 (Panel)**:
-`crates/app/src/dock/` 中由 `PanelKind` 标识的 Dock 窗格视图（内置接收/日志/设备/SSH/发送器面板及 `crates/app/src/dynamic/` 渲染的动态插件面板），界面原语来自 `tool-ui`；不直接依赖底层传输实现。
+`crates/app/src/dock/` 中由 `PanelKind` 标识的 Dock 窗格视图（内置接收/日志/设备/SSH/发送器面板），界面原语来自 `tool-ui`；不直接依赖底层传输实现（动态插件面板已按 ADR-0006 移除）。
 _Avoid_: 控件、组件
 
 **能力门控 (Capability gate)**:
@@ -88,9 +88,9 @@ _Avoid_: 扩展、脚本
 `plugin-marketplace/registry.json` 及其指向的版本化 zip；安装时校验 SHA256。
 _Avoid_: 商店、仓库
 
-**模板插件 (Template plugin)**:
-`plugins/template.*` 下的开发参考，同时被市场索引引用；保留，不作为默认启用功能。
-_Avoid_: 示例（template 与 demo 是两类）
+**随仓插件 (Bundled plugin)**:
+`plugins/gcode-sender/` 下的官方内置参考插件，同时由插件市场分发；历史示例与模板插件（`demo.*`、`template.*`、`serial-shell`）已按 ADR-0006 移除。
+_Avoid_: 示例、模板插件
 
 ## 质量评审
 
