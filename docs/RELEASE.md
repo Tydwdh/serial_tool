@@ -12,7 +12,7 @@
 
 ## 版本号与提交约定
 
-版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `4.0.5`）。
+版本号唯一权威来源是根 `Cargo.toml` 的 `[workspace.package].version`（当前 `4.1.0`）。
 发布时四者必须一致：
 
 | 载体 | 约定 |
@@ -53,10 +53,10 @@ cargo audit --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195
 
 ```bash
 git add -A
-git commit -m "release: v4.0.5"
-git tag -a v4.0.5 -m "v4.0.5"
+git commit -m "release: v4.1.0"
+git tag -a v4.1.0 -m "v4.1.0"
 git push origin main
-git push origin v4.0.5
+git push origin v4.1.0
 ```
 
 ## CI 自动流程
