@@ -17,7 +17,7 @@ use gpui::{
 };
 use tool_core::Direction;
 use tool_ui::components::{badge_sized, chip, empty_state, ghost_button, link_button};
-use tool_ui::controls::{empty_state_with_action, segmented_group, segmented_option};
+use tool_ui::controls::{SegmentItem, empty_state_with_action, segmented_group, segmented_option};
 use tool_ui::icons;
 use tool_ui::theme::{
     ACCENT_SOFT, ACCENT_SOFT_BG, AMBER, BORDER_SUBTLE, CYAN, CYAN_SOFT_BG, TEXT_FAINT, TEXT_MUTED,
@@ -28,7 +28,8 @@ use crate::TERMINAL_HEX_COLUMN_WIDTH;
 use crate::WorkbenchApp;
 use crate::app::export::ExportFormat;
 use crate::app::helpers::{
-    format_terminal_text, short_port_display, strip_terminal_line_ending, tooltip_view,
+    fade_in_element, format_terminal_text, short_port_display, strip_terminal_line_ending,
+    tooltip_view,
 };
 use crate::app::types::{TermFilter, TerminalMode, record_row_bounds};
 use crate::terminal::state::TermRow;
@@ -53,8 +54,17 @@ impl WorkbenchApp {
             .flex_1()
             .min_h(px(0.))
             .child(self.terminal_toolbar(cx))
-            .child(self.terminal_header())
-            .child(list_area)
+            .child(fade_in_element(
+                gpui::SharedString::from(format!("term-mode-in-{:?}", self.terminal.view_mode)),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(self.terminal_header())
+                    .child(list_area),
+                200,
+            ))
             .when_some(self.terminal.ctx_menu, |el, menu| {
                 el.child(self.terminal_context_menu_popover(menu, cx))
             })
@@ -263,7 +273,7 @@ impl WorkbenchApp {
         label: &'static str,
         mode: TerminalMode,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> SegmentItem {
         let active = self.terminal.view_mode == mode;
         let aria = if active {
             format!("{label}视图，当前")

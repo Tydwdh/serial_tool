@@ -4,7 +4,7 @@ use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use tool_ui::theme::{ACCENT_SOFT, CYAN, TEXT_FAINT, TEXT_MUTED};
 
 use crate::WorkbenchApp;
-use crate::app::helpers::format_bytes;
+use crate::app::helpers::{format_bytes, pulse_dot};
 
 const BUCKET_MS: u64 = 125;
 const BUCKET_COUNT: usize = 16;
@@ -181,16 +181,16 @@ pub(crate) fn telemetry_indicator(
 ) -> impl IntoElement {
     let dot_color = if active { active_color } else { TEXT_FAINT };
     let rate_color = if bps > 0 { TEXT_MUTED } else { TEXT_FAINT };
+    let dot_id = if label == "RX" {
+        "telemetry-rx-dot"
+    } else {
+        "telemetry-tx-dot"
+    };
     div()
         .flex()
         .items_center()
         .gap(px(5.))
-        .child(
-            div()
-                .size(px(5.5))
-                .rounded_full()
-                .bg(tool_ui::theme::c(dot_color)),
-        )
+        .child(pulse_dot(dot_id, active, dot_color, 5.5))
         .child(
             div()
                 .font(tool_ui::theme::mono_font(if active {

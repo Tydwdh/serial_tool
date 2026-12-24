@@ -7,6 +7,7 @@ use gpui::{
 };
 use tool_ui::components::{ghost_button, icon_button, mini_button, section_title};
 use tool_ui::icons;
+use tool_ui::sliding::{SlidingStyle, attach_sliding_indicator};
 use tool_ui::theme::{BORDER, BORDER_SUBTLE, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY};
 
 use crate::WorkbenchApp;
@@ -47,7 +48,7 @@ impl WorkbenchApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_overlay(window, cx);
                     })),
-                140,
+                180,
             ))
             .child(rise_in_element(
                 "overlay-card-in",
@@ -86,8 +87,8 @@ impl WorkbenchApp {
                     )
                     .child(body)
                     .when_some(self.overlay_status_footer(), |el, footer| el.child(footer)),
-                190,
-                10.0,
+                240,
+                14.0,
             ))
             .into_any_element()
     }
@@ -118,81 +119,113 @@ impl WorkbenchApp {
         cx.notify();
     }
 
+    fn settings_nav_item(
+        &self,
+        category: SettingsCategory,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.settings_category == category;
+        let id = format!("settings-nav-{:?}", category);
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(if active {
+                format!("{}设置，当前", category.label())
+            } else {
+                format!("切换到{}设置", category.label())
+            })
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .font(tool_ui::theme::ui_font(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            }))
+            .when(active, |el| el.text_color(tool_ui::theme::c(TEXT_PRIMARY)))
+            .when(!active, |el| {
+                el.text_color(tool_ui::theme::c(TEXT_MUTED)).hover(|style| {
+                    style
+                        .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                        .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                })
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_settings_category(category, window, cx);
+            }))
+            .child(category.label())
+    }
+
     pub(crate) fn settings_overlay_body(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cat_key = SharedString::from(format!("settings-cat-in-{:?}", self.settings_category));
+        let active_nav = SettingsCategory::ALL
+            .iter()
+            .position(|cat| *cat == self.settings_category)
+            .map(|idx| (idx, idx as u64));
+        let nav_items: Vec<AnyElement> = SettingsCategory::ALL
+            .into_iter()
+            .map(|category| self.settings_nav_item(category, cx).into_any_element())
+            .collect();
+        let nav_list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .w(px(132.))
+            .flex_shrink_0()
+            .p(px(10.))
+            .border_r_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .bg(tool_ui::theme::a(0xFFFFFF03));
         div()
             .flex()
             .flex_1()
             .min_h(px(0.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .w(px(132.))
-                    .flex_shrink_0()
-                    .p(px(10.))
-                    .border_r_1()
-                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-                    .bg(tool_ui::theme::a(0xFFFFFF03))
-                    .children(SettingsCategory::ALL.into_iter().map(|category| {
-                        let active = self.settings_category == category;
-                        let id = format!("settings-nav-{:?}", category);
-                        div()
-                            .id(id)
-                            .role(Role::Button)
-                            .aria_label(if active {
-                                format!("{}设置，当前", category.label())
-                            } else {
-                                format!("切换到{}设置", category.label())
-                            })
-                            .px(px(10.))
-                            .py(px(7.))
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .font(tool_ui::theme::ui_font(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            }))
-                            .when(active, |el| {
-                                el.bg(tool_ui::theme::c(tool_ui::theme::BG_SELECTED))
-                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                            })
-                            .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
-                            .hover(|style| {
-                                style
-                                    .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
-                                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_settings_category(category, window, cx);
-                            }))
-                            .child(category.label())
-                    })),
-            )
+            .child(attach_sliding_indicator(
+                "settings-nav-list",
+                nav_list,
+                active_nav,
+                SlidingStyle::nav_pill(),
+                nav_items,
+            ))
             .child(
                 div()
                     .id("settings-scroll")
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
                     .flex_1()
                     .min_w(px(0.))
                     .overflow_y_scroll()
                     .p(px(16.))
-                    .child(match self.settings_category {
-                        SettingsCategory::Workspace => {
-                            self.settings_workspace(cx).into_any_element()
-                        }
-                        SettingsCategory::Appearance => {
-                            self.settings_appearance(cx).into_any_element()
-                        }
-                        SettingsCategory::Network => self.settings_network(cx).into_any_element(),
-                        SettingsCategory::Data => self.settings_data(cx).into_any_element(),
-                        SettingsCategory::Plugins => self.settings_plugins(cx).into_any_element(),
-                        SettingsCategory::About => self.settings_about(cx).into_any_element(),
-                    }),
+                    .child(rise_in_element(
+                        cat_key,
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(match self.settings_category {
+                                SettingsCategory::Workspace => {
+                                    self.settings_workspace(cx).into_any_element()
+                                }
+                                SettingsCategory::Appearance => {
+                                    self.settings_appearance(cx).into_any_element()
+                                }
+                                SettingsCategory::Network => {
+                                    self.settings_network(cx).into_any_element()
+                                }
+                                SettingsCategory::Data => self.settings_data(cx).into_any_element(),
+                                SettingsCategory::Plugins => {
+                                    self.settings_plugins(cx).into_any_element()
+                                }
+                                SettingsCategory::About => {
+                                    self.settings_about(cx).into_any_element()
+                                }
+                            }),
+                        220,
+                        8.0,
+                    )),
             )
     }
 

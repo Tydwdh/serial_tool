@@ -708,6 +708,16 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_MD: f32 = 10.0;
 pub const RADIUS_LG: f32 = 14.0;
 
+pub fn lerp_rgba(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    Rgba {
+        r: from.r + (to.r - from.r) * t,
+        g: from.g + (to.g - from.g) * t,
+        b: from.b + (to.b - from.b) * t,
+        a: from.a + (to.a - from.a) * t,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,5 +803,16 @@ mod tests {
         assert!((scale_ui_size(12.0, 15.0) - 15.0).abs() < 0.001);
         assert_eq!(scale_density_space(10.0, false), 10.0);
         assert!((scale_density_space(10.0, true) - 7.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn lerp_rgba_interpolates_channels_and_clamps() {
+        let a = rgba(0x0000_0000);
+        let b = rgba(0xFFFF_FFFF);
+        assert_eq!(lerp_rgba(a, b, -0.5), a);
+        assert_eq!(lerp_rgba(a, b, 1.5), b);
+        let mid = lerp_rgba(a, b, 0.5);
+        assert!((mid.r - 0.5).abs() < 1e-4);
+        assert!((mid.a - 0.5).abs() < 1e-4);
     }
 }

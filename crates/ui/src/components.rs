@@ -4,8 +4,8 @@
 //! 但用 GPUI 自绘实现更精细的层级、状态与过渡。
 
 use gpui::{
-    App, ClickEvent, Div, FontWeight, MouseButton, Pixels, Role, SharedString, Stateful, Toggled,
-    Window, div, prelude::*, px,
+    AnimationExt as _, App, ClickEvent, Div, FontWeight, MouseButton, Pixels, Role, SharedString,
+    SpringAnimation, SpringConfig, Stateful, Toggled, Window, div, prelude::*, px,
 };
 
 use crate::icons;
@@ -248,6 +248,8 @@ pub fn checkbox(
 ) -> Stateful<Div> {
     let label = label.into();
     let a11y_label = label.clone();
+    let target = if checked { 1.0 } else { 0.0 };
+    let spring = SpringConfig::new(420.0, 32.0, 1.0);
     div()
         .id(id)
         .role(Role::Switch)
@@ -278,20 +280,35 @@ pub fn checkbox(
                 .size(px(14.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(if checked {
-                    theme::c(theme::ACCENT)
-                } else {
-                    theme::c(theme::BORDER_STRONG)
-                })
-                .bg(if checked {
-                    theme::c(theme::ACCENT)
-                } else {
-                    theme::c(theme::BG_INPUT)
-                })
                 .text_color(theme::c(0xFFFFFF))
-                .when(checked, |el| {
-                    el.child(icons::icon(icons::CHECK, 9.0, theme::c(0xFFFFFF)))
-                }),
+                .with_spring(
+                    "checkbox-box",
+                    SpringAnimation::new(spring).to(target).with_epsilon(0.01),
+                    |el, p| {
+                        el.bg(theme::lerp_rgba(
+                            theme::c(theme::BG_INPUT),
+                            theme::c(theme::ACCENT),
+                            p,
+                        ))
+                        .border_color(theme::lerp_rgba(
+                            theme::c(theme::BORDER_STRONG),
+                            theme::c(theme::ACCENT),
+                            p,
+                        ))
+                    },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .with_spring(
+                            "checkbox-check",
+                            SpringAnimation::new(spring).to(target).with_epsilon(0.01),
+                            |el, p| el.opacity(p.clamp(0.0, 1.0)),
+                        )
+                        .child(icons::icon(icons::CHECK, 9.0, theme::c(0xFFFFFF))),
+                ),
         )
         .child(label)
 }

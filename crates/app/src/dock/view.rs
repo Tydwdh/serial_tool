@@ -2,18 +2,20 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, Div, FontWeight, IntoElement, MouseButton, ParentElement, Role,
-    Stateful, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, px, relative,
+    SharedString, Stateful, Styled, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    relative,
 };
 use tool_application::TaskKind;
 use tool_ui::components::{card, chip, ghost_button, mini_button};
 use tool_ui::icons;
 use tool_ui::icons::icon;
+use tool_ui::sliding::{SlidingStyle, attach_sliding_indicator};
 use tool_ui::theme::{
     ACCENT, AMBER, BG_APP, BORDER, BORDER_STRONG, BORDER_SUBTLE, GREEN, RED, TEXT_FAINT,
     TEXT_MUTED, TEXT_PRIMARY,
 };
 
-use crate::app::helpers::{parity_label, pulse_dot, tooltip_view};
+use crate::app::helpers::{parity_label, pulse_dot, rise_in_element, tooltip_view};
 use crate::app::titlebar::effective_titlebar_height;
 use crate::app::types::{OverlayPage, ResizeTarget};
 use crate::config::ConnectionMode;
@@ -562,42 +564,7 @@ impl WorkbenchApp {
             .size_full()
             .min_w(px(0.))
             .min_h(px(0.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .px(px(8.))
-                    .border_b_1()
-                    .border_color(tool_ui::theme::c(BORDER_SUBTLE))
-                    .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
-                        this.handle_pane_header_drop(*drag, pane_id, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .overflow_hidden()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(pane.tabs.iter().enumerate().map(|(index, panel)| {
-                                self.pane_tab(pane_id, index, *panel, *panel == active, cx)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(160.))
-                            .truncate()
-                            .flex_shrink_0()
-                            .pr(px(4.))
-                            .text_size(px(10.5))
-                            .text_color(tool_ui::theme::c(TEXT_FAINT))
-                            .child(self.panel_meta(active)),
-                    ),
-            )
+            .child(self.render_pane_header(pane, active, cx))
             .child(
                 div()
                     .relative()
@@ -606,8 +573,71 @@ impl WorkbenchApp {
                     .flex_1()
                     .min_w(px(0.))
                     .min_h(px(0.))
-                    .child(self.render_panel(active, window, cx))
+                    .child(rise_in_element(
+                        SharedString::from(format!("dock-panel-in-{pane_id}-{}", active as usize)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(0.))
+                            .child(self.render_panel(active, window, cx)),
+                        220,
+                        8.0,
+                    ))
                     .when(dragging, |el| el.child(self.pane_drop_zones(pane_id, cx))),
+            )
+    }
+
+    fn render_pane_header(&self, pane: &TabPane, active: PanelKind, cx: &mut Context<Self>) -> Div {
+        let pane_id = pane.id;
+        let active_target = pane
+            .tabs
+            .iter()
+            .position(|panel| *panel == active)
+            .map(|idx| (idx, ((idx as u64) << 8) | (active as u64)));
+        let strip = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .overflow_hidden()
+            .items_center()
+            .gap(px(2.));
+        let tabs: Vec<AnyElement> = pane
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, panel)| self.pane_tab(pane_id, index, *panel, *panel == active, cx))
+            .collect();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(38.))
+            .flex_shrink_0()
+            .px(px(8.))
+            .border_b_1()
+            .border_color(tool_ui::theme::c(BORDER_SUBTLE))
+            .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
+                this.handle_pane_header_drop(*drag, pane_id, window, cx);
+            }))
+            .child(attach_sliding_indicator(
+                ("dock-tab-strip", pane_id),
+                strip,
+                active_target,
+                SlidingStyle::dock_tab(),
+                tabs,
+            ))
+            .child(
+                div()
+                    .max_w(px(160.))
+                    .truncate()
+                    .flex_shrink_0()
+                    .pr(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(tool_ui::theme::c(TEXT_FAINT))
+                    .child(self.panel_meta(active)),
             )
     }
 

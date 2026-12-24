@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, FontWeight, IntoElement, ParentElement, Role, Stateful, Styled, Window, div,
-    prelude::*, px,
+    AnimationExt as _, Context, Div, FontWeight, IntoElement, ParentElement, Role, SpringAnimation,
+    SpringConfig, Stateful, Styled, Window, div, prelude::*, px,
 };
 use tool_ui::components::{ghost_button, section_title};
 use tool_ui::controls::{
@@ -101,6 +101,8 @@ impl WorkbenchApp {
             .id(("theme-choice", index))
             .role(Role::Button)
             .aria_label(aria)
+            .relative()
+            .overflow_hidden()
             .w(px(142.))
             .p(px(7.))
             .rounded(px(9.))
@@ -109,15 +111,11 @@ impl WorkbenchApp {
             .flex_col()
             .gap(px(6.))
             .border_1()
+            .border_color(tool_ui::theme::c(BORDER))
+            .bg(tool_ui::theme::c(BG_PANEL))
             .shadow(vec![tool_ui::theme::card_shadow()])
-            .when(selected, |el| {
-                el.bg(tool_ui::theme::accent_with_alpha(0.12))
-                    .border_color(tool_ui::theme::c(ACCENT))
-            })
             .when(!selected, |el| {
-                el.bg(tool_ui::theme::c(BG_PANEL))
-                    .border_color(tool_ui::theme::c(BORDER))
-                    .hover(|hover| hover.border_color(tool_ui::theme::c(BORDER_STRONG)))
+                el.hover(|hover| hover.border_color(tool_ui::theme::c(BORDER_STRONG)))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if value == DEFAULT_THEME_CHOICE_ID {
@@ -131,6 +129,7 @@ impl WorkbenchApp {
                 this.apply_window_material(window);
                 cx.notify();
             }))
+            .child(theme_selection_ring(selected))
             .child(theme_preview_canvas(preview))
             .child(theme_preview_footer(choice.name, selected, tag))
     }
@@ -545,6 +544,25 @@ fn theme_preview_canvas(preview: ThemePreview) -> impl IntoElement {
                                 .bg(preview.border),
                         ),
                 ),
+        )
+}
+
+fn theme_selection_ring(selected: bool) -> impl IntoElement {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(9.))
+        .border_2()
+        .with_spring(
+            "theme-ring",
+            SpringAnimation::new(SpringConfig::new(420.0, 32.0, 1.0))
+                .to(if selected { 1.0 } else { 0.0 })
+                .with_epsilon(0.01),
+            |el, p| {
+                let p = p.clamp(0.0, 1.0);
+                el.bg(tool_ui::theme::accent_with_alpha(0.12 * p))
+                    .border_color(tool_ui::theme::accent_with_alpha(p))
+            },
         )
 }
 

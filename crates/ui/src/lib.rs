@@ -7,6 +7,7 @@
 pub mod components;
 pub mod controls;
 pub mod icons;
+pub mod sliding;
 pub mod text_input;
 pub mod theme;
 

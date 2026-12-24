@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::*, px,
 };
 use tool_application::AppCommand;
 use tool_application::query::{PluginStateView, PluginSummaryView};
@@ -15,6 +16,7 @@ use tool_ui::theme::{
 };
 
 use crate::WorkbenchApp;
+use crate::app::helpers::rise_in_element;
 use crate::app::types::{OverlayPage, SettingsCategory};
 use crate::config;
 
@@ -57,17 +59,25 @@ impl WorkbenchApp {
                     .id("plugins-overlay-scroll")
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
                     .p(px(16.))
-                    .when(installed_tab, |el| {
-                        el.children(self.plugins_installed_cards(&plugins, &root_text, cx))
-                    })
-                    .when(!installed_tab, |el| {
-                        el.children(self.plugins_market_cards(&installed_versions, cx))
-                    }),
+                    .child(rise_in_element(
+                        SharedString::from(format!("plugins-tab-in-{}", self.plugins_tab)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .when(installed_tab, |el| {
+                                el.children(self.plugins_installed_cards(&plugins, &root_text, cx))
+                            })
+                            .when(!installed_tab, |el| {
+                                el.children(self.plugins_market_cards(&installed_versions, cx))
+                            }),
+                        220,
+                        8.0,
+                    )),
             )
     }
 

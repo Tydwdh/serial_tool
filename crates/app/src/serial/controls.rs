@@ -12,7 +12,7 @@ use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::theme::BORDER_SUBTLE;
 
-use crate::app::helpers::{fade_in_element, parity_label_text};
+use crate::app::helpers::{parity_label_text, rise_in_element};
 use crate::devices::port_meta::PortMetaEditor;
 use crate::serial::state::ReconnectState;
 use crate::{RECONNECT_MAX_ATTEMPTS, WorkbenchApp};
@@ -262,10 +262,11 @@ impl WorkbenchApp {
             anchored()
                 .position(position)
                 .snap_to_window_with_margin(px(8.))
-                .child(fade_in_element(
+                .child(rise_in_element(
                     "top-serial-menu-in",
                     self.top_serial_param_menu(param, px(menu_width), cx),
-                    130,
+                    200,
+                    -8.0,
                 )),
         )
     }

@@ -10,7 +10,7 @@ use tool_ui::icons;
 use tool_ui::icons::icon;
 use tool_ui::theme::{AMBER, BG_ELEVATED, BORDER_STRONG, RED, TEXT_PRIMARY, TEXT_SECONDARY};
 
-use crate::app::helpers::{fade_in_element, tooltip_view};
+use crate::app::helpers::{rise_in_element, slide_x_element, tooltip_view};
 use crate::app::titlebar::effective_titlebar_height;
 use crate::runtime::wake::min_deadline;
 use crate::{TOP_BAR_HEIGHT, WorkbenchApp};
@@ -409,74 +409,73 @@ impl WorkbenchApp {
 
     pub(crate) fn notification_list_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let notifications = self.notification_ui.center.current();
-        fade_in_element(
-            "notification-list-in",
-            div()
-                .absolute()
-                .bottom(px(44.))
-                .right(px(14.))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.dismiss_notification_overflow(cx);
-                }))
-                .child(
-                    div()
-                        .id("notification-overflow-panel")
-                        .occlude()
-                        .w(px(340.))
-                        .max_h(px(280.))
-                        .overflow_y_scroll()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(tool_ui::theme::c(BORDER_STRONG))
-                        .bg(tool_ui::theme::c(BG_ELEVATED))
-                        .shadow(vec![tool_ui::theme::popover_shadow()])
-                        .p(px(10.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
-                                        .text_size(px(11.5))
-                                        .child("通知列表"),
+        div()
+            .absolute()
+            .bottom(px(44.))
+            .right(px(14.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.dismiss_notification_overflow(cx);
+            }))
+            .child(rise_in_element(
+                "notification-list-in",
+                div()
+                    .id("notification-overflow-panel")
+                    .occlude()
+                    .w(px(340.))
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(tool_ui::theme::c(BORDER_STRONG))
+                    .bg(tool_ui::theme::c(BG_ELEVATED))
+                    .shadow(vec![tool_ui::theme::popover_shadow()])
+                    .p(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font(tool_ui::theme::ui_font(FontWeight::SEMIBOLD))
+                                    .text_size(px(11.5))
+                                    .child("通知列表"),
+                            )
+                            .child(
+                                icon_button(
+                                    "notification-close",
+                                    icons::CLOSE,
+                                    true,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.close_notification_overflow(window, cx);
+                                    }),
                                 )
-                                .child(
-                                    icon_button(
-                                        "notification-close",
-                                        icons::CLOSE,
-                                        true,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.close_notification_overflow(window, cx);
-                                        }),
-                                    )
-                                    .aria_label("关闭通知列表")
-                                    .tooltip(tooltip_view("关闭通知列表".to_owned())),
-                                ),
-                        )
-                        .children(notifications.into_iter().map(|notification| {
-                            let color = notification_color(notification.level);
-                            div()
-                                .rounded(px(6.))
-                                .bg(tool_ui::theme::a(0xFFFFFF06))
-                                .px(px(8.))
-                                .py(px(6.))
-                                .text_size(px(11.))
-                                .text_color(tool_ui::theme::c(color))
-                                .child(notification.text)
-                        })),
-                ),
-            120,
-        )
-        .into_any_element()
+                                .aria_label("关闭通知列表")
+                                .tooltip(tooltip_view("关闭通知列表".to_owned())),
+                            ),
+                    )
+                    .children(notifications.into_iter().map(|notification| {
+                        let color = notification_color(notification.level);
+                        div()
+                            .rounded(px(6.))
+                            .bg(tool_ui::theme::a(0xFFFFFF06))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(px(11.))
+                            .text_color(tool_ui::theme::c(color))
+                            .child(notification.text)
+                    })),
+                200,
+                10.0,
+            ))
+            .into_any_element()
     }
 
     pub(crate) fn toast_overlay(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -556,7 +555,7 @@ impl WorkbenchApp {
                             .bg(tool_ui::theme::c(color)),
                     ),
             );
-        fade_in_element(("toast-in", id), card, 160)
+        slide_x_element(("toast-in", id), card, 260, 22.0)
     }
 }
 

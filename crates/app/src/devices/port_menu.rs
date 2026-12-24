@@ -11,7 +11,7 @@ use tool_ui::icons::icon;
 use tool_ui::theme::{ACCENT, TEXT_FAINT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 
 use crate::WorkbenchApp;
-use crate::app::helpers::{fade_in_element, port_display_name};
+use crate::app::helpers::{port_display_name, rise_in_element};
 use crate::config::ConnectionMode;
 use crate::dock::PanelKind;
 use crate::ssh::window::SshConnectionSummary;
@@ -99,7 +99,7 @@ impl WorkbenchApp {
                 rows.push(self.port_menu_row(index, port, connected.as_deref(), cx));
             }
         }
-        fade_in_element(
+        rise_in_element(
             "port-menu-in",
             div()
                 .occlude()
@@ -124,7 +124,8 @@ impl WorkbenchApp {
                         .overflow_y_scroll()
                         .children(rows),
                 ),
-            130,
+            200,
+            -8.0,
         )
     }
 

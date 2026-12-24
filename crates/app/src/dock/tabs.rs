@@ -1,7 +1,7 @@
 //! Dock tab strip, close buttons, drag ghost hooks, and drop-zone rendering.
 
 use gpui::{
-    AnyElement, BoxShadow, Context, Div, FollowMode, FontWeight, IntoElement, ParentElement, Role,
+    AnyElement, Context, Div, FollowMode, FontWeight, IntoElement, ParentElement, Role,
     SharedString, Stateful, Styled, Window, div, prelude::*, px, relative,
 };
 use tool_ui::icons;
@@ -26,25 +26,6 @@ impl WorkbenchApp {
 
     pub(crate) fn drop_zone_group(pane_id: u64, zone: DropZone) -> String {
         format!("dock-drop-{pane_id}-{}", zone as u64)
-    }
-
-    fn pane_tab_underline() -> Div {
-        div()
-            .absolute()
-            .bottom(px(0.))
-            .left(px(6.))
-            .right(px(6.))
-            .h(px(2.5))
-            .rounded_full()
-            .bg(tool_ui::theme::c(ACCENT))
-            .shadow(vec![
-                BoxShadow::new(
-                    px(0.),
-                    px(0.),
-                    tool_ui::theme::accent_with_alpha(0.45).into(),
-                )
-                .blur_radius(px(6.)),
-            ])
     }
 
     pub(crate) fn pane_tab(
@@ -144,15 +125,13 @@ impl WorkbenchApp {
             } else {
                 FontWeight::MEDIUM
             }))
-            .when(active, |el| {
-                el.bg(tool_ui::theme::accent_with_alpha(0.12))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
-            })
-            .when(!active, |el| el.text_color(tool_ui::theme::c(TEXT_MUTED)))
-            .hover(|style| {
-                style
-                    .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
-                    .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+            .when(active, |el| el.text_color(tool_ui::theme::c(TEXT_PRIMARY)))
+            .when(!active, |el| {
+                el.text_color(tool_ui::theme::c(TEXT_MUTED)).hover(|style| {
+                    style
+                        .bg(tool_ui::theme::c(tool_ui::theme::BG_HOVER))
+                        .text_color(tool_ui::theme::c(TEXT_PRIMARY))
+                })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.handle_pane_tab_click(pane_id, panel, window, cx);
@@ -172,7 +151,6 @@ impl WorkbenchApp {
                     position,
                 })
             })
-            .when(active, |el| el.child(Self::pane_tab_underline()))
             .child(icon(
                 panel_icon(panel),
                 13.0,

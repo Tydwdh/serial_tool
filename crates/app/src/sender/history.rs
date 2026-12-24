@@ -13,7 +13,7 @@ use tool_ui::theme::{
 };
 
 use crate::WorkbenchApp;
-use crate::app::helpers::{fade_in_element, tooltip_view};
+use crate::app::helpers::{rise_in_element, tooltip_view};
 use crate::app::scrollbar::{compute_scrollbar_geometry, fine_scrollbar_shell};
 use crate::terminal::search::SearchQuery;
 
@@ -75,10 +75,8 @@ impl WorkbenchApp {
         );
         let left = (sender_bounds.origin.x + px(12.))
             .min((viewport.width - px(HISTORY_POPUP_WIDTH + 8.)).max(px(8.)));
-        let mut popup = div()
+        let card = div()
             .occlude()
-            .absolute()
-            .left(left)
             .w(px(HISTORY_POPUP_WIDTH))
             .flex()
             .flex_col()
@@ -95,13 +93,16 @@ impl WorkbenchApp {
             .child(self.history_popup_search(window, cx))
             .child(self.history_popup_body(entries, list_max_height, cx))
             .child(self.history_popup_footer(cx));
+        let rise = if place_above { 8.0 } else { -8.0 };
+        let mut container = div().absolute().left(left);
         if place_above {
-            popup = popup.bottom(viewport.height - sender_bounds.origin.y + px(HISTORY_POPUP_GAP));
+            container =
+                container.bottom(viewport.height - sender_bounds.origin.y + px(HISTORY_POPUP_GAP));
         } else {
-            popup = popup
+            container = container
                 .top(sender_bounds.origin.y + sender_bounds.size.height + px(HISTORY_POPUP_GAP));
         }
-        fade_in_element("sender-history-in", popup, 140)
+        container.child(rise_in_element("sender-history-in", card, 200, rise))
     }
 
     pub(crate) fn history_entries(&self, cx: &Context<Self>) -> Vec<String> {

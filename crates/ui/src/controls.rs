@@ -4,9 +4,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div,
-    prelude::*, px, relative,
+    AnimationExt as _, App, Bounds, ClickEvent, Div, ElementId, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, SharedString, SpringAnimation,
+    SpringConfig, Stateful, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::icons;
@@ -62,13 +62,39 @@ pub fn slider_fraction(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-/// 分段选择器容器，包裹若干 `segmented_option`。
+/// 供 `segmented_group` 收集选中状态与布局边界的单个分段项。
+pub struct SegmentItem {
+    element: Stateful<Div>,
+    active: bool,
+}
+
+impl SegmentItem {
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.element = self.element.aria_label(label);
+        self
+    }
+}
+
+impl IntoElement for SegmentItem {
+    type Element = Stateful<Div>;
+
+    fn into_element(self) -> Self::Element {
+        self.element
+    }
+}
+
+/// 分段选择器容器，包裹若干 `segmented_option` 并用物理弹簧滑块衔接切换。
 pub fn segmented_group(
     id: impl Into<ElementId>,
-    options: impl IntoIterator<Item = Stateful<Div>>,
+    options: impl IntoIterator<Item = SegmentItem>,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    let items: Vec<SegmentItem> = options.into_iter().collect();
+    let active = items
+        .iter()
+        .position(|item| item.active)
+        .map(|idx| (idx, idx as u64));
+    let track = div()
+        .relative()
         .flex()
         .items_center()
         .gap(px(2.))
@@ -76,20 +102,28 @@ pub fn segmented_group(
         .rounded(px(8.))
         .bg(theme::a(0xFFFFFF06))
         .border_1()
-        .border_color(theme::c(theme::BORDER_SUBTLE))
-        .children(options)
+        .border_color(theme::c(theme::BORDER_SUBTLE));
+    crate::sliding::attach_sliding_indicator(
+        id,
+        track,
+        active,
+        crate::sliding::SlidingStyle::segmented(),
+        items.into_iter().map(IntoElement::into_any_element),
+    )
 }
 
-/// 分段选择器单选项。
+/// 分段选择器单选项（高亮背景由外层 `segmented_group` 的滑动胶囊统一承载）。
 pub fn segmented_option(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
+) -> SegmentItem {
     let label = label.into();
     let aria_label = label.clone();
-    div()
+    let spring = SpringConfig::new(420.0, 31.0, 1.0);
+    let target = if active { 1.0 } else { 0.0 };
+    let element = div()
         .id(id)
         .role(Role::Button)
         .aria_label(aria_label)
@@ -101,42 +135,42 @@ pub fn segmented_option(
         .rounded(px(6.))
         .cursor_pointer()
         .border_1()
-        .border_color(if active {
-            theme::accent_with_alpha(0.32)
-        } else {
-            theme::a(0x00000000)
-        })
-        .bg(if active {
-            theme::accent_with_alpha(0.15)
-        } else {
-            theme::a(0x00000000)
-        })
-        .text_color(theme::c(if active {
-            theme::TEXT_PRIMARY
-        } else {
-            theme::TEXT_MUTED
-        }))
+        .border_color(theme::a(0x00000000))
         .font(theme::ui_font(if active {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         }))
         .text_size(theme::ui_text_px(11.5))
-        .hover(move |style| {
-            if active {
-                style
-            } else {
+        .when(!active, |el| {
+            el.hover(|style| {
                 style
                     .bg(theme::c(theme::BG_HOVER))
                     .text_color(theme::c(theme::TEXT_PRIMARY))
-            }
+            })
         })
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(on_click)
-        .child(label)
+        .child(
+            div()
+                .relative()
+                .with_spring(
+                    "seg-label",
+                    SpringAnimation::new(spring).to(target).with_epsilon(0.01),
+                    |el, progress| {
+                        el.text_color(theme::lerp_rgba(
+                            theme::c(theme::TEXT_MUTED),
+                            theme::c(theme::TEXT_PRIMARY),
+                            progress,
+                        ))
+                    },
+                )
+                .child(label),
+        );
+    SegmentItem { element, active }
 }
 
-/// 胶囊拨动开关。
+/// 胶囊拨动开关（带弹性滑块与轨道渐变）。
 pub fn toggle_switch(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -145,6 +179,10 @@ pub fn toggle_switch(
 ) -> Stateful<Div> {
     let label = label.into();
     let aria_label = label.clone();
+    let target = if checked { 1.0 } else { 0.0 };
+    let knob_target = if checked { 16.0 } else { 2.0 };
+    let track_spring = SpringConfig::new(360.0, 30.0, 1.0);
+    let knob_spring = SpringConfig::new(380.0, 25.0, 1.0);
     div()
         .id(id)
         .role(Role::Switch)
@@ -175,25 +213,39 @@ pub fn toggle_switch(
                 .flex_shrink_0()
                 .rounded_full()
                 .border_1()
-                .border_color(if checked {
-                    theme::c(theme::ACCENT)
-                } else {
-                    theme::c(theme::BORDER_STRONG)
-                })
-                .bg(if checked {
-                    theme::c(theme::ACCENT)
-                } else {
-                    theme::c(theme::BG_INPUT)
-                })
+                .with_spring(
+                    "switch-track",
+                    SpringAnimation::new(track_spring)
+                        .to(target)
+                        .with_epsilon(0.01),
+                    |el, progress| {
+                        let bg = theme::lerp_rgba(
+                            theme::c(theme::BG_INPUT),
+                            theme::c(theme::ACCENT),
+                            progress,
+                        );
+                        let border = theme::lerp_rgba(
+                            theme::c(theme::BORDER_STRONG),
+                            theme::c(theme::ACCENT),
+                            progress,
+                        );
+                        el.bg(bg).border_color(border)
+                    },
+                )
                 .child(
                     div()
                         .absolute()
                         .top(px(2.))
-                        .when(checked, |el| el.right(px(2.)))
-                        .when(!checked, |el| el.left(px(2.)))
                         .size(px(12.))
                         .rounded_full()
-                        .bg(theme::c(0xFFFFFF)),
+                        .bg(theme::c(0xFFFFFF))
+                        .with_spring(
+                            "switch-knob",
+                            SpringAnimation::new(knob_spring)
+                                .to(knob_target)
+                                .with_epsilon(0.15),
+                            |el, left_px| el.left(px(left_px.clamp(1.0, 17.0))),
+                        ),
                 ),
         )
         .child(label)
@@ -299,7 +351,7 @@ pub fn slider(
     let on_down = on_change.clone();
     let on_move = on_change.clone();
     let on_up = on_change;
-    let knob_size = if handle.is_dragging() { 14.0 } else { 12.0 };
+    let dragging = handle.is_dragging();
     div()
         .id(id)
         .relative()
@@ -344,14 +396,20 @@ pub fn slider(
         .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
             out_handle.dragging.set(false);
         })
-        .child(slider_track(bounds_store, fraction, knob_size))
+        .child(slider_track(bounds_store, fraction, dragging))
 }
 
 fn slider_track(
     bounds_store: Rc<Cell<Option<Bounds<Pixels>>>>,
     fraction: f32,
-    knob_size: f32,
+    dragging: bool,
 ) -> Div {
+    let spring = if dragging {
+        SpringConfig::new(1100.0, 66.0, 1.0)
+    } else {
+        SpringConfig::new(420.0, 32.0, 1.0)
+    };
+    let knob_target = if dragging { 15.0 } else { 12.0 };
     div()
         .relative()
         .flex()
@@ -377,21 +435,46 @@ fn slider_track(
                 .child(
                     div()
                         .h_full()
-                        .w(relative(fraction))
                         .rounded_full()
-                        .bg(theme::c(theme::ACCENT)),
+                        .bg(theme::c(theme::ACCENT))
+                        .with_spring(
+                            "slider-fill",
+                            SpringAnimation::new(spring)
+                                .to(fraction)
+                                .with_epsilon(0.002),
+                            |el, progress| el.w(relative(progress.clamp(0.0, 1.0))),
+                        ),
                 ),
         )
         .child(
             div()
                 .absolute()
-                .left(relative(fraction))
-                .ml(px(-knob_size / 2.0))
-                .size(px(knob_size))
-                .rounded_full()
-                .bg(theme::c(0xFFFFFF))
-                .border_2()
-                .border_color(theme::c(theme::ACCENT)),
+                .flex()
+                .items_center()
+                .with_spring(
+                    "slider-thumb",
+                    SpringAnimation::new(spring)
+                        .to(fraction)
+                        .with_epsilon(0.002),
+                    |el, progress| el.left(relative(progress.clamp(0.0, 1.0))),
+                )
+                .child(
+                    div()
+                        .rounded_full()
+                        .bg(theme::c(0xFFFFFF))
+                        .border_2()
+                        .border_color(theme::c(theme::ACCENT))
+                        .with_spring(
+                            "slider-knob-size",
+                            SpringAnimation::new(SpringConfig::new(420.0, 28.0, 1.0))
+                                .to(knob_target)
+                                .with_epsilon(0.1),
+                            |el, size| {
+                                let clamped = size.clamp(10.0, 18.0);
+                                el.ml(px(-clamped / 2.0)).size(px(clamped))
+                            },
+                        ),
+                ),
         )
 }
 

@@ -16,7 +16,7 @@ use tool_ui::theme::{
 };
 
 use crate::WorkbenchApp;
-use crate::app::helpers::fade_in_element;
+use crate::app::helpers::rise_in_element;
 use crate::app::types::WindowConfirm;
 use crate::dock::PanelKind;
 
@@ -133,7 +133,7 @@ impl WorkbenchApp {
             .into_iter()
             .map(|panel| self.layout_menu_panel_row(panel, cx).into_any_element())
             .collect();
-        fade_in_element(
+        rise_in_element(
             "layout-menu-in",
             div()
                 .occlude()
@@ -176,7 +176,8 @@ impl WorkbenchApp {
                         .text_color(tool_ui::theme::c(TEXT_FAINT))
                         .child("拖拽标签可拆分、合并或移动窗格"),
                 ),
-            130,
+            200,
+            -8.0,
         )
     }
 

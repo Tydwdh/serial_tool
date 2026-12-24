@@ -4,8 +4,8 @@ use std::time::Duration;
 use chrono::{DateTime, Local, Utc};
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, Div, ElementId, FontWeight,
-    IntoElement, ParentElement, Pixels, Point, Render, Stateful, Styled, Window, div,
-    ease_out_quint, prelude::*, px,
+    IntoElement, ParentElement, Pixels, Point, Render, Stateful, Styled, Window, div, prelude::*,
+    px,
 };
 use tool_core::LogLevel;
 use tool_platform::{SerialParity, SerialSettings};
@@ -22,6 +22,11 @@ use crate::update::state::UpdateCheckResult;
 pub(crate) const NAV_HIGHLIGHT_DURATION: f32 = 1.5;
 pub(crate) const NAV_HIGHLIGHT_FADE: f32 = 0.35;
 
+pub(crate) fn ease_out_cubic(delta: f32) -> f32 {
+    let clamped = delta.clamp(0.0, 1.0);
+    1.0 - (1.0 - clamped).powi(3)
+}
+
 pub(crate) fn fade_in_element(
     id: impl Into<ElementId>,
     element: impl Styled + IntoElement + 'static,
@@ -29,7 +34,7 @@ pub(crate) fn fade_in_element(
 ) -> impl IntoElement {
     element.with_animation(
         id,
-        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
+        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_cubic),
         |element, delta| element.opacity(delta.clamp(0.0, 1.0)),
     )
 }
@@ -39,26 +44,60 @@ pub(crate) fn pulse_dot_opacity(delta: f32) -> f32 {
     0.38 + 0.62 * phase
 }
 
+pub(crate) fn pulse_halo_metrics(delta: f32, size: f32) -> (f32, f32) {
+    let progress = delta.clamp(0.0, 1.0);
+    let eased = ease_out_cubic(progress);
+    let diameter = size * (1.0 + 1.5 * eased);
+    let alpha = if progress <= 0.0 {
+        0.0
+    } else {
+        0.55 * (1.0 - eased)
+    };
+    (diameter, alpha)
+}
+
 pub(crate) fn pulse_dot(
     id: impl Into<ElementId>,
     pulsing: bool,
     color: u32,
     size: f32,
 ) -> AnyElement {
-    let dot = div()
+    if !pulsing {
+        return div()
+            .size(px(size))
+            .rounded_full()
+            .bg(tool_ui::theme::c(color))
+            .into_any_element();
+    }
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
         .size(px(size))
-        .rounded_full()
-        .bg(tool_ui::theme::c(color));
-    if pulsing {
-        dot.with_animation(
-            id,
+        .child(div().absolute().rounded_full().with_animation(
+            "pulse-halo",
             Animation::new(Duration::from_millis(1200)).repeat(),
-            |element, delta| element.opacity(pulse_dot_opacity(delta)),
+            move |element, delta| {
+                let (diameter, alpha) = pulse_halo_metrics(delta, size);
+                element
+                    .size(px(diameter))
+                    .bg(tool_ui::theme::color_with_alpha(color, alpha))
+            },
+        ))
+        .child(
+            div()
+                .size(px(size))
+                .rounded_full()
+                .bg(tool_ui::theme::c(color))
+                .with_animation(
+                    "pulse-core",
+                    Animation::new(Duration::from_millis(1200)).repeat(),
+                    |element, delta| element.opacity(pulse_dot_opacity(delta)),
+                ),
         )
         .into_any_element()
-    } else {
-        dot.into_any_element()
-    }
 }
 
 pub(crate) fn nav_highlight_alpha(
@@ -90,10 +129,28 @@ pub(crate) fn rise_in_element(
 ) -> impl IntoElement {
     element.with_animation(
         id,
-        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_quint()),
+        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_cubic),
         move |element, delta| {
             let progress = delta.clamp(0.0, 1.0);
             element.opacity(progress).top(px(rise * (1.0 - progress)))
+        },
+    )
+}
+
+pub(crate) fn slide_x_element(
+    id: impl Into<ElementId>,
+    element: impl Styled + IntoElement + 'static,
+    duration_ms: u64,
+    offset_x: f32,
+) -> impl IntoElement {
+    element.with_animation(
+        id,
+        Animation::new(Duration::from_millis(duration_ms)).with_easing(ease_out_cubic),
+        move |element, delta| {
+            let progress = delta.clamp(0.0, 1.0);
+            element
+                .opacity(progress)
+                .left(px(offset_x * (1.0 - progress)))
         },
     )
 }
@@ -645,6 +702,17 @@ mod line_tests {
         assert!((pulse_dot_opacity(0.0) - 1.0).abs() < 1e-4);
         assert!((pulse_dot_opacity(0.5) - 0.38).abs() < 1e-4);
         assert!((pulse_dot_opacity(1.0) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ease_out_cubic_and_pulse_halo_stay_bounded() {
+        assert_eq!(ease_out_cubic(-0.5), 0.0);
+        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-4);
+        assert_eq!(ease_out_cubic(1.5), 1.0);
+        let (d0, a0) = pulse_halo_metrics(0.0, 6.0);
+        assert_eq!((d0, a0), (6.0, 0.0));
+        let (d_mid, a_mid) = pulse_halo_metrics(0.4, 6.0);
+        assert!(d_mid > 6.0 && a_mid > 0.0 && a_mid < 0.55);
     }
 
     #[test]
