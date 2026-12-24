@@ -1,10 +1,18 @@
 {
-  "version": "4.0.5",
-  "tag": "v4.0.5",
+  "tag": "v4.1.0",
+  "version": "4.1.0",
+  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.1.0/hardware-workbench-app.zip",
+  "date": "2026-12-24",
+  "sha256": "99a184ace5ddd5750b64c238d0c2e5ef80593e1646f9531e8010c37d26ea4381",
   "changelog": [
-    "接收区新增可交互滚动条：内容超出视口时在右侧显示滑块，支持点击轨道定位和拖动滑块浏览历史数据；拖回底部自动恢复跟随尾部，高吞吐刷新时保持流畅。"
-  ],
-  "date": "2026-12-23",
-  "download_url": "https://github.com/Tydwdh/serial_tool/releases/download/v4.0.5/hardware-workbench-app.zip",
-  "sha256": "5fe41802074fe4f48215f5e609fc07c1a29889003fa8ee54956c8f0c1391a6b6"
+    "外观设置新增内置深色/浅色主题色卡预览网格（含自定义 JSON 主题）、界面字号（11–16px）、排版密度（宽松/紧凑）、减弱动态效果与窗口背景材质（实体表面 / Windows 深色云母，不支持平台与浅色主题自动回退实体表面）；",
+    "Windows 与 Linux 统一使用自绘 CSD 标题栏，支持拖动、双击最大化/还原、多实例彩色 `#1`/`#2` 槽位徽章及标题栏活动连接摘要；",
+    "新增分段控件、开关、步进器、滑块与带引导动作的空状态控件，分段控件/Dock 标签/设置分类共享弹簧驱动滑动指示器，开关/滑块/复选框/主题选中环平滑过渡，浮层/菜单/Toast/Tooltip 入场动效遵循「减弱动态效果」；",
+    "接收区、日志与历史列表统一为渐细悬停滚动条并显示搜索命中位置刻度；HEX 视图按 8 字节分组，HEX 字节与 UTF-8/ASCII 预览支持双向悬停联动高亮；",
+    "底部状态栏新增 RX/TX 实时字节速率与收发活动指示灯，空闲后自动归零休眠；",
+    "多实例配置隔离：各实例使用独立的 `gpui-workspace.instance.<slot>.json` 与锁文件，共享偏好写回 `gpui-workspace.json` 时做字段级合并。",
+    "移除动态插件面板（图表/仪表/姿态/表格/表单/终端）及对应模板/示例插件，仅保留命令与工具栏/顶栏/底栏插槽类插件及内置 `gcode-sender`；历史布局中残留的插件面板标签会被自动忽略；",
+    "提取独立 `tool-download` crate（代理与域白名单、SHA256 校验、zip 安全解压与可选 Ed25519 验签），插件市场与自动更新共用；",
+    "移除 Web Serial 残留抽象；DataBus、Workbench 与 SSH PTY 改用事件驱动唤醒和自适应截止时间，替代固定 16ms 轮询。"
+  ]
 }
